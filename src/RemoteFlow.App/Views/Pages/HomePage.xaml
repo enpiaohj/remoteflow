@@ -271,10 +271,8 @@
                                    Foreground="{DynamicResource Text.Primary}" />
                     </StackPanel>
                     <TextBlock Grid.Column="2" Text="{Binding ActionText}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" />
-                    <!-- 在线状态（与工作台同款）；会话进行中的行右边已写「进行中」，这里不重复 -->
-                    <Border Grid.Column="3" Visibility="{Binding IsLive, Converter={StaticResource InverseBoolToVisibility}}">
-                        <ContentControl Style="{StaticResource Home.StatusPill}" DataContext="{Binding Item}" HorizontalAlignment="Left" />
-                    </Border>
+                    <!-- 状态（与工作台同款）：有会话时「已连接」，否则在线 / 离线 -->
+                    <ContentControl Grid.Column="3" Style="{StaticResource Home.StatusPill}" DataContext="{Binding Item}" HorizontalAlignment="Left" />
                     <TextBlock Grid.Column="4" Text="{Binding ResultText}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" FontSize="12">
                         <TextBlock.Style>
                             <Style TargetType="TextBlock">
@@ -292,8 +290,9 @@
                                         </MultiDataTrigger.Conditions>
                                         <Setter Property="Visibility" Value="Visible" />
                                     </MultiDataTrigger>
+                                    <!-- 进行中：状态列已写「已连接」，这里不再重复「进行中」 -->
                                     <DataTrigger Binding="{Binding State}" Value="Live">
-                                        <Setter Property="Foreground" Value="{DynamicResource Status.Success}" />
+                                        <Setter Property="Visibility" Value="Collapsed" />
                                     </DataTrigger>
                                 </Style.Triggers>
                             </Style>
@@ -356,6 +355,8 @@
                 <TextBlock Style="{StaticResource Text.PageTitle}" VerticalAlignment="Center" Text="{Binding Greeting, Mode=OneWay}" />
                 <TextBlock Text="{Binding DateLine, Mode=OneWay}" Style="{StaticResource Text.Caption}"
                            Foreground="{DynamicResource Text.Tertiary}" Margin="14,4,0,0" VerticalAlignment="Center" />
+                <!-- 从会话切过来时：「← 返回 会话名」（与其它页面同一个入口） -->
+                <Button Style="{StaticResource Page.BackChip}" Margin="14,4,0,0" />
             </StackPanel>
             <!-- 标题栏右上已有同一个入口（Ctrl+K），有设备后不再重复；新用户首页仍给一个显眼的入口 -->
             <Button x:Name="QuickConnectButton" Grid.Column="1" Width="320" Height="34" Cursor="Hand"

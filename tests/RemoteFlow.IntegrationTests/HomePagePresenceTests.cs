@@ -26,6 +26,7 @@ public sealed class HomePagePresenceTests : IDisposable
     private readonly SessionManager _sessions;
     private readonly AppSettings _settings = new() { PresenceProbeEnabled = true };
     private readonly JsonSettingsStore _settingsStore;
+    private readonly FakeSshProvider _provider = new();
 
     public HomePagePresenceTests()
     {
@@ -44,7 +45,7 @@ public sealed class HomePagePresenceTests : IDisposable
             new InMemoryCredentialVault(),
             NullLogger<CredentialService>.Instance);
         _sessions = new SessionManager(
-            new IConnectionProvider[] { new FakeSshProvider() },
+            new IConnectionProvider[] { _provider },
             credentials,
             connectionRepository,
             _history,
@@ -129,6 +130,31 @@ public sealed class HomePagePresenceTests : IDisposable
         acceptCts.Cancel();
         listener.Stop();
         await IgnoreCancellationAsync(acceptLoop);
+    }
+
+    [Fact]
+    public async Task 有会话的设备在最近与常用设备里显示已连接_不是在线()
+    {
+        _provider.Factory = request => new ConnectedSession(request.Profile);
+        var profile = await _connections.CreateAsync(new ConnectionProfile
+        {
+            Name = "会话中的主机",
+            Host = "192.0.2.10",
+            Port = 22,
+            Protocol = RemoteFlow.Core.Models.ProtocolType.Ssh,
+            LastConnectedAt = DateTimeOffset.Now.AddDays(-1),
+        });
+        await _sessions.CreateSessionAsync(profile);
+
+        var viewModel = CreateViewModel(new PresenceProbeService());
+        await viewModel.LoadAsync();
+
+        var recent = viewModel.RecentDays.SelectMany(d => d.Rows).Single(r => r.Item?.Id == profile.Id).Item!;
+        var frequent = viewModel.FrequentDevices.Single(f => f.Item.Id == profile.Id).Item;
+        Assert.True(recent.IsConnected);
+        Assert.True(frequent.IsConnected);
+        Assert.Equal("已连接", recent.ConnectionStatusDisplay);
+        Assert.Equal("已连接", frequent.ConnectionStatusDisplay);
     }
 
     [Fact]
@@ -326,7 +352,38 @@ public sealed class HomePagePresenceTests : IDisposable
             return true;
         }
 
-        public IRemoteSession CreateSession(SessionRequest request) => new FakeSession();
+        /// <summary>测试可替换：默认给空闲的假会话。</summary>
+        public Func<SessionRequest, IRemoteSession> Factory { get; set; } = _ => new FakeSession();
+
+        public IRemoteSession CreateSession(SessionRequest request) => Factory(request);
+    }
+
+    /// <summary>一开始就处于「已连接」的假会话，Profile 用请求里的那台设备。</summary>
+    private sealed class ConnectedSession(ConnectionProfile profile) : IRemoteSession
+    {
+        public Guid SessionId { get; } = Guid.NewGuid();
+
+        public RemoteFlow.Core.Models.ProtocolType Protocol => profile.Protocol;
+
+        public ConnectionProfile Profile => profile;
+
+        public ConnectionState State => ConnectionState.Connected;
+
+        public ConnectionErrorCode ErrorCode => ConnectionErrorCode.None;
+
+        public string? ErrorMessage => null;
+
+        public event EventHandler<SessionStateChangedEventArgs>? StateChanged
+        {
+            add { }
+            remove { }
+        }
+
+        public Task ConnectAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+        public Task DisconnectAsync() => Task.CompletedTask;
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     private sealed class NoOpSshHostKeyPolicy : ISshHostKeyPolicy

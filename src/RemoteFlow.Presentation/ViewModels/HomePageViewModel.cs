@@ -412,12 +412,8 @@ public sealed partial class HomePageViewModel : ObservableObject
     /// </summary>
     private void RefreshCardActiveStates()
     {
-        foreach (var item in RecentItems)
-        {
-            ApplyRealtimeState(item);
-        }
-
-        foreach (var item in FavoriteItems)
+        // 首页所有设备行（含按天分组的「最近」与常用设备）都按会话实时状态显示「已连接」等。
+        foreach (var item in PresenceItems)
         {
             ApplyRealtimeState(item);
         }
@@ -656,6 +652,11 @@ public sealed partial class HomePageViewModel : ObservableObject
     {
         var byId = profiles.ToDictionary(p => p.Id);
         var items = profiles.ToDictionary(p => p.Id, p => BuildItem(p, groupNames));
+        foreach (var item in items.Values)
+        {
+            // 与收藏一样带上会话实时状态：有会话的设备显示「已连接」，而不是在线检测的「在线」。
+            ApplyRealtimeState(item);
+        }
 
         // 最近：按天分组，连接已删除的记录照常显示（不能再连）。
         var history = await _history.GetRecentAsync(200, ct);
