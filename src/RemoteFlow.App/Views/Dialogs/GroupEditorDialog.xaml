@@ -62,8 +62,8 @@
                     </ListBox.ItemContainerStyle>
                     <ListBox.ItemTemplate>
                         <DataTemplate>
-                            <StackPanel Orientation="Horizontal" Margin="9,6">
-                                <views:GroupFolderIcon Width="28" Height="28" VerticalAlignment="Center"
+                            <StackPanel Orientation="Horizontal" Margin="8,6,4,6">
+                                <views:GroupFolderIcon Width="24" Height="24" VerticalAlignment="Center"
                                                        IconKey="{Binding Key}" BrushKey="Brand.Default" />
                                 <TextBlock Text="{Binding Name}" FontSize="11" Margin="7,0,0,0"
                                            VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />

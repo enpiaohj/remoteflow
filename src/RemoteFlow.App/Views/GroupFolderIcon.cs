@@ -44,6 +44,26 @@ public sealed class GroupFolderIcon : Viewbox
         ["Status.Idle"] = (Rgb(0xAE, 0xB7, 0xC5), Rgb(0x85, 0x92, 0xA6), Rgb(0x6E, 0x7B, 0x90)),
     };
 
+    /// <summary>
+    /// 预置图标各有固定颜色：选了某个图标，文件夹就是这个颜色（「编辑分组」里看到的就是建好后的样子）。
+    /// 普通文件夹（默认）与「未分组」不在表里，仍按 <see cref="BrushKey"/>（分组编号散列的色板色）。
+    /// 相邻图标错开颜色，避免选择器里一片同色。
+    /// </summary>
+    private static readonly Dictionary<string, string> IconColorKeys = new(StringComparer.Ordinal)
+    {
+        [GroupIconCatalog.CompanyKey] = "Status.Warning",
+        [GroupIconCatalog.DataCenterKey] = "Protocol.Vnc",
+        [GroupIconCatalog.ServerRackKey] = "Status.Success",
+        [GroupIconCatalog.CloudKey] = "Brand.Default",
+        [GroupIconCatalog.NetworkKey] = "Protocol.Vnc",
+        [GroupIconCatalog.DatabaseKey] = "Status.Warning",
+        [GroupIconCatalog.WebKey] = "Status.Success",
+        [GroupIconCatalog.SecurityKey] = "Status.Warning",
+        [GroupIconCatalog.DevelopmentKey] = "Brand.Default",
+        [GroupIconCatalog.LabKey] = "Protocol.Vnc",
+        [GroupIconCatalog.ArchiveKey] = "Status.Idle",
+    };
+
     private readonly Path _back = new() { Data = BackGeometry };
     private readonly Path _backShade = new() { Data = BackGeometry, Fill = BackShade };
     private readonly Path _front = new() { Data = FrontGeometry };
@@ -62,7 +82,12 @@ public sealed class GroupFolderIcon : Viewbox
 
     public static readonly DependencyProperty IconKeyProperty = DependencyProperty.Register(
         nameof(IconKey), typeof(string), typeof(GroupFolderIcon),
-        new PropertyMetadata(GroupIconCatalog.DefaultCustomKey, (d, _) => ((GroupFolderIcon)d).UpdateSymbol()));
+        new PropertyMetadata(GroupIconCatalog.DefaultCustomKey, (d, _) =>
+        {
+            var icon = (GroupFolderIcon)d;
+            icon.UpdateSymbol();
+            icon.UpdateBrush();
+        }));
 
     public static readonly DependencyProperty BrushKeyProperty = DependencyProperty.Register(
         nameof(BrushKey), typeof(string), typeof(GroupFolderIcon),
@@ -107,7 +132,9 @@ public sealed class GroupFolderIcon : Viewbox
 
     private void UpdateBrush()
     {
-        var key = string.IsNullOrEmpty(BrushKey) ? "Brand.Default" : BrushKey;
+        var key = IconKey is { } icon && IconColorKeys.TryGetValue(icon, out var iconColor)
+            ? iconColor
+            : string.IsNullOrEmpty(BrushKey) ? "Brand.Default" : BrushKey;
         if (FolderColors.TryGetValue(key, out var colors))
         {
             // 设计配色：渐变本身已有明暗，不再叠加阴影 / 光泽层。
