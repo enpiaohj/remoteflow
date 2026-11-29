@@ -29,6 +29,7 @@ public sealed partial class HomePageViewModel : ObservableObject
     private readonly ILogger<HomePageViewModel> _logger;
     private readonly IUiDispatcher _ui;
     private readonly PresenceProbeService? _probe;
+    private readonly CredentialService? _credentials;
     private CancellationTokenSource? _probeCts;
     private int _probeVersion;
 
@@ -48,8 +49,27 @@ public sealed partial class HomePageViewModel : ObservableObject
         IUiDispatcher uiDispatcher,
         ILogger<HomePageViewModel> logger,
         PresenceProbeService? probe = null)
+        : this(connections, history, sessions, settings, settingsStore, uiDispatcher, logger, probe, credentials: null)
+    {
+    }
+
+    /// <summary>
+    /// 带凭据服务的构造：首页「需要注意」据此提醒太久没更新的凭据。
+    /// 保留上面的原签名不变（共享层只加不改）；依赖注入会选能满足的、参数最多的构造函数。
+    /// </summary>
+    public HomePageViewModel(
+        ConnectionService connections,
+        IHistoryRepository history,
+        SessionManager sessions,
+        AppSettings settings,
+        JsonSettingsStore settingsStore,
+        IUiDispatcher uiDispatcher,
+        ILogger<HomePageViewModel> logger,
+        PresenceProbeService? probe,
+        CredentialService? credentials)
     {
         _connections = connections;
+        _credentials = credentials;
         _ui = uiDispatcher;
         _probe = probe;
         _history = history;
@@ -171,7 +191,8 @@ public sealed partial class HomePageViewModel : ObservableObject
         RefreshHeader();
 
         var profiles = await _connections.GetAllAsync(ct);
-        var groups = (await _connections.GetGroupsAsync(ct)).ToDictionary(g => g.Id, g => g.Name);
+        var groupList = await _connections.GetGroupsAsync(ct);
+        var groups = groupList.ToDictionary(g => g.Id, g => g.Name);
 
         TotalConnections = profiles.Count;
         ShowSecurityTip = !_settings.HomeSecurityTipDismissed && profiles.Count > 0;
@@ -205,6 +226,8 @@ public sealed partial class HomePageViewModel : ObservableObject
         {
             RecentHistory.Add(new HistoryItemViewModel(entry));
         }
+
+        await BuildOverviewAsync(profiles, groupList, groups, ct);
 
         OnPropertyChanged(nameof(HasRecent));
         OnPropertyChanged(nameof(HasFavorites));
@@ -463,6 +486,242 @@ public sealed partial class HomePageViewModel : ObservableObject
         {
             // 关闭提示只是界面偏好，保存失败不影响使用，下次启动会再出现。
         }
+    }
+
+    // ── 首页总览（Windows S2 首页）：恢复上次会话、数字栏、按天分组的最近、分组、需要注意 ──
+    // 只做加法：macOS 首页不绑定这些成员，行为不变。
+
+    /// <summary>「最近」最多显示的记录数。</summary>
+    private const int RecentRowLimit = 8;
+
+    /// <summary>凭据超过这么多天没改，就提醒更新。</summary>
+    private static readonly TimeSpan StaleCredentialAge = TimeSpan.FromDays(180);
+
+    public ObservableCollection<HomeRecentDay> RecentDays { get; } = [];
+
+    public ObservableCollection<HomeGroupSummary> GroupSummaries { get; } = [];
+
+    public ObservableCollection<HomeAttentionItem> AttentionItems { get; } = [];
+
+    /// <summary>上次退出时还开着的会话（启动时由主视图模型交给首页）。</summary>
+    public ObservableCollection<ConnectionItemViewModel> RestoreItems { get; } = [];
+
+    private List<ConnectionProfile> _restoreProfiles = [];
+
+    [ObservableProperty]
+    private int _todayConnectionCount;
+
+    /// <summary>当前打开着的会话数（含连接中），数字栏与“正在进行”条用。</summary>
+    public int OpenSessionCount => _sessions.ActiveSessions.Count;
+
+    public bool HasOpenSessions => OpenSessionCount > 0;
+
+    public int AttentionCount => AttentionItems.Count;
+
+    public bool HasAttention => AttentionItems.Count > 0;
+
+    public bool HasRecentDays => RecentDays.Count > 0;
+
+    public bool HasGroups => GroupSummaries.Count > 0;
+
+    /// <summary>没有打开会话、且有上次的会话可恢复时显示“恢复上次的会话”卡片。</summary>
+    public bool ShowRestoreCard => RestoreItems.Count > 0 && OpenSessionCount == 0;
+
+    public string RestoreTitle => $"恢复上次的 {RestoreItems.Count} 个会话";
+
+    public string RestoreSubtitle => RestoreItems.Count <= 4
+        ? string.Join("、", RestoreItems.Select(i => i.Name))
+        : $"{string.Join("、", RestoreItems.Take(4).Select(i => i.Name))} 等 {RestoreItems.Count} 个";
+
+    /// <summary>在线检测关闭时，数字栏给出开启入口。</summary>
+    public bool IsPresenceProbeOff => _probe is null || !_settings.PresenceProbeEnabled;
+
+    /// <summary>请求恢复会话（主视图模型依次打开）。</summary>
+    public event EventHandler<IReadOnlyList<ConnectionProfile>>? RestoreSessionsRequested;
+
+    /// <summary>启动时由主视图模型调用：上次退出时还开着的会话。</summary>
+    public void SetRestorableSessions(IReadOnlyList<ConnectionProfile> profiles)
+    {
+        _restoreProfiles = [.. profiles];
+        RestoreItems.Clear();
+        foreach (var profile in profiles)
+        {
+            RestoreItems.Add(new ConnectionItemViewModel(profile));
+        }
+
+        NotifyRestoreChanged();
+    }
+
+    [RelayCommand]
+    private void RestoreAll()
+    {
+        if (_restoreProfiles.Count == 0)
+        {
+            return;
+        }
+
+        var profiles = _restoreProfiles.ToList();
+        ClearRestore();
+        RestoreSessionsRequested?.Invoke(this, profiles);
+    }
+
+    [RelayCommand]
+    private void RestoreOne(ConnectionItemViewModel? item)
+    {
+        if (item is null)
+        {
+            return;
+        }
+
+        _restoreProfiles.RemoveAll(p => p.Id == item.Profile.Id);
+        RestoreItems.Remove(item);
+        NotifyRestoreChanged();
+        RestoreSessionsRequested?.Invoke(this, [item.Profile]);
+    }
+
+    [RelayCommand]
+    private void DismissRestore() => ClearRestore();
+
+    private void ClearRestore()
+    {
+        _restoreProfiles.Clear();
+        RestoreItems.Clear();
+        NotifyRestoreChanged();
+    }
+
+    private void NotifyRestoreChanged()
+    {
+        OnPropertyChanged(nameof(ShowRestoreCard));
+        OnPropertyChanged(nameof(RestoreTitle));
+        OnPropertyChanged(nameof(RestoreSubtitle));
+    }
+
+    /// <summary>「最近」行上的按钮：失败的重试、进行中的切换过去、其余重新连接。</summary>
+    [RelayCommand]
+    private void RecentRowAction(HomeRecentRow? row)
+    {
+        if (row?.Item is not { } item)
+        {
+            return;
+        }
+
+        if (row.IsPowerShell)
+        {
+            ConnectionActionRequested?.Invoke(this, new HomeConnectionActionEventArgs(item, HomeRowActions.PowerShell));
+            return;
+        }
+
+        OpenConnectionRequested?.Invoke(this, item.Profile);
+    }
+
+    [RelayCommand]
+    private void OpenGroup(HomeGroupSummary? group) => NavigationRequested?.Invoke(this, NavigationPage.Connections);
+
+    [RelayCommand]
+    private void OpenAttention(HomeAttentionItem? item)
+    {
+        if (item is not null)
+        {
+            NavigationRequested?.Invoke(this, item.Target);
+        }
+    }
+
+    [RelayCommand]
+    private void OpenPresenceSettings() => NavigationRequested?.Invoke(this, NavigationPage.Settings);
+
+    private async Task BuildOverviewAsync(
+        IReadOnlyList<ConnectionProfile> profiles,
+        IReadOnlyList<ConnectionGroup> groupList,
+        IReadOnlyDictionary<Guid, string> groupNames,
+        CancellationToken ct)
+    {
+        var byId = profiles.ToDictionary(p => p.Id);
+        var items = profiles.ToDictionary(p => p.Id, p => BuildItem(p, groupNames));
+
+        // 最近：按天分组，连接已删除的记录照常显示（不能再连）。
+        var history = await _history.GetRecentAsync(200, ct);
+        var today = DateTime.Today;
+        TodayConnectionCount = history.Count(h => h.StartedAt.ToLocalTime().Date == today);
+
+        RecentDays.Clear();
+        foreach (var day in history.Take(RecentRowLimit)
+                     .GroupBy(h => h.StartedAt.ToLocalTime().Date)
+                     .OrderByDescending(g => g.Key))
+        {
+            var rows = day.Select(h =>
+            {
+                items.TryGetValue(h.ConnectionId, out var item);
+                var live = item is not null && h.EndedAt is null && _sessions.HasActiveSession(h.ConnectionId);
+                return new HomeRecentRow(h, item, live);
+            }).ToList();
+            RecentDays.Add(new HomeRecentDay(HomeOverviewText.DayTitle(day.Key, today), rows));
+        }
+
+        // 分组：只列顶层分组，设备数含子分组。
+        var children = groupList.Where(g => g.ParentId is not null).ToLookup(g => g.ParentId!.Value);
+        IEnumerable<Guid> Subtree(Guid id) => new[] { id }.Concat(children[id].SelectMany(c => Subtree(c.Id)));
+        GroupSummaries.Clear();
+        foreach (var group in groupList
+                     .Where(g => g.ParentId is null && g.Id != ConnectionGroup.UngroupedId)
+                     .OrderBy(g => g.SortOrder).ThenBy(g => g.Name, StringComparer.CurrentCultureIgnoreCase))
+        {
+            var ids = Subtree(group.Id).ToHashSet();
+            var members = profiles.Where(p => p.GroupId is { } gid && ids.Contains(gid))
+                .OrderBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+            if (members.Count == 0)
+            {
+                continue;
+            }
+
+            GroupSummaries.Add(new HomeGroupSummary(group, members.Count,
+                members.Take(4).Select(p => items[p.Id].DeviceIconKey).ToList()));
+        }
+
+        // 需要注意：最近一次连接失败的设备、太久没更新的凭据。
+        AttentionItems.Clear();
+        var failed = history
+            .Where(h => h.StartedAt > DateTimeOffset.Now.AddDays(-1))
+            .GroupBy(h => h.ConnectionId)
+            .Select(g => g.OrderByDescending(h => h.StartedAt).First())
+            .Where(h => h.Result == ConnectionResult.Failed && byId.ContainsKey(h.ConnectionId)
+                        && !_sessions.HasActiveSession(h.ConnectionId))
+            .ToList();
+        if (failed.Count > 0)
+        {
+            var names = string.Join("、", failed.Take(3).Select(h => byId[h.ConnectionId].Name));
+            var reason = ConnectionErrorText.Title(failed[0].ErrorCode);
+            AttentionItems.Add(new HomeAttentionItem("Error", $"{failed.Count} 台设备最近连接失败",
+                failed.Count == 1 ? $"{names}：{reason}" : names, NavigationPage.Connections));
+        }
+
+        if (_credentials is not null)
+        {
+            try
+            {
+                var stale = (await _credentials.GetAllAsync(ct))
+                    .Where(c => DateTimeOffset.Now - c.UpdatedAt > StaleCredentialAge)
+                    .OrderBy(c => c.UpdatedAt).ToList();
+                if (stale.Count > 0)
+                {
+                    AttentionItems.Add(new HomeAttentionItem("Warning", $"{stale.Count} 条凭据超过 180 天未更新",
+                        string.Join("、", stale.Take(3).Select(c => c.Name)), NavigationPage.Credentials));
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // 读凭据失败不影响首页其它部分；只记日志。
+                _logger.LogWarning(ex, "首页读取凭据列表失败");
+            }
+        }
+
+        OnPropertyChanged(nameof(HasRecentDays));
+        OnPropertyChanged(nameof(HasGroups));
+        OnPropertyChanged(nameof(HasAttention));
+        OnPropertyChanged(nameof(AttentionCount));
+        OnPropertyChanged(nameof(OpenSessionCount));
+        OnPropertyChanged(nameof(HasOpenSessions));
+        OnPropertyChanged(nameof(IsPresenceProbeOff));
+        OnPropertyChanged(nameof(ShowRestoreCard));
     }
 
     private static ConnectionItemViewModel BuildItem(ConnectionProfile profile, IReadOnlyDictionary<Guid, string> groups)

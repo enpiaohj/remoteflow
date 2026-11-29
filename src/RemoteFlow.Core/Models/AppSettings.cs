@@ -172,6 +172,12 @@ public sealed class AppSettings
     public bool OfferRestoreSessions { get; set; } = true;
 
     /// <summary>
+    /// 启动时直接重新打开上次退出时还开着的会话，不再询问（Windows 首页改版后新增，默认关）。
+    /// 关闭时，这些会话显示在首页「恢复上次的会话」卡片里，点一下恢复。
+    /// </summary>
+    public bool AutoRestoreSessions { get; set; }
+
+    /// <summary>
     /// 上次退出时仍开着的会话所对应的连接 Id（只存 Id，不含任何凭据）。启动提示恢复后清空。
     /// </summary>
     public List<string> LastSessionProfileIds { get; set; } = [];

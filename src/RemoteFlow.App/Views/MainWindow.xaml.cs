@@ -102,7 +102,7 @@ public partial class MainWindow : Window
 
             // 窗口画出来之后再问是否恢复上次的会话，避免对话框盖在一片空白窗口上。
             Dispatcher.BeginInvoke(
-                async () => await _viewModel.OfferRestoreSessionsAsync(),
+                async () => await _viewModel.PrepareRestoreSessionsAsync(),
                 System.Windows.Threading.DispatcherPriority.ApplicationIdle);
         };
 

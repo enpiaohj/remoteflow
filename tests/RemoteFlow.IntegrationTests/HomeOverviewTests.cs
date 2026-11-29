@@ -1,0 +1,114 @@
+﻿using RemoteFlow.Core.Models;
+using RemoteFlow.Core.Sessions;
+using RemoteFlow.Presentation;
+using RemoteFlow.Presentation.ViewModels;
+using Xunit;
+
+namespace RemoteFlow.IntegrationTests;
+
+/// <summary>首页「最近」与数字栏用到的文案和行状态（Windows S2 首页）。</summary>
+public sealed class HomeOverviewTests
+{
+    private static readonly DateTime Today = new(2026, 11, 29);
+
+    [Fact]
+    public void 日期标题_今天昨天与更早()
+    {
+        Assert.Equal("今天", HomeOverviewText.DayTitle(Today, Today));
+        Assert.Equal("昨天", HomeOverviewText.DayTitle(Today.AddDays(-1), Today));
+        Assert.Equal("11月20日", HomeOverviewText.DayTitle(new DateTime(2026, 11, 20), Today));
+        Assert.Equal("2025年12月31日", HomeOverviewText.DayTitle(new DateTime(2025, 12, 31), Today));
+    }
+
+    [Theory]
+    [InlineData(20, "不到 1 分钟")]
+    [InlineData(26 * 60, "26 分钟")]
+    [InlineData(114 * 60, "1 小时 54 分")]
+    public void 时长文案(int seconds, string expected)
+        => Assert.Equal(expected, HomeOverviewText.Duration(TimeSpan.FromSeconds(seconds)));
+
+    [Fact]
+    public void 失败的记录显示原因并提供重试()
+    {
+        var row = new HomeRecentRow(Entry(ConnectionResult.Failed, ConnectionErrorCode.HostNotFound), Item(), isLive: false);
+
+        Assert.Equal("Failed", row.State);
+        Assert.Equal("重试", row.ActionLabel);
+        Assert.StartsWith("失败 · ", row.ResultText, StringComparison.Ordinal);
+        Assert.Contains(ConnectionErrorText.Title(ConnectionErrorCode.HostNotFound), row.ResultText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void 进行中的记录提供切换()
+    {
+        var entry = Entry(ConnectionResult.Success, ConnectionErrorCode.None);
+        entry.EndedAt = null;
+        var row = new HomeRecentRow(entry, Item(), isLive: true);
+
+        Assert.Equal("Live", row.State);
+        Assert.Equal("进行中", row.ResultText);
+        Assert.Equal("切换", row.ActionLabel);
+    }
+
+    [Fact]
+    public void 正常结束的记录显示时长并可重新连接()
+    {
+        var row = new HomeRecentRow(Entry(ConnectionResult.Success, ConnectionErrorCode.None), Item(), isLive: false);
+
+        Assert.Equal("Normal", row.State);
+        Assert.Equal("26 分钟", row.ResultText);
+        Assert.Equal("连接", row.ActionLabel);
+        Assert.True(row.CanAct);
+    }
+
+    [Fact]
+    public void 连接已删除的记录只显示不能操作()
+    {
+        var row = new HomeRecentRow(Entry(ConnectionResult.Success, ConnectionErrorCode.None), item: null, isLive: false);
+
+        Assert.False(row.CanAct);
+        Assert.Equal("web-01", row.Name);
+    }
+
+    [Fact]
+    public void 设备图标取连接本身的设置而不是按记录推断()
+    {
+        var item = Item();
+        var row = new HomeRecentRow(Entry(ConnectionResult.Success, ConnectionErrorCode.None), item, isLive: false);
+
+        Assert.Equal(item.DeviceIconKey, row.DeviceIconKey);
+    }
+
+    [Fact]
+    public void PowerShell记录标注为PowerShell()
+    {
+        var entry = Entry(ConnectionResult.Success, ConnectionErrorCode.None);
+        entry.SessionKind = SessionKind.PowerShell;
+        var row = new HomeRecentRow(entry, Item(), isLive: false);
+
+        Assert.True(row.IsPowerShell);
+        Assert.Equal("PowerShell", row.ActionText);
+    }
+
+    private static ConnectionHistoryEntry Entry(ConnectionResult result, ConnectionErrorCode code)
+    {
+        var start = new DateTimeOffset(Today.AddHours(12), TimeSpan.FromHours(8));
+        return new ConnectionHistoryEntry
+        {
+            ConnectionName = "web-01",
+            Host = "web-01.example.com",
+            Protocol = ProtocolType.Ssh,
+            StartedAt = start,
+            EndedAt = start.AddMinutes(26),
+            Result = result,
+            ErrorCode = code,
+        };
+    }
+
+    private static ConnectionItemViewModel Item() => new(new ConnectionProfile
+    {
+        Name = "web-01",
+        Host = "web-01.example.com",
+        Protocol = ProtocolType.Ssh,
+    });
+}

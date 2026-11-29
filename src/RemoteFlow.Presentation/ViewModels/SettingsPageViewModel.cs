@@ -398,6 +398,10 @@ public sealed partial class SettingsPageViewModel : ObservableObject
     [ObservableProperty]
     private bool _offerRestoreSessions = true;
 
+    /// <summary>启动时直接恢复上次的会话（Windows）。关闭时由首页卡片提供恢复。</summary>
+    [ObservableProperty]
+    private bool _autoRestoreSessions;
+
     public IReadOnlyList<PillDelayOption> PillRevealDelayOptions { get; } =
     [
         new(0, "立即"),
@@ -503,6 +507,7 @@ public sealed partial class SettingsPageViewModel : ObservableObject
             ?? SessionPillPositionOptions[1];
         ConfirmCloseSession = _settings.ConfirmCloseSession;
         OfferRestoreSessions = _settings.OfferRestoreSessions;
+        AutoRestoreSessions = _settings.AutoRestoreSessions;
 
         SelectedPillRevealDelayWindowFull = NearestPillDelay(PillRevealDelayOptions, _settings.PillRevealDelayWindowFullMs);
         SelectedPillHideDelayWindowFull = NearestPillDelay(PillHideDelayOptions, _settings.PillHideDelayWindowFullMs);
@@ -755,6 +760,7 @@ public sealed partial class SettingsPageViewModel : ObservableObject
     partial void OnSelectedSessionPillPositionChanged(SessionPillPositionOption value) => Save();
     partial void OnConfirmCloseSessionChanged(bool value) => Save();
     partial void OnOfferRestoreSessionsChanged(bool value) => Save();
+    partial void OnAutoRestoreSessionsChanged(bool value) => Save();
     partial void OnSelectedPillRevealDelayWindowFullChanged(PillDelayOption value) => Save();
     partial void OnSelectedPillHideDelayWindowFullChanged(PillDelayOption value) => Save();
     partial void OnSelectedPillRevealDelayScreenFullChanged(PillDelayOption value) => Save();
@@ -811,6 +817,7 @@ public sealed partial class SettingsPageViewModel : ObservableObject
         _settings.SessionPillPosition = SelectedSessionPillPosition.Value;
         _settings.ConfirmCloseSession = ConfirmCloseSession;
         _settings.OfferRestoreSessions = OfferRestoreSessions;
+        _settings.AutoRestoreSessions = AutoRestoreSessions;
 
         _settings.PillRevealDelayWindowFullMs = SelectedPillRevealDelayWindowFull.Ms;
         _settings.PillHideDelayWindowFullMs = SelectedPillHideDelayWindowFull.Ms;

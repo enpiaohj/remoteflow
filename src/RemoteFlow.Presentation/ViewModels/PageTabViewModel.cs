@@ -1,4 +1,4 @@
-using CommunityToolkit.Mvvm.ComponentModel;
+﻿using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace RemoteFlow.Presentation.ViewModels;
 
@@ -25,4 +25,7 @@ public sealed partial class PageTabViewModel : WorkspaceTabViewModel
     }
 
     public override bool CanClose => false;
+
+    /// <summary>读屏与界面自动化用：读出页面名称，而不是类名。</summary>
+    public override string ToString() => Title;
 }

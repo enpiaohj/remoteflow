@@ -158,6 +158,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         // 首页 / 连接页所有「点设备→开会话」都收敛到这里统一处理：去重、聚焦、失败提示。
         HomePage.OpenConnectionRequested += async (_, profile) => await OpenSessionAsync(profile);
+        HomePage.RestoreSessionsRequested += async (_, profiles) => await OpenSessionsSequentiallyAsync(profiles);
         ConnectionsPage.OpenConnectionRequested += async (_, profile) => await OpenSessionAsync(profile);
 
         // 批量连接：按顺序逐个打开，每个会话等到真正开始连接再开下一个（见 OpenSessionsSequentiallyAsync）。
@@ -1015,6 +1016,47 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             await OpenSessionsSequentiallyAsync(profiles);
         }
+    }
+
+    /// <summary>
+    /// 启动时处理上次退出时还开着的会话（Windows 首页改版）：
+    /// 打开了「启动时自动恢复」就直接恢复；否则交给首页「恢复上次的会话」卡片，不再弹询问框。
+    /// 与 <see cref="OfferRestoreSessionsAsync"/> 一样只处理一次，并立即清空记录，避免下次启动重复出现。
+    /// </summary>
+    public async Task PrepareRestoreSessionsAsync()
+    {
+        if (_restoreOffered)
+        {
+            return;
+        }
+
+        _restoreOffered = true;
+        if (_settings.LastSessionProfileIds.Count == 0)
+        {
+            return;
+        }
+
+        var ids = _settings.LastSessionProfileIds
+            .Select(s => Guid.TryParse(s, out var id) ? id : (Guid?)null)
+            .OfType<Guid>()
+            .ToList();
+
+        _settings.LastSessionProfileIds = [];
+        PersistSettings();
+
+        var profiles = await _sessions.GetProfilesAsync(ids);
+        if (profiles.Count == 0 || Tabs.OfType<SessionTabViewModel>().Any())
+        {
+            return;
+        }
+
+        if (_settings.AutoRestoreSessions)
+        {
+            await OpenSessionsSequentiallyAsync(profiles);
+            return;
+        }
+
+        HomePage.SetRestorableSessions(profiles);
     }
 
     /// <summary>Ctrl+K：聚焦全局搜索。实际聚焦由视图处理。</summary>

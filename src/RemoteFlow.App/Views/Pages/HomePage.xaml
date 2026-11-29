@@ -295,216 +295,538 @@
                 </StackPanel>
             </Grid>
         </DataTemplate>
+
+        <!-- ── S2 首页样式 ── -->
+        <!-- 首页上的一块面板：浅底 + 细描边。只用在需要分出来的块（恢复卡片、数字栏、正在进行）。 -->
+        <Style x:Key="Home.Panel" TargetType="Border">
+            <Setter Property="Background" Value="{DynamicResource Bg.Layer}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Stroke.Subtle}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="10" />
+        </Style>
+        <Style x:Key="Home.StepCard" TargetType="Border" BasedOn="{StaticResource Home.Panel}">
+            <Setter Property="Padding" Value="16,14" />
+            <Setter Property="Margin" Value="0,0,0,8" />
+        </Style>
+        <Style x:Key="Home.StepNo" TargetType="Border">
+            <Setter Property="Width" Value="24" />
+            <Setter Property="Height" Value="24" />
+            <Setter Property="CornerRadius" Value="12" />
+            <Setter Property="VerticalAlignment" Value="Top" />
+            <Setter Property="Background" Value="{DynamicResource Bg.Selected}" />
+        </Style>
+        <Style x:Key="Home.StepNoText" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontWeight" Value="Bold" />
+            <Setter Property="Foreground" Value="{DynamicResource Brand.Default}" />
+            <Setter Property="HorizontalAlignment" Value="Center" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style x:Key="Home.Stat" TargetType="StackPanel">
+            <Setter Property="Orientation" Value="Horizontal" />
+            <Setter Property="Margin" Value="16,11,22,11" />
+        </Style>
+        <Style x:Key="Home.StatNumber" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="21" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{DynamicResource Text.Primary}" />
+            <Setter Property="VerticalAlignment" Value="Bottom" />
+        </Style>
+        <Style x:Key="Home.StatLabel" TargetType="TextBlock" BasedOn="{StaticResource Text.Caption}">
+            <Setter Property="Margin" Value="7,0,0,3" />
+            <Setter Property="VerticalAlignment" Value="Bottom" />
+        </Style>
+        <Style x:Key="Home.DayTitle" TargetType="TextBlock" BasedOn="{StaticResource Text.Caption}">
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Margin" Value="4,12,0,4" />
+        </Style>
+        <Style x:Key="Home.EmptyLine" TargetType="Border">
+            <Setter Property="BorderBrush" Value="{DynamicResource Stroke.Default}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="Padding" Value="14,12" />
+            <Setter Property="Margin" Value="0,8,0,0" />
+        </Style>
+        <!-- 整行可点的按钮（分组、需要注意）：浅底卡片，悬停换底色，键盘焦点给描边 -->
+        <Style x:Key="Home.RowButton" TargetType="Button">
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Padding" Value="10,8" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Root" Background="{DynamicResource Bg.Layer}" BorderBrush="{DynamicResource Stroke.Subtle}"
+                                BorderThickness="1" CornerRadius="9" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Stretch" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Root" Property="Background" Value="{DynamicResource Bg.Hover}" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Root" Property="BorderBrush" Value="{DynamicResource Brand.Default}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="Home.ChipButton" TargetType="Button">
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Root" Background="{DynamicResource Bg.Workspace}" BorderBrush="{DynamicResource Stroke.Subtle}"
+                                BorderThickness="1" CornerRadius="8" Padding="8,4,10,4">
+                            <ContentPresenter />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Root" Property="BorderBrush" Value="{DynamicResource Stroke.Default}" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Root" Property="BorderBrush" Value="{DynamicResource Brand.Default}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="Home.IconButton" TargetType="Button">
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Root" Background="Transparent" CornerRadius="8" Padding="2">
+                            <ContentPresenter />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Root" Property="Background" Value="{DynamicResource Bg.Hover}" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Root" Property="Background" Value="{DynamicResource Bg.Hover}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 「最近」的一行：时间 | 设备 | 做了什么 | 结果 | 重试 / 切换 / 连接 -->
+        <DataTemplate x:Key="Home.RecentRow" DataType="{x:Type vm:HomeRecentRow}">
+            <Border BorderBrush="{DynamicResource Stroke.Subtle}" BorderThickness="0,0,0,1" Height="44" Padding="4,0">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="46" />
+                        <ColumnDefinition Width="*" MinWidth="120" />
+                        <ColumnDefinition Width="92" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="{Binding TimeText}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" />
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Image Style="{StaticResource DeviceIcon.Image}" Width="26" Height="26"
+                               Source="{Binding DeviceIconKey, Converter={StaticResource KeyToImageSource}}" />
+                        <TextBlock Text="{Binding Name}" Margin="10,0,8,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                   Foreground="{DynamicResource Text.Primary}" />
+                    </StackPanel>
+                    <TextBlock Grid.Column="2" Text="{Binding ActionText}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="3" Text="{Binding ResultText}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" FontSize="12">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Foreground" Value="{DynamicResource Text.Tertiary}" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding State}" Value="Failed">
+                                        <Setter Property="Foreground" Value="{DynamicResource Status.Danger}" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding State}" Value="Live">
+                                        <Setter Property="Foreground" Value="{DynamicResource Status.Success}" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                    <Button Grid.Column="4" Style="{StaticResource Button.Secondary}" Height="28" Padding="10,0" MinWidth="70"
+                            Content="{Binding ActionLabel}" VerticalAlignment="Center"
+                            IsEnabled="{Binding CanAct}"
+                            AutomationProperties.Name="{Binding Name, StringFormat={}{0} 的操作}"
+                            Command="{Binding DataContext.RecentRowActionCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                            CommandParameter="{Binding}" />
+                </Grid>
+            </Border>
+        </DataTemplate>
+
+        <!-- 右栏收藏：设备图标 + 名称 + 协议标记。单击选中、双击连接、右键菜单与原收藏行一致。 -->
+        <DataTemplate x:Key="Home.FavoriteCompact" DataType="{x:Type vm:ConnectionItemViewModel}">
+            <Border x:Name="Root" Background="Transparent" CornerRadius="8" Padding="8,5" Cursor="Hand"
+                    ToolTip="{Binding Host}" ContextMenu="{StaticResource HomeRowMenu}"
+                    MouseLeftButtonDown="OnFavoriteRowMouseDown">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Image Style="{StaticResource DeviceIcon.Image}" Width="26" Height="26"
+                           Source="{Binding DeviceIconKey, Converter={StaticResource KeyToImageSource}}" />
+                    <TextBlock Grid.Column="1" Text="{Binding Name}" Margin="10,0,8,0" VerticalAlignment="Center"
+                               TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Text.Primary}" />
+                    <ContentControl Grid.Column="2" Content="{Binding}" ContentTemplate="{StaticResource ProtocolBadge.Template}"
+                                    VerticalAlignment="Center" Focusable="False" />
+                </Grid>
+            </Border>
+            <DataTemplate.Triggers>
+                <Trigger SourceName="Root" Property="IsMouseOver" Value="True">
+                    <Setter TargetName="Root" Property="Background" Value="{DynamicResource Bg.Hover}" />
+                </Trigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
     </UserControl.Resources>
 
-    <!-- 内容铺满整个工作区：横向到页边距，纵向由「收藏 / 最近活动」行吃满。
-         直接用一个填充视口的 Grid，不套外层 ScrollViewer——套了会因为 MinHeight
-         与滚动条的相互作用把问候语顶出可视区。溢出交给两张卡片内部各自的 ScrollViewer。 -->
-    <Grid Margin="28,28,28,20">
+    <!-- S2 首页：问候 + 快速连接 → 恢复上次的会话 / 正在进行 / 新用户三步开始 → 数字栏 →
+         左边按天分组的「最近」，右边窄栏是分组、收藏、需要注意。
+         不套外层 ScrollViewer（问候语会被顶出可视区），左右两栏各自滚动。 -->
+    <Grid Margin="28,22,28,16">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" MinHeight="220" />
+            <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-            <!-- 问候语 + 统一日期 | 指标块（连接 / 已连接会话 / 收藏） -->
-            <Grid Grid.Row="0" Margin="0,0,0,18">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <StackPanel Grid.Column="0" VerticalAlignment="Bottom">
-                    <TextBlock Style="{StaticResource Text.PageTitle}" Text="{Binding Greeting, Mode=OneWay}" />
-                    <TextBlock Text="{Binding DateLine, Mode=OneWay}" Style="{StaticResource Text.PageSubtitle}"
-                               Foreground="{DynamicResource Text.Tertiary}" Margin="0,3,0,0" />
-                </StackPanel>
+        <!-- 问候 + 日期 | 快速连接 -->
+        <Grid Grid.Row="0" Margin="0,0,0,14">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock Style="{StaticResource Text.PageTitle}" VerticalAlignment="Center" Text="{Binding Greeting, Mode=OneWay}" />
+                <TextBlock Text="{Binding DateLine, Mode=OneWay}" Style="{StaticResource Text.Caption}"
+                           Foreground="{DynamicResource Text.Tertiary}" Margin="14,4,0,0" VerticalAlignment="Center" />
+            </StackPanel>
+            <Button x:Name="QuickConnectButton" Grid.Column="1" Width="320" Height="34" Cursor="Hand"
+                    Click="OnQuickConnectClick"
+                    AutomationProperties.Name="快速连接：输入主机名或 IP"
+                    ToolTip="输入主机名、IP 或设备名称连接（Ctrl+K）">
+                <Button.Template>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Root" CornerRadius="8" BorderThickness="1" Padding="12,0,8,0"
+                                BorderBrush="{DynamicResource Stroke.Default}" Background="{DynamicResource Bg.Layer}">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.Connect}" Width="14" Height="14"
+                                      Fill="{DynamicResource Brand.Default}" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="1" Text="输入主机名或 IP 连接" Margin="9,0,0,0"
+                                           Style="{StaticResource Text.Caption}" VerticalAlignment="Center" />
+                                <Border Grid.Column="2" BorderThickness="1" BorderBrush="{DynamicResource Stroke.Default}"
+                                        CornerRadius="4" Padding="5,0" VerticalAlignment="Center">
+                                    <TextBlock Text="Ctrl+K" FontSize="10.5" Foreground="{DynamicResource Text.Tertiary}" />
+                                </Border>
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Root" Property="BorderBrush" Value="{DynamicResource Text.Tertiary}" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Root" Property="BorderBrush" Value="{DynamicResource Brand.Default}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Button.Template>
+            </Button>
+        </Grid>
 
-                <!-- 指标块：在线 / 离线 / 已连接会话（收藏数在下方「收藏」卡片里已能看到）。已连接会话为 0 时数字用次级灰 -->
-                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Bottom">
-                    <StackPanel.Resources>
-                        <Style x:Key="Home.KpiCard" TargetType="Border">
-                            <Setter Property="Background" Value="{DynamicResource Bg.Layer}" />
-                            <Setter Property="BorderBrush" Value="{DynamicResource Stroke.Subtle}" />
-                            <Setter Property="BorderThickness" Value="1" />
-                            <Setter Property="CornerRadius" Value="{StaticResource Radius.Large}" />
-                            <Setter Property="Padding" Value="16,9" />
-                            <Setter Property="MinWidth" Value="104" />
-                            <Setter Property="Margin" Value="10,0,0,0" />
-                        </Style>
-                        <!-- 可点击的指标块：外观与 KpiCard 一致，悬停换底色 -->
-                        <Style x:Key="Home.KpiButton" TargetType="Button">
-                            <Setter Property="Cursor" Value="Hand" />
-                            <Setter Property="Margin" Value="10,0,0,0" />
-                            <Setter Property="Template">
-                                <Setter.Value>
-                                    <ControlTemplate TargetType="Button">
-                                        <Border x:Name="Card" Background="{DynamicResource Bg.Layer}" BorderBrush="{DynamicResource Stroke.Subtle}"
-                                                BorderThickness="1" CornerRadius="{StaticResource Radius.Large}" Padding="16,9" MinWidth="104">
-                                            <ContentPresenter />
-                                        </Border>
-                                        <ControlTemplate.Triggers>
-                                            <Trigger Property="IsMouseOver" Value="True">
-                                                <Setter TargetName="Card" Property="Background" Value="{DynamicResource Bg.Hover}" />
-                                            </Trigger>
-                                            <Trigger Property="IsKeyboardFocused" Value="True">
-                                                <Setter TargetName="Card" Property="BorderBrush" Value="{DynamicResource Brand.Default}" />
-                                            </Trigger>
-                                        </ControlTemplate.Triggers>
-                                    </ControlTemplate>
-                                </Setter.Value>
-                            </Setter>
-                        </Style>
-                    </StackPanel.Resources>
-                    <!-- 在线 / 离线：点击跳到工作台并带上对应的状态筛选。探测关闭时退回显示连接总数 -->
-                    <Button Style="{StaticResource Home.KpiButton}" Tag="Online" Click="OnPresenceKpiClick"
-                            ToolTip="在工作台查看在线设备"
-                            Visibility="{Binding DataContext.ConnectionsPage.PresenceProbeEnabled, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVisibility}}">
-                        <StackPanel>
-                            <TextBlock Text="在线" Style="{StaticResource Text.Caption}" />
-                            <TextBlock FontSize="22" FontWeight="SemiBold" Foreground="{DynamicResource Status.Success}"
-                                       Text="{Binding DataContext.ConnectionsPage.OnlineCount, RelativeSource={RelativeSource AncestorType=Window}, Mode=OneWay}" />
+        <!-- 第一行：新用户三步开始 / 恢复上次的会话 / 正在进行 -->
+        <Grid Grid.Row="1">
+            <!-- 新用户：三步开始 -->
+            <StackPanel Visibility="{Binding IsFirstRun, Converter={StaticResource BoolToVisibility}}" MaxWidth="760" HorizontalAlignment="Left">
+                <TextBlock Text="不用先建设备：点右上角输入地址就能直接连，连上后可以一键存为设备。"
+                           Style="{StaticResource Text.Caption}" Margin="0,0,0,16" />
+                <TextBlock Text="三步开始" Style="{StaticResource Text.SectionTitle}" Margin="0,0,0,10" />
+                <Border Style="{StaticResource Home.StepCard}">
+                    <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                        <Border Style="{StaticResource Home.StepNo}"><TextBlock Text="1" Style="{StaticResource Home.StepNoText}" /></Border>
+                        <StackPanel Grid.Column="1" Margin="14,0,0,0">
+                            <TextBlock Text="添加设备" FontWeight="SemiBold" Style="{StaticResource Text.Body}" />
+                            <TextBlock Text="填主机名或 IP、选协议；也可以从 CSV 或备份文件导入。" Style="{StaticResource Text.Caption}" Margin="0,2,0,0" />
+                            <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                                <Button Style="{StaticResource Button.Primary}" Content="新建连接"
+                                        Command="{Binding DataContext.NewConnectionCommand, RelativeSource={RelativeSource AncestorType=Window}}" />
+                                <Button Style="{StaticResource Button.Secondary}" Content="从文件导入…" Margin="8,0,0,0"
+                                        Command="{Binding DataContext.NavigateToCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                        CommandParameter="{x:Static vm:NavigationPage.Settings}" />
+                            </StackPanel>
                         </StackPanel>
-                    </Button>
-                    <Button Style="{StaticResource Home.KpiButton}" Tag="Offline" Click="OnPresenceKpiClick"
-                            ToolTip="在工作台查看离线设备"
-                            Visibility="{Binding DataContext.ConnectionsPage.PresenceProbeEnabled, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVisibility}}">
-                        <StackPanel>
-                            <TextBlock Text="离线" Style="{StaticResource Text.Caption}" />
-                            <TextBlock FontSize="22" FontWeight="SemiBold" Foreground="{DynamicResource Text.Secondary}"
-                                       Text="{Binding DataContext.ConnectionsPage.OfflineCount, RelativeSource={RelativeSource AncestorType=Window}, Mode=OneWay}" />
+                    </Grid>
+                </Border>
+                <Border Style="{StaticResource Home.StepCard}">
+                    <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                        <Border Style="{StaticResource Home.StepNo}"><TextBlock Text="2" Style="{StaticResource Home.StepNoText}" /></Border>
+                        <StackPanel Grid.Column="1" Margin="14,0,0,0">
+                            <TextBlock Text="保存账号（可选）" FontWeight="SemiBold" Style="{StaticResource Text.Body}" />
+                            <TextBlock Text="把常用账号存成凭据，多台设备共用，改密码只改一处。" Style="{StaticResource Text.Caption}" Margin="0,2,0,0" />
+                            <Button Style="{StaticResource Button.Secondary}" Content="新建凭据" HorizontalAlignment="Left" Margin="0,10,0,0"
+                                    Command="{Binding DataContext.NewCredentialCommand, RelativeSource={RelativeSource AncestorType=Window}}" />
                         </StackPanel>
-                    </Button>
-                    <Border Style="{StaticResource Home.KpiCard}"
-                            Visibility="{Binding DataContext.ConnectionsPage.PresenceProbeEnabled, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource InverseBoolToVisibility}}">
-                        <StackPanel>
-                            <TextBlock Text="连接" Style="{StaticResource Text.Caption}" />
-                            <TextBlock Text="{Binding TotalConnections, Mode=OneWay}" FontSize="22" FontWeight="SemiBold"
-                                       Foreground="{DynamicResource Text.Primary}" />
+                    </Grid>
+                </Border>
+                <Border Style="{StaticResource Home.StepCard}">
+                    <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                        <Border Style="{StaticResource Home.StepNo}"><TextBlock Text="3" Style="{StaticResource Home.StepNoText}" /></Border>
+                        <StackPanel Grid.Column="1" Margin="14,0,0,0">
+                            <TextBlock Text="连接" FontWeight="SemiBold" Style="{StaticResource Text.Body}" />
+                            <TextBlock Text="双击设备、在详情里点「连接」，或按 Ctrl+K 搜索后回车。" Style="{StaticResource Text.Caption}" Margin="0,2,0,0" />
                         </StackPanel>
-                    </Border>
-                    <Border Style="{StaticResource Home.KpiCard}">
-                        <StackPanel>
-                            <TextBlock Text="已连接会话" Style="{StaticResource Text.Caption}" />
-                            <TextBlock Text="{Binding ConnectedSessions, Mode=OneWay}" FontSize="22" FontWeight="SemiBold">
-                                <TextBlock.Style>
-                                    <Style TargetType="TextBlock">
-                                        <Setter Property="Foreground" Value="{DynamicResource Status.Info}" />
-                                        <Style.Triggers>
-                                            <DataTrigger Binding="{Binding ConnectedSessions}" Value="0">
-                                                <Setter Property="Foreground" Value="{DynamicResource Text.Tertiary}" />
-                                            </DataTrigger>
-                                        </Style.Triggers>
-                                    </Style>
-                                </TextBlock.Style>
-                            </TextBlock>
-                        </StackPanel>
-                    </Border>
-                </StackPanel>
-            </Grid>
-
-            <!-- 首次使用引导 -->
-            <Border Grid.Row="1" Style="{StaticResource Surface.Card}" Padding="24" Margin="0,0,0,24"
-                    Visibility="{Binding IsFirstRun, Converter={StaticResource BoolToVisibility}}">
-                <StackPanel>
-                    <TextBlock Text="欢迎使用 RemoteFlow" Style="{StaticResource Text.SectionTitle}" />
-                    <TextBlock Style="{StaticResource Text.BodySecondary}" TextWrapping="Wrap" Margin="0,8,0,0"
-                               Text="把 RDP、SSH、VNC 连接统一到一个工作台。先创建一个连接，或从设置的「数据与备份」导入既有的服务器清单。" />
-                    <TextBlock Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,10,0,0"
-                               Text="密码与私钥由 Windows DPAPI 加密后单独保存，不会写入连接数据库，也不会随导出文件带走。" />
-                </StackPanel>
-            </Border>
-
-            <!-- 最近连接 -->
-            <StackPanel Grid.Row="2" Margin="0,0,0,24"
-                        Visibility="{Binding HasRecent, Converter={StaticResource BoolToVisibility}}">
-                <Grid Margin="0,0,0,12">
-                    <TextBlock Text="最近连接" Style="{StaticResource Text.SectionTitle}" />
-                    <Button Content="查看全部" Style="{StaticResource Home.LinkButton}"
-                            HorizontalAlignment="Right" Command="{Binding ViewAllRecentCommand}" />
-                </Grid>
-                <!-- 负右边距抵消最后一张卡片的 gutter，使卡片右缘与下方两列对齐 -->
-                <ItemsControl ItemsSource="{Binding RecentItems}" ItemTemplate="{StaticResource RecentCard}"
-                              Margin="0,0,-14,0">
-                    <ItemsControl.ItemsPanel>
-                        <ItemsPanelTemplate>
-                            <UniformGrid Rows="1" />
-                        </ItemsPanelTemplate>
-                    </ItemsControl.ItemsPanel>
-                </ItemsControl>
+                    </Grid>
+                </Border>
             </StackPanel>
 
-            <!-- 收藏 + 最近活动：占据剩余竖向空间 -->
-            <Grid Grid.Row="3" Margin="0">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="24" />
-                    <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
+            <!-- 恢复上次的会话（没有打开的会话时） -->
+            <Border Style="{StaticResource Home.Panel}" Padding="16,12" Margin="0,0,0,12"
+                    Visibility="{Binding ShowRestoreCard, Converter={StaticResource BoolToVisibility}}">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <ItemsControl ItemsSource="{Binding RestoreItems}" VerticalAlignment="Center">
+                        <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate DataType="{x:Type vm:ConnectionItemViewModel}">
+                                <Button Style="{StaticResource Home.IconButton}" Margin="0,0,4,0" ToolTip="{Binding Name, StringFormat=只恢复 {0}}"
+                                        AutomationProperties.Name="{Binding Name, StringFormat=只恢复 {0}}"
+                                        Command="{Binding DataContext.RestoreOneCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                        CommandParameter="{Binding}">
+                                    <Image Style="{StaticResource DeviceIcon.Image}" Width="34" Height="34"
+                                           Source="{Binding DeviceIconKey, Converter={StaticResource KeyToImageSource}}" />
+                                </Button>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <StackPanel Grid.Column="1" Margin="14,0,12,0" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding RestoreTitle}" FontWeight="SemiBold" Style="{StaticResource Text.Body}" />
+                        <TextBlock Text="{Binding RestoreSubtitle}" Style="{StaticResource Text.Caption}" TextTrimming="CharacterEllipsis" Margin="0,2,0,0" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button Style="{StaticResource Button.Subtle}" Content="不恢复" Command="{Binding DismissRestoreCommand}" />
+                        <Button Style="{StaticResource Button.Primary}" Content="全部恢复" Margin="8,0,0,0" Command="{Binding RestoreAllCommand}" />
+                    </StackPanel>
+                </Grid>
+            </Border>
 
-                <!-- 收藏 -->
-                <Border Grid.Column="0" Style="{StaticResource Surface.Card}" Padding="18,16">
-                    <Grid>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="*" />
-                            <RowDefinition Height="Auto" />
-                        </Grid.RowDefinitions>
+            <!-- 正在进行：点会话直接切过去 -->
+            <Border Style="{StaticResource Home.Panel}" Padding="14,9" Margin="0,0,0,12"
+                    Visibility="{Binding HasOpenSessions, Converter={StaticResource BoolToVisibility}}">
+                <StackPanel Orientation="Horizontal">
+                    <Ellipse Width="8" Height="8" Fill="{DynamicResource Status.Success}" VerticalAlignment="Center" />
+                    <TextBlock Text="{Binding OpenSessionCount, StringFormat=正在进行 {0} 个会话}" FontWeight="SemiBold"
+                               Style="{StaticResource Text.Body}" Margin="9,0,14,0" VerticalAlignment="Center" />
+                    <ItemsControl ItemsSource="{Binding DataContext.Tabs, RelativeSource={RelativeSource AncestorType=Window}}" VerticalAlignment="Center">
+                        <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                        <ItemsControl.Resources>
+                            <DataTemplate DataType="{x:Type vm:PageTabViewModel}"><Grid Width="0" /></DataTemplate>
+                            <DataTemplate DataType="{x:Type vm:FileTransferTabViewModel}"><Grid Width="0" /></DataTemplate>
+                            <DataTemplate DataType="{x:Type vm:SessionTabViewModel}">
+                                <Button Style="{StaticResource Home.ChipButton}" Margin="0,0,6,0" Click="OnLiveSessionClick"
+                                        ToolTip="{Binding TabToolTip}" AutomationProperties.Name="{Binding TabTitle, StringFormat=切换到 {0}}">
+                                    <StackPanel Orientation="Horizontal">
+                                        <ContentControl Content="{Binding}" ContentTemplate="{StaticResource SessionKindBadge.Template}"
+                                                        VerticalAlignment="Center" Focusable="False" />
+                                        <TextBlock Text="{Binding TabTitle}" Margin="7,0,0,0" VerticalAlignment="Center" MaxWidth="160"
+                                                   TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Text.Primary}" />
+                                        <Ellipse Width="7" Height="7" Margin="8,0,0,0" VerticalAlignment="Center"
+                                                 Fill="{Binding StateBrushKey, Converter={StaticResource KeyToBrush}}" />
+                                    </StackPanel>
+                                </Button>
+                            </DataTemplate>
+                        </ItemsControl.Resources>
+                    </ItemsControl>
+                </StackPanel>
+            </Border>
+        </Grid>
 
-                        <Grid Grid.Row="0" Margin="0,0,0,10">
-                            <StackPanel Orientation="Horizontal">
-                                <Image Width="20" Height="20" VerticalAlignment="Center" RenderOptions.BitmapScalingMode="HighQuality" Source="{StaticResource Id.Favorite}" />
-                                <TextBlock Text="收藏" Style="{StaticResource Text.SectionTitle}" Margin="8,0,0,0" />
-                            </StackPanel>
-                            <Button Content="查看全部" Style="{StaticResource Home.LinkButton}"
-                                    HorizontalAlignment="Right" Command="{Binding ViewAllFavoritesCommand}" />
-                        </Grid>
-
-                        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
-                                      Padding="0,0,4,0">
-                            <StackPanel>
-                                <ItemsControl ItemsSource="{Binding FavoriteItems}" ItemTemplate="{StaticResource FavoriteRow}"
-                                              Visibility="{Binding HasFavorites, Converter={StaticResource BoolToVisibility}}" />
-                                <TextBlock Style="{StaticResource Text.Caption}" Margin="0,6,0,10" TextWrapping="Wrap"
-                                           Text="还没有收藏的连接。在「我的连接」里点星标即可加入。"
-                                           Visibility="{Binding HasFavorites, Converter={StaticResource InverseBoolToVisibility}}" />
-                            </StackPanel>
-                        </ScrollViewer>
-
-                    </Grid>
-                </Border>
-
-                <!-- 最近活动 -->
-                <Border Grid.Column="2" Style="{StaticResource Surface.Card}" Padding="18,16">
-                    <Grid>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="*" />
-                            <RowDefinition Height="Auto" />
-                        </Grid.RowDefinitions>
-
-                        <Grid Grid.Row="0" Margin="0,0,0,10">
-                            <StackPanel Orientation="Horizontal">
-                                <Image Width="20" Height="20" VerticalAlignment="Center" RenderOptions.BitmapScalingMode="HighQuality" Source="{StaticResource Id.History}" />
-                                <TextBlock Text="最近活动" Style="{StaticResource Text.SectionTitle}" Margin="8,0,0,0" />
-                            </StackPanel>
-                            <Button Content="查看全部" Style="{StaticResource Home.LinkButton}"
-                                    HorizontalAlignment="Right" Command="{Binding ViewAllActivityCommand}" />
-                        </Grid>
-
-                        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
-                                      Padding="0,0,4,0">
-                            <StackPanel>
-                                <ItemsControl ItemsSource="{Binding RecentHistory}" ItemTemplate="{StaticResource ActivityRow}"
-                                              Visibility="{Binding HasActivity, Converter={StaticResource BoolToVisibility}}" />
-                                <TextBlock Style="{StaticResource Text.Caption}" Margin="0,6,0,10" TextWrapping="Wrap"
-                                           Text="还没有连接记录。"
-                                           Visibility="{Binding HasActivity, Converter={StaticResource InverseBoolToVisibility}}" />
-                            </StackPanel>
-                        </ScrollViewer>
-
-                    </Grid>
-                </Border>
+        <!-- 数字栏 -->
+        <Border Grid.Row="2" Style="{StaticResource Home.Panel}" Padding="4,0" Margin="0,0,0,16"
+                Visibility="{Binding IsFirstRun, Converter={StaticResource InverseBoolToVisibility}}">
+            <Grid>
+                <StackPanel Orientation="Horizontal">
+                    <StackPanel Style="{StaticResource Home.Stat}">
+                        <TextBlock Text="{Binding TotalConnections}" Style="{StaticResource Home.StatNumber}" />
+                        <TextBlock Text="台设备" Style="{StaticResource Home.StatLabel}" />
+                    </StackPanel>
+                    <StackPanel Style="{StaticResource Home.Stat}">
+                        <TextBlock Text="{Binding OpenSessionCount}" Style="{StaticResource Home.StatNumber}" />
+                        <TextBlock Text="个会话进行中" Style="{StaticResource Home.StatLabel}" />
+                    </StackPanel>
+                    <StackPanel Style="{StaticResource Home.Stat}">
+                        <TextBlock Text="{Binding TodayConnectionCount}" Style="{StaticResource Home.StatNumber}" />
+                        <TextBlock Text="次今天的连接" Style="{StaticResource Home.StatLabel}" />
+                    </StackPanel>
+                    <StackPanel Style="{StaticResource Home.Stat}">
+                        <TextBlock Text="{Binding AttentionCount}">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource Home.StatNumber}">
+                                    <Setter Property="Foreground" Value="{DynamicResource Status.Warning}" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding AttentionCount}" Value="0">
+                                            <Setter Property="Foreground" Value="{DynamicResource Text.Tertiary}" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                        <TextBlock Text="项需要注意" Style="{StaticResource Home.StatLabel}" />
+                    </StackPanel>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,14,0"
+                            Visibility="{Binding IsPresenceProbeOff, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock Text="在线检测未开启，看不到哪些设备在线" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" />
+                    <Button Content="开启" Style="{StaticResource Home.LinkButton}" Margin="6,0,0,0" Command="{Binding OpenPresenceSettingsCommand}" />
+                </StackPanel>
             </Grid>
+        </Border>
+
+        <!-- 主体：最近 | 分组、收藏、需要注意 -->
+        <Grid Grid.Row="3" Visibility="{Binding IsFirstRun, Converter={StaticResource InverseBoolToVisibility}}">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="24" />
+                <ColumnDefinition Width="300" />
+            </Grid.ColumnDefinitions>
+
+            <!-- 最近：按天分组 -->
+            <Grid Grid.Column="0">
+                <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                <Grid Margin="0,0,0,4">
+                    <TextBlock Text="最近" Style="{StaticResource Text.SectionTitle}" />
+                    <Button Content="全部历史" Style="{StaticResource Home.LinkButton}" HorizontalAlignment="Right"
+                            Command="{Binding ViewAllActivityCommand}" />
+                </Grid>
+                <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel>
+                        <ItemsControl ItemsSource="{Binding RecentDays}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate DataType="{x:Type vm:HomeRecentDay}">
+                                    <StackPanel>
+                                        <TextBlock Text="{Binding Title}" Style="{StaticResource Home.DayTitle}" />
+                                        <ItemsControl ItemsSource="{Binding Rows}" ItemTemplate="{StaticResource Home.RecentRow}" />
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <Border Style="{StaticResource Home.EmptyLine}"
+                                Visibility="{Binding HasRecentDays, Converter={StaticResource InverseBoolToVisibility}}">
+                            <TextBlock Text="连接过的设备会显示在这里，失败的可以一键重试。" Style="{StaticResource Text.Caption}" />
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </Grid>
+
+            <!-- 右栏 -->
+            <Border Grid.Column="2" BorderBrush="{DynamicResource Stroke.Subtle}" BorderThickness="1,0,0,0" Padding="20,0,0,0" Margin="-20,0,0,0">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel>
+                        <!-- 分组 -->
+                        <StackPanel Visibility="{Binding HasGroups, Converter={StaticResource BoolToVisibility}}" Margin="0,0,0,16">
+                            <Grid Margin="0,0,0,8">
+                                <TextBlock Text="分组" Style="{StaticResource Text.SectionTitle}" />
+                                <Button Content="管理" Style="{StaticResource Home.LinkButton}" HorizontalAlignment="Right"
+                                        Command="{Binding DataContext.NavigateToCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                        CommandParameter="{x:Static vm:NavigationPage.Connections}" />
+                            </Grid>
+                            <ItemsControl ItemsSource="{Binding GroupSummaries}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate DataType="{x:Type vm:HomeGroupSummary}">
+                                        <Button Style="{StaticResource Home.RowButton}" Margin="0,0,0,4"
+                                                Command="{Binding DataContext.OpenGroupCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                CommandParameter="{Binding}" AutomationProperties.Name="{Binding Name}">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <Path Width="16" Height="16" Stretch="Uniform" Fill="{DynamicResource Text.Secondary}" VerticalAlignment="Center"
+                                                      Data="{Binding IconKey, Converter={StaticResource KeyToGeometry}}" />
+                                                <TextBlock Grid.Column="1" Text="{Binding Name}" Margin="10,0,8,0" VerticalAlignment="Center"
+                                                           TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Text.Primary}" />
+                                                <ItemsControl Grid.Column="2" ItemsSource="{Binding DeviceIconKeys}" VerticalAlignment="Center" IsHitTestVisible="False">
+                                                    <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate>
+                                                            <Image Style="{StaticResource DeviceIcon.Image}" Width="20" Height="20" Margin="2,0,0,0"
+                                                                   Source="{Binding Converter={StaticResource KeyToImageSource}}" />
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+                                                <TextBlock Grid.Column="3" Text="{Binding CountText}" Style="{StaticResource Text.Caption}"
+                                                           Margin="10,0,0,0" VerticalAlignment="Center" MinWidth="30" TextAlignment="Right" />
+                                            </Grid>
+                                        </Button>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+
+                        <!-- 收藏 -->
+                        <Grid Margin="0,0,0,6">
+                            <TextBlock Text="收藏" Style="{StaticResource Text.SectionTitle}" />
+                            <Button Content="全部" Style="{StaticResource Home.LinkButton}" HorizontalAlignment="Right"
+                                    Command="{Binding ViewAllFavoritesCommand}" />
+                        </Grid>
+                        <ItemsControl ItemsSource="{Binding FavoriteItems}" ItemTemplate="{StaticResource Home.FavoriteCompact}"
+                                      Visibility="{Binding HasFavorites, Converter={StaticResource BoolToVisibility}}" Margin="0,0,0,16" />
+                        <Border Style="{StaticResource Home.EmptyLine}" Margin="0,0,0,16"
+                                Visibility="{Binding HasFavorites, Converter={StaticResource InverseBoolToVisibility}}">
+                            <TextBlock Text="在设备上点 ☆ 收藏，常用设备会放在这里。" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" />
+                        </Border>
+
+                        <!-- 需要注意 -->
+                        <StackPanel Visibility="{Binding HasAttention, Converter={StaticResource BoolToVisibility}}">
+                            <TextBlock Text="需要注意" Style="{StaticResource Text.SectionTitle}" Margin="0,0,0,8" />
+                            <ItemsControl ItemsSource="{Binding AttentionItems}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate DataType="{x:Type vm:HomeAttentionItem}">
+                                        <Button Style="{StaticResource Home.RowButton}" Margin="0,0,0,6" Padding="12,9"
+                                                Command="{Binding DataContext.OpenAttentionCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                CommandParameter="{Binding}" AutomationProperties.Name="{Binding Title}">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                                <Path Width="14" Height="14" Stretch="Uniform" VerticalAlignment="Top" Margin="0,2,0,0">
+                                                    <Path.Style>
+                                                        <Style TargetType="Path">
+                                                            <Setter Property="Data" Value="{StaticResource Ui.Warning}" />
+                                                            <Setter Property="Fill" Value="{DynamicResource Status.Warning}" />
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding Kind}" Value="Error">
+                                                                    <Setter Property="Data" Value="{StaticResource Ui.Error}" />
+                                                                    <Setter Property="Fill" Value="{DynamicResource Status.Danger}" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Path.Style>
+                                                </Path>
+                                                <StackPanel Grid.Column="1" Margin="10,0,0,0">
+                                                    <TextBlock Text="{Binding Title}" FontWeight="SemiBold" Foreground="{DynamicResource Text.Primary}" TextWrapping="Wrap" />
+                                                    <TextBlock Text="{Binding Detail}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                                </StackPanel>
+                                            </Grid>
+                                        </Button>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
+            </Border>
+        </Grid>
     </Grid>
 </UserControl>

@@ -142,6 +142,25 @@ public partial class HomePage : UserControl
         }
     }
 
+    /// <summary>首页快速连接框：打开命令面板（输入地址直接连，或搜索设备与会话）。</summary>
+    private void OnQuickConnectClick(object sender, RoutedEventArgs e)
+    {
+        if (Window.GetWindow(this)?.DataContext is MainViewModel main)
+        {
+            main.FocusSearchCommand.Execute(null);
+        }
+    }
+
+    /// <summary>「正在进行」里的会话：点一下切到该会话标签。</summary>
+    private void OnLiveSessionClick(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is SessionTabViewModel tab
+            && Window.GetWindow(this)?.DataContext is MainViewModel main)
+        {
+            main.SelectedTab = tab;
+        }
+    }
+
     /// <summary>收藏行：单击选中（高亮），双击发起连接。单击不连以免误触。</summary>
     private void OnFavoriteRowMouseDown(object sender, MouseButtonEventArgs e)
     {
