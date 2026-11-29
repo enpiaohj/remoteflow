@@ -93,6 +93,57 @@ public sealed class DpapiCredentialVaultTests : IDisposable
     }
 
     [Fact]
+    public async Task 外部程序短暂占用保险库文件时保存仍然成功()
+    {
+        // 模拟杀毒 / 索引程序：反复以不共享删除的方式短暂打开 vault.dat（这会让 File.Replace 失败）。
+        await _vault.StoreSecretAsync(DpapiCredentialVault.CreateReference("seed"), "seed");
+        using var stop = new CancellationTokenSource();
+        var holds = 0;
+        var scanner = Task.Run(async () =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                try
+                {
+                    using (new FileStream(_workspace.VaultPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    {
+                        Interlocked.Increment(ref holds);
+                        Thread.Sleep(5);
+                    }
+                }
+                catch (IOException)
+                {
+                    // 正好在替换的瞬间：下一轮再占用。
+                }
+
+                await Task.Delay(3);
+            }
+        });
+
+        var pairs = Enumerable.Range(0, 30)
+            .Select(i => (Ref: DpapiCredentialVault.CreateReference($"lock{i}"), Secret: $"secret-{i}"))
+            .ToArray();
+        try
+        {
+            foreach (var (reference, secret) in pairs)
+            {
+                await _vault.StoreSecretAsync(reference, secret);
+            }
+        }
+        finally
+        {
+            stop.Cancel();
+            await scanner;
+        }
+
+        Assert.True(holds > 0, "模拟占用没有生效，测试不能说明问题");
+        foreach (var (reference, secret) in pairs)
+        {
+            Assert.Equal(secret, await _vault.RetrieveSecretAsync(reference));
+        }
+    }
+
+    [Fact]
     public async Task Resolve能把凭据元数据解析为可用凭据()
     {
         var passwordRef = DpapiCredentialVault.CreateReference("pw");

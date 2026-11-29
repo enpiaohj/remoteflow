@@ -221,7 +221,10 @@ public sealed class DpapiCredentialVault : ICredentialVault
 
         try
         {
-            await using var stream = File.OpenRead(_vaultPath);
+            // 共享 Delete：读取期间不挡住替换写入（File.Replace 需要删除 / 重命名原文件）。
+            await using var stream = new FileStream(
+                _vaultPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete,
+                bufferSize: 4096, useAsync: true);
             var store = await JsonSerializer.DeserializeAsync<Dictionary<string, string>>(stream, JsonOptions, ct);
             return store ?? [];
         }
@@ -242,20 +245,69 @@ public sealed class DpapiCredentialVault : ICredentialVault
     {
         var tempPath = _vaultPath + ".tmp";
 
-        await using (var stream = File.Create(tempPath))
+        // 杀毒软件实时扫描、搜索索引、备份 / 同步工具会在文件刚写完时短暂打开它。
+        // 撞上时 ReplaceFile 报「文件被占用」(0x20) 或「无法删除要被替换的文件」(1175)。
+        // 未传备份文件名时，这两种失败都保证原 vault 与临时文件完好，所以按递增间隔整体重试。
+        for (var attempt = 1; ; attempt++)
         {
-            await JsonSerializer.SerializeAsync(stream, store, JsonOptions, ct);
-            await stream.FlushAsync(ct);
-            stream.Flush(flushToDisk: true);
+            try
+            {
+                await using (var stream = File.Create(tempPath))
+                {
+                    await JsonSerializer.SerializeAsync(stream, store, JsonOptions, ct);
+                    await stream.FlushAsync(ct);
+                    stream.Flush(flushToDisk: true);
+                }
+
+                if (File.Exists(_vaultPath))
+                {
+                    File.Replace(tempPath, _vaultPath, destinationBackupFileName: null);
+                }
+                else
+                {
+                    File.Move(tempPath, _vaultPath);
+                }
+
+                if (attempt > 1)
+                {
+                    _logger.LogInformation("凭据保险库文件被其他程序短暂占用，第 {Attempt} 次写入成功", attempt);
+                }
+
+                return;
+            }
+            catch (Exception ex) when (IsTransientFileLock(ex) && attempt < SaveRetryDelaysMs.Length + 1)
+            {
+                _logger.LogWarning("凭据保险库文件被其他程序占用（{Error}），{Delay} ms 后重试",
+                    ex.Message, SaveRetryDelaysMs[attempt - 1]);
+                await Task.Delay(SaveRetryDelaysMs[attempt - 1], ct);
+            }
+        }
+    }
+
+    /// <summary>重试间隔，合计约 2.3 秒；超出后把异常交给上层提示用户。</summary>
+    private static readonly int[] SaveRetryDelaysMs = [20, 40, 80, 160, 250, 250, 250, 250, 500, 500];
+
+    private const int ErrorSharingViolation = 32;
+    private const int ErrorLockViolation = 33;
+    private const int ErrorUnableToRemoveReplaced = 1175;
+    private const int ErrorUnableToMoveReplacement = 1176;
+
+    /// <summary>是否为外部程序短暂占用文件造成的、可安全重试的失败。</summary>
+    private static bool IsTransientFileLock(Exception ex)
+    {
+        // 拒绝访问也可能是扫描程序持有删除挂起的句柄；只读属性 / ACL 拒绝重试后会照常失败上抛。
+        if (ex is UnauthorizedAccessException)
+        {
+            return true;
         }
 
-        if (File.Exists(_vaultPath))
+        if (ex is not IOException io)
         {
-            File.Replace(tempPath, _vaultPath, destinationBackupFileName: null);
+            return false;
         }
-        else
-        {
-            File.Move(tempPath, _vaultPath);
-        }
+
+        var code = io.HResult & 0xFFFF;
+        return code is ErrorSharingViolation or ErrorLockViolation
+            or ErrorUnableToRemoveReplaced or ErrorUnableToMoveReplacement;
     }
 }
