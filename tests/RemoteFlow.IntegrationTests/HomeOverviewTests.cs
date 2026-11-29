@@ -57,14 +57,16 @@ public sealed class HomeOverviewTests
         => Assert.Equal(expected, HomeOverviewText.Duration(TimeSpan.FromSeconds(seconds)));
 
     [Fact]
-    public void 失败的记录显示原因并提供重试()
+    public void 失败的记录不写原因并提供重试()
     {
         var row = new HomeRecentRow(Entry(ConnectionResult.Failed, ConnectionErrorCode.HostNotFound), Item(), isLive: false);
 
         Assert.Equal("Failed", row.State);
         Assert.Equal("重试", row.ActionLabel);
-        Assert.StartsWith("失败 · ", row.ResultText, StringComparison.Ordinal);
-        Assert.Contains(ConnectionErrorText.Title(ConnectionErrorCode.HostNotFound), row.ResultText, StringComparison.Ordinal);
+        // 首页只看现在连不连得上（在线状态写「离线」），不再写「找不到主机」之类的原因；
+        // 这句只在在线检测关闭时兜底显示。
+        Assert.Equal("连接失败", row.ResultText);
+        Assert.DoesNotContain(ConnectionErrorText.Title(ConnectionErrorCode.HostNotFound), row.ResultText, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -280,9 +280,18 @@
                             <Style TargetType="TextBlock">
                                 <Setter Property="Foreground" Value="{DynamicResource Text.Tertiary}" />
                                 <Style.Triggers>
+                                    <!-- 失败的行：有在线状态（「离线」）时不再写「连接失败」；在线检测关闭时才显示这句 -->
                                     <DataTrigger Binding="{Binding State}" Value="Failed">
                                         <Setter Property="Foreground" Value="{DynamicResource Status.Danger}" />
+                                        <Setter Property="Visibility" Value="Collapsed" />
                                     </DataTrigger>
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding State}" Value="Failed" />
+                                            <Condition Binding="{Binding Item.Presence}" Value="Unknown" />
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter Property="Visibility" Value="Visible" />
+                                    </MultiDataTrigger>
                                     <DataTrigger Binding="{Binding State}" Value="Live">
                                         <Setter Property="Foreground" Value="{DynamicResource Status.Success}" />
                                     </DataTrigger>

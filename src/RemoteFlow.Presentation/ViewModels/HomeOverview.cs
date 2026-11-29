@@ -87,9 +87,11 @@ public sealed class HomeRecentRow
                 return string.Empty;
             }
 
+            // 失败不写原因（「找不到主机」之类）：首页只关心现在连不连得上，由在线状态写「离线」；
+            // 在线检测关闭时界面上看不到离线，才用这句兜底（Windows 视图在显示在线状态时把它隐藏）。
             if (Entry.Result is ConnectionResult.Failed)
             {
-                return $"失败 · {ConnectionErrorText.Title(Entry.ErrorCode)}";
+                return "连接失败";
             }
 
             return Entry.Duration is { } d ? HomeOverviewText.Duration(d) : "已结束";
