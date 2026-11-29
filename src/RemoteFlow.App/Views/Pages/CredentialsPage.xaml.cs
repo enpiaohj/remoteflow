@@ -1,12 +1,18 @@
+﻿using System.ComponentModel;
+using System.Security.Cryptography;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Threading;
 using RemoteFlow.Presentation.ViewModels;
 
 namespace RemoteFlow.App.Views.Pages;
 
 /// <summary>
-/// 「凭据」页面。只管理凭据元数据，界面从不显示任何 Secret 明文。
+/// 「凭据」页面：左边按类型分组的列表，右边是选中凭据的详情。
+/// 明文 Secret 只在用户点「显示」或「复制」时从保险库取出：显示 30 秒后自动隐藏，
+/// 复制 30 秒后清空剪贴板（剪贴板仍是我们放进去的内容时才清）。视图模型不保存明文。
 /// </summary>
 public partial class CredentialsPage : UserControl
 {
@@ -17,6 +23,163 @@ public partial class CredentialsPage : UserControl
         // 多选模式：行单击切换勾选；Esc 退出。
         CredentialList.PreviewMouseLeftButtonDown += OnListMouseDown;
         CredentialList.KeyDown += OnListKeyDown;
+
+        _hideSecretTimer.Tick += (_, _) => HideSecret();
+        _clearClipboardTimer.Tick += (_, _) => ClearCopiedSecret();
+        DataContextChanged += OnDataContextChanged;
+        Unloaded += (_, _) => HideSecret();
+        IsVisibleChanged += (_, _) => { if (IsVisible) { SelectFirstIfNone(); } };
+    }
+
+    // ── 显示 / 复制密钥 ──
+
+    private static readonly TimeSpan SecretLifetime = TimeSpan.FromSeconds(30);
+    private const string MaskedSecret = "••••••••••••";
+    private readonly DispatcherTimer _hideSecretTimer = new() { Interval = SecretLifetime };
+    private readonly DispatcherTimer _clearClipboardTimer = new() { Interval = SecretLifetime };
+
+    /// <summary>复制进剪贴板的密钥的指纹（不留明文），到时比对后再清空。</summary>
+    private byte[]? _copiedSecretHash;
+
+    private void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (e.OldValue is INotifyPropertyChanged oldVm)
+        {
+            oldVm.PropertyChanged -= OnViewModelPropertyChanged;
+        }
+
+        if (e.NewValue is INotifyPropertyChanged newVm)
+        {
+            newVm.PropertyChanged += OnViewModelPropertyChanged;
+        }
+
+        if (e.OldValue is CredentialsPageViewModel oldPage)
+        {
+            oldPage.Items.CollectionChanged -= OnItemsChanged;
+        }
+
+        if (e.NewValue is CredentialsPageViewModel newPage)
+        {
+            newPage.Items.CollectionChanged += OnItemsChanged;
+            SelectFirstIfNone();
+        }
+    }
+
+    private void OnItemsChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+        => Dispatcher.BeginInvoke(DispatcherPriority.Background, SelectFirstIfNone);
+
+    /// <summary>主从视图：没有选中项时默认选中第一条，右边不空着。</summary>
+    private void SelectFirstIfNone()
+    {
+        if (ViewModel is { SelectedItem: null, IsMultiSelect: false, Items.Count: > 0 } vm)
+        {
+            vm.SelectedItem = vm.Items[0];
+        }
+    }
+
+    private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(CredentialsPageViewModel.SelectedItem))
+        {
+            // 换了凭据：先把上一条显示着的明文遮回去。
+            HideSecret();
+        }
+        else if (e.PropertyName == nameof(CredentialsPageViewModel.IsLoading)
+                 && sender is CredentialsPageViewModel { IsLoading: false, SelectedItem: null, Items.Count: > 0 } vm)
+        {
+            // 主从视图：进页面默认选中第一条，右边不空着。
+            vm.SelectedItem = vm.Items[0];
+        }
+    }
+
+    private async void OnRevealSecretClick(object sender, RoutedEventArgs e)
+    {
+        if (_hideSecretTimer.IsEnabled)
+        {
+            HideSecret();
+            return;
+        }
+
+        if (ViewModel is not { SelectedItem: { } item } vm)
+        {
+            return;
+        }
+
+        var secret = await vm.GetSecretForDisplayAsync(item);
+        if (secret is null)
+        {
+            SecretText.Text = "保险库里没有这条凭据的密钥，请编辑后重新填写";
+            return;
+        }
+
+        // 私钥很长，只显示第一行，完整内容用「复制」。
+        var firstLine = secret.Split('\n')[0].TrimEnd('\r');
+        SecretText.Text = firstLine.Length < secret.Length ? firstLine + " …" : firstLine;
+        SecretText.Foreground = (System.Windows.Media.Brush)FindResource("Text.Primary");
+        RevealSecretButton.Content = "隐藏";
+        _hideSecretTimer.Stop();
+        _hideSecretTimer.Start();
+    }
+
+    private void HideSecret()
+    {
+        _hideSecretTimer.Stop();
+        SecretText.Text = MaskedSecret;
+        SecretText.Foreground = (System.Windows.Media.Brush)FindResource("Text.Secondary");
+        RevealSecretButton.Content = "显示";
+    }
+
+    private async void OnCopySecretClick(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel is not { SelectedItem: { } item } vm)
+        {
+            return;
+        }
+
+        var secret = await vm.GetSecretForDisplayAsync(item);
+        if (secret is null || !ClipboardText.TryCopy(secret))
+        {
+            return;
+        }
+
+        _copiedSecretHash = SHA256.HashData(Encoding.UTF8.GetBytes(secret));
+        _clearClipboardTimer.Stop();
+        _clearClipboardTimer.Start();
+    }
+
+    /// <summary>30 秒后清空剪贴板：只在剪贴板里仍是我们复制的密钥时才清，用户之后复制的别的内容不动。</summary>
+    private void ClearCopiedSecret()
+    {
+        _clearClipboardTimer.Stop();
+        if (_copiedSecretHash is null)
+        {
+            return;
+        }
+
+        try
+        {
+            if (Clipboard.ContainsText()
+                && SHA256.HashData(Encoding.UTF8.GetBytes(Clipboard.GetText())).AsSpan().SequenceEqual(_copiedSecretHash))
+            {
+                Clipboard.Clear();
+            }
+        }
+        catch (System.Runtime.InteropServices.COMException)
+        {
+            // 剪贴板正被其他程序占用：放弃本次清理，不影响使用。
+        }
+        finally
+        {
+            _copiedSecretHash = null;
+        }
+    }
+
+    private void OnCopyUsernameClick(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel?.SelectedItem is { } item)
+        {
+            ClipboardText.TryCopy(item.Username);
+        }
     }
 
     private CredentialsPageViewModel? ViewModel => DataContext as CredentialsPageViewModel;

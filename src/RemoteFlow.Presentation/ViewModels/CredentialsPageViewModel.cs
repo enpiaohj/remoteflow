@@ -116,6 +116,7 @@ public sealed partial class CredentialsPageViewModel(
         {
             var all = await credentials.GetAllAsync(ct);
             var previousSelection = SelectedItem?.Id;
+            _profiles = [.. await connections.GetAllAsync(ct)];
 
             _all.Clear();
             foreach (var credential in all)
@@ -126,6 +127,7 @@ public sealed partial class CredentialsPageViewModel(
 
             ApplyFilter();
             SelectedItem = previousSelection is { } id ? Items.FirstOrDefault(i => i.Id == id) : null;
+            RefreshDetail();
         }
         finally
         {
@@ -504,6 +506,114 @@ public sealed partial class CredentialsPageViewModel(
 
     [RelayCommand]
     private async Task RefreshAsync() => await LoadAsync();
+
+    // ── 凭据详情（Windows 主从视图）：用在这些设备、批量更换、显示 / 复制密钥 ──
+    // 只做加法：macOS 凭据页不绑定这些成员。明文 Secret 不存进本视图模型。
+
+    private List<ConnectionProfile> _profiles = [];
+
+    /// <summary>选中凭据被哪些设备使用。</summary>
+    public ObservableCollection<ConnectionItemViewModel> SelectedUsages { get; } = [];
+
+    public bool HasSelectedUsages => SelectedUsages.Count > 0;
+
+    public string SelectedUsagesTitle => SelectedUsages.Count == 0 ? "还没有设备使用这条凭据" : $"用在这 {SelectedUsages.Count} 台设备";
+
+    /// <summary>批量更换的候选：同一类（Windows / SSH / VNC）的其他凭据。</summary>
+    public ObservableCollection<CredentialItemViewModel> ReplaceOptions { get; } = [];
+
+    [ObservableProperty]
+    private CredentialItemViewModel? _replaceTarget;
+
+    public bool CanReplace => SelectedItem is not null && SelectedUsages.Count > 0 && ReplaceOptions.Count > 0;
+
+    partial void OnSelectedItemChanged(CredentialItemViewModel? value) => RefreshDetail();
+
+    private void RefreshDetail()
+    {
+        SelectedUsages.Clear();
+        ReplaceOptions.Clear();
+        ReplaceTarget = null;
+        if (SelectedItem is { } item)
+        {
+            foreach (var profile in _profiles
+                         .Where(p => p.CredentialId == item.Id)
+                         .OrderBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase))
+            {
+                SelectedUsages.Add(new ConnectionItemViewModel(profile));
+            }
+
+            foreach (var other in _all
+                         .Where(c => c.Id != item.Id && SameFamily(c.Credential.Type, item.Credential.Type))
+                         .OrderBy(c => c.Name, StringComparer.CurrentCultureIgnoreCase))
+            {
+                ReplaceOptions.Add(other);
+            }
+
+            ReplaceTarget = ReplaceOptions.FirstOrDefault();
+        }
+
+        OnPropertyChanged(nameof(HasSelectedUsages));
+        OnPropertyChanged(nameof(SelectedUsagesTitle));
+        OnPropertyChanged(nameof(CanReplace));
+    }
+
+    /// <summary>同一类凭据才能互换：Windows 账号之间、SSH 之间、VNC 之间。</summary>
+    private static bool SameFamily(CredentialType a, CredentialType b) => Family(a) == Family(b);
+
+    private static int Family(CredentialType type) => type switch
+    {
+        CredentialType.WindowsDomain or CredentialType.LocalPassword => 1,
+        CredentialType.SshPassword or CredentialType.SshPrivateKey => 2,
+        _ => 3
+    };
+
+    /// <summary>把用到选中凭据的设备全部改成 <see cref="ReplaceTarget"/>（先确认）。</summary>
+    [RelayCommand]
+    private async Task ReplaceCredentialAsync()
+    {
+        if (SelectedItem is not { } source || ReplaceTarget is not { } target || SelectedUsages.Count == 0)
+        {
+            return;
+        }
+
+        var count = SelectedUsages.Count;
+        if (!await dialogs.ConfirmAsync(
+                "批量更换凭据",
+                $"把用「{source.Name}」的 {count} 台设备改成用「{target.Name}」？\n\n「{source.Name}」本身不会被删除。",
+                "全部更换"))
+        {
+            return;
+        }
+
+        foreach (var profile in _profiles.Where(p => p.CredentialId == source.Id).ToList())
+        {
+            profile.CredentialId = target.Id;
+            profile.UpdatedAt = DateTimeOffset.Now;
+            await connections.UpdateAsync(profile);
+        }
+
+        await LoadAsync();
+    }
+
+    /// <summary>
+    /// 取出凭据的密码 / 私钥交给界面显示或复制。不在本视图模型里保存；取不到（保险库里没有）返回 null。
+    /// </summary>
+    public async Task<string?> GetSecretForDisplayAsync(CredentialItemViewModel? item, CancellationToken ct = default)
+    {
+        if (item is null || !item.HasSecret)
+        {
+            return null;
+        }
+
+        using var resolved = await credentials.ResolveAsync(item.Id, ct);
+        if (resolved is null || resolved.SecretMissing)
+        {
+            return null;
+        }
+
+        return item.Credential.Type == CredentialType.SshPrivateKey ? resolved.PrivateKey : resolved.Password;
+    }
 }
 
 /// <summary>凭据列表行。</summary>
@@ -578,4 +688,27 @@ public sealed partial class CredentialItemViewModel(Credential credential, int u
     /// <summary>多选模式下是否被勾选。</summary>
     [ObservableProperty]
     private bool _isSelected;
+
+    /// <summary>超过这么多天没改就提醒更新。</summary>
+    public static readonly TimeSpan StaleAge = TimeSpan.FromDays(180);
+
+    public int DaysSinceUpdate => Math.Max(0, (int)(DateTimeOffset.Now - Credential.UpdatedAt).TotalDays);
+
+    public string UpdatedDisplay => DaysSinceUpdate switch
+    {
+        0 => "今天更新",
+        1 => "昨天更新",
+        var d => $"更新于 {d} 天前"
+    };
+
+    /// <summary>超过 180 天未更新。</summary>
+    public bool IsStale => DateTimeOffset.Now - Credential.UpdatedAt > StaleAge;
+
+    /// <summary>密钥一栏的标题：私钥 / 密码 / 口令。</summary>
+    public string SecretLabel => Credential.Type switch
+    {
+        CredentialType.SshPrivateKey => "私钥",
+        CredentialType.VncPassword or CredentialType.SshPassword => "口令",
+        _ => "密码"
+    };
 }
