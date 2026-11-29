@@ -1,17 +1,14 @@
-<!-- RemoteFlow 程序图标 · 小尺寸（16 / 24 / 32 px）。32 设计网格、满幅底座：
-     去掉挤出、辉光与反光，双箭头加粗，后箭头用青色。由 scripts/render-appicon.ps1 渲染。 -->
-<Canvas Width="32" Height="32" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
-  <Border Width="30" Height="30" Canvas.Left="1" Canvas.Top="1" CornerRadius="7">
-    <Border.Background>
-      <LinearGradientBrush StartPoint="0.2,0" EndPoint="0.8,1">
-        <GradientStop Color="#FF7AA2FF" Offset="0" />
-        <GradientStop Color="#FF4468F2" Offset="0.42" />
-        <GradientStop Color="#FF2A33B0" Offset="1" />
-      </LinearGradientBrush>
-    </Border.Background>
+<!-- 16 / 24 / 32 px 简化字形：同色系，去掉厚度与特效，加粗箭头保证小尺寸可读。由 gen_icon_xaml.py 生成（勿手改）。 -->
+<Grid Width="1024" Height="1024" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+  <Border Width="944" Height="944" CornerRadius="210">
+    <Border.Background><LinearGradientBrush StartPoint="0.2,0" EndPoint="0.8,1" MappingMode="RelativeToBoundingBox"><GradientStop Color="#FF22397E" Offset="0" /><GradientStop Color="#FF0C1842" Offset="1" /></LinearGradientBrush></Border.Background>
+    <Canvas Width="944" Height="944">
+      <Path Data="M226,268 L 420,472 L 226,676" StrokeThickness="160" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round">
+        <Path.Stroke><LinearGradientBrush StartPoint="0,0" EndPoint="0,1" MappingMode="RelativeToBoundingBox"><GradientStop Color="#FF8BE8FF" Offset="0" /><GradientStop Color="#FF3BB6F5" Offset="1" /></LinearGradientBrush></Path.Stroke>
+      </Path>
+      <Path Data="M478,244 L 716,472 L 478,700" StrokeThickness="186" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round">
+        <Path.Stroke><LinearGradientBrush StartPoint="0.1,0" EndPoint="0.7,1" MappingMode="RelativeToBoundingBox"><GradientStop Color="#FF74C0FF" Offset="0" /><GradientStop Color="#FF2160F0" Offset="1" /></LinearGradientBrush></Path.Stroke>
+      </Path>
+    </Canvas>
   </Border>
-  <Path Data="M8.6,9.4 L 14.2,15.5 L 8.6,21.6" Stroke="#FF7FE4FF" StrokeThickness="4"
-        StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
-  <Path Data="M16.2,9.4 L 21.8,15.5 L 16.2,21.6" Stroke="#FFFFFFFF" StrokeThickness="4.2"
-        StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
-</Canvas>
+</Grid>
