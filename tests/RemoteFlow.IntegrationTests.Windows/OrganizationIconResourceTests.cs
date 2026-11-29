@@ -64,20 +64,32 @@ public sealed class OrganizationIconResourceTests
     }
 
     [Fact]
-    public void 一级导航只通过CurrentPage绑定触发刷新()
+    public void Logo菜单包含全部页面入口且再点当前页也会导航()
     {
         var mainWindow = File.ReadAllText(FindProjectFile(
             "src", "RemoteFlow.App", "Views", "MainWindow.xaml"));
+        var code = File.ReadAllText(FindProjectFile(
+            "src", "RemoteFlow.App", "Views", "MainWindow.xaml.cs"));
 
-        Assert.DoesNotContain("Command=\"{Binding NavigateToCommand}\"", mainWindow, StringComparison.Ordinal);
+        // S2 去掉左栏后，页面入口都在 Logo 菜单：首页 / 连接工作台 / 虚拟化 / 凭据 / 设置 / 帮助。
+        // 「关于」（含软件更新）已并入 设置 → 关于，不单独占一个入口。
+        var menu = System.Text.RegularExpressions.Regex.Match(
+            mainWindow, "<ContextMenu x:Key=\"LogoMenu\".*?</ContextMenu>",
+            System.Text.RegularExpressions.RegexOptions.Singleline);
+        Assert.True(menu.Success, "未找到 Logo 菜单。");
+        var items = System.Text.RegularExpressions.Regex.Matches(
+            menu.Value, "Tag=\"\\{x:Static vm:NavigationPage\\.(\\w+)\\}\" Click=\"OnLogoMenuNavigate\"");
+        Assert.Equal(
+            ["Home", "Connections", "Vmware", "Credentials", "Settings", "Help"],
+            items.Select(m => m.Groups[1].Value).ToArray());
 
-        // 已选中的导航钮再次点击不会改变 CurrentPage：必须另行处理，才能从会话 Tab 回到当前页并刷新。
-        var railButtons = System.Text.RegularExpressions.Regex.Matches(
-            mainWindow, "<RadioButton Style=\"\\{StaticResource Nav.RailItem\\}\"[^>]*>");
-        // 首页 / 连接工作台 / 虚拟化 / 凭据 / 设置 / 帮助。「关于」（含软件更新）已并入 设置 → 关于，不再单独占位。
-        Assert.Equal(6, railButtons.Count);
-        Assert.DoesNotContain("ConverterParameter=About", string.Concat(railButtons.Select(m => m.Value)), StringComparison.Ordinal);
-        Assert.All(railButtons, m => Assert.Contains("PreviewMouseLeftButtonUp=\"OnNavRailSameItemClick\"", m.Value));
+        // 已在当前页时再点也必须导航（从会话标签回到页面并刷新）：处理函数不能先判断是否已选中。
+        var handler = System.Text.RegularExpressions.Regex.Match(
+            code, "private void OnLogoMenuNavigate\\(.*?\\n    \\}",
+            System.Text.RegularExpressions.RegexOptions.Singleline);
+        Assert.True(handler.Success, "未找到 OnLogoMenuNavigate。");
+        Assert.Contains("_viewModel.NavigateTo(page);", handler.Value, StringComparison.Ordinal);
+        Assert.DoesNotContain("IsChecked", handler.Value, StringComparison.Ordinal);
     }
 
     [Fact]

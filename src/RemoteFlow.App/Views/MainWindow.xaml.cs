@@ -1259,9 +1259,27 @@ public partial class MainWindow : Window
     /// PreviewMouseLeftButtonUp 时 RadioButton 尚未处理点击，IsChecked 仍是点击前的状态，
     /// 因此切换到其它页的正常点击不会走这里，不会重复加载。
     /// </summary>
-    private void OnNavRailSameItemClick(object sender, MouseButtonEventArgs e)
+    /// <summary>Logo 菜单：S2 去掉左栏后，所有页面入口都在这里。</summary>
+    private void OnLogoMenuClick(object sender, RoutedEventArgs e)
     {
-        if (sender is RadioButton { IsChecked: true, Tag: NavigationPage page } button && button.IsMouseOver)
+        if (sender is not Button button || FindResource("LogoMenu") is not ContextMenu menu)
+        {
+            return;
+        }
+
+        menu.DataContext = _viewModel;
+        menu.PlacementTarget = button;
+        menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+        menu.IsOpen = true;
+    }
+
+    /// <summary>
+    /// 菜单项直接调用 NavigateTo：已在当前页时再点也会执行，
+    /// 从会话标签回到页面、并刷新该页（原左栏「再点一次」的语义）。
+    /// </summary>
+    private void OnLogoMenuNavigate(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { Tag: NavigationPage page })
         {
             _viewModel.NavigateTo(page);
         }
