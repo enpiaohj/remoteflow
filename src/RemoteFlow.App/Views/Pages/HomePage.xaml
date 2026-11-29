@@ -129,28 +129,14 @@
                 </Setter.Value>
             </Setter>
         </Style>
-        <!-- 设备图标右下角的状态点（DataContext = ConnectionItemViewModel），与工作台同一套颜色语义：
-             有会话时按会话状态（已连接蓝 / 连接中琥珀 / 异常红），否则按在线检测（在线绿 / 离线灰 / 探测中琥珀）。
-             在线检测关闭、也没有会话时不显示。外圈用页面底色描一圈，把点从图标上「抬」出来。 -->
-        <!-- 用模板而不是 Setter 设 Child：Setter 里的元素会被所有使用者共用，只有一处能显示 -->
-        <Style x:Key="Home.StatusDot" TargetType="ContentControl">
-            <Setter Property="Width" Value="11" />
-            <Setter Property="Height" Value="11" />
-            <Setter Property="HorizontalAlignment" Value="Right" />
-            <Setter Property="VerticalAlignment" Value="Bottom" />
-            <Setter Property="Margin" Value="0,0,-3,-2" />
-            <Setter Property="IsHitTestVisible" Value="False" />
+        <!-- 在线状态胶囊：与工作台「状态」列同一个模板（ConnectionStatus.Template）——在线绿 / 离线灰 / 探测中琥珀，
+             有会话时按会话状态（已连接蓝 / 连接中琥珀 / 异常红）。在线检测关闭、也没有会话时不显示（工作台同样不显示「● —」）。
+             DataContext 需是 ConnectionItemViewModel。 -->
+        <Style x:Key="Home.StatusPill" TargetType="ContentControl">
+            <Setter Property="Content" Value="{Binding}" />
+            <Setter Property="ContentTemplate" Value="{StaticResource ConnectionStatus.Template}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
             <Setter Property="Focusable" Value="False" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="ContentControl">
-                        <Border CornerRadius="6" Background="{DynamicResource Bg.Workspace}">
-                            <Ellipse Width="7" Height="7" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                     Fill="{Binding ConnectionStatusBrushKey, Converter={StaticResource KeyToBrush}}" />
-                        </Border>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
             <Style.Triggers>
                 <DataTrigger Binding="{Binding Presence}" Value="Unknown">
                     <Setter Property="Visibility" Value="Collapsed" />
@@ -273,21 +259,23 @@
                         <ColumnDefinition Width="46" />
                         <ColumnDefinition Width="*" MinWidth="120" />
                         <ColumnDefinition Width="92" />
+                        <ColumnDefinition Width="80" />
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <TextBlock Text="{Binding TimeText}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" />
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Grid Width="26" Height="26" ToolTip="{Binding Item.ConnectionStatusTooltip}">
-                            <Image Style="{StaticResource DeviceIcon.Image}" Width="26" Height="26"
-                                   Source="{Binding DeviceIconKey, Converter={StaticResource KeyToImageSource}}" />
-                            <ContentControl Style="{StaticResource Home.StatusDot}" DataContext="{Binding Item}" />
-                        </Grid>
+                        <Image Style="{StaticResource DeviceIcon.Image}" Width="26" Height="26"
+                               Source="{Binding DeviceIconKey, Converter={StaticResource KeyToImageSource}}" />
                         <TextBlock Text="{Binding Name}" Margin="10,0,8,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
                                    Foreground="{DynamicResource Text.Primary}" />
                     </StackPanel>
                     <TextBlock Grid.Column="2" Text="{Binding ActionText}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" />
-                    <TextBlock Grid.Column="3" Text="{Binding ResultText}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" FontSize="12">
+                    <!-- 在线状态（与工作台同款）；会话进行中的行右边已写「进行中」，这里不重复 -->
+                    <Border Grid.Column="3" Visibility="{Binding IsLive, Converter={StaticResource InverseBoolToVisibility}}">
+                        <ContentControl Style="{StaticResource Home.StatusPill}" DataContext="{Binding Item}" HorizontalAlignment="Left" />
+                    </Border>
+                    <TextBlock Grid.Column="4" Text="{Binding ResultText}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" FontSize="12">
                         <TextBlock.Style>
                             <Style TargetType="TextBlock">
                                 <Setter Property="Foreground" Value="{DynamicResource Text.Tertiary}" />
@@ -302,7 +290,7 @@
                             </Style>
                         </TextBlock.Style>
                     </TextBlock>
-                    <Button Grid.Column="4" Style="{StaticResource Button.Secondary}" Height="28" Padding="10,0" MinWidth="70"
+                    <Button Grid.Column="5" Style="{StaticResource Button.Secondary}" Height="28" Padding="10,0" MinWidth="70"
                             Content="{Binding ActionLabel}" VerticalAlignment="Center"
                             IsEnabled="{Binding CanAct}"
                             AutomationProperties.Name="{Binding Name, StringFormat={}{0} 的操作}"
@@ -319,16 +307,14 @@
                     MouseLeftButtonDown="OnFavoriteRowMouseDown">
                 <Grid>
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <Grid Width="26" Height="26" ToolTip="{Binding ConnectionStatusTooltip}">
-                        <Image Style="{StaticResource DeviceIcon.Image}" Width="26" Height="26"
-                               Source="{Binding DeviceIconKey, Converter={StaticResource KeyToImageSource}}" />
-                        <ContentControl Style="{StaticResource Home.StatusDot}" />
-                    </Grid>
+                    <Image Style="{StaticResource DeviceIcon.Image}" Width="26" Height="26"
+                           Source="{Binding DeviceIconKey, Converter={StaticResource KeyToImageSource}}" />
                     <TextBlock Grid.Column="1" Text="{Binding Name}" Margin="10,0,8,0" VerticalAlignment="Center"
                                TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Text.Primary}" />
-                    <ContentControl Grid.Column="2" Content="{Binding}" ContentTemplate="{StaticResource ProtocolBadge.Template}"
+                    <ContentControl Grid.Column="2" Style="{StaticResource Home.StatusPill}" Margin="0,0,6,0" />
+                    <ContentControl Grid.Column="3" Content="{Binding}" ContentTemplate="{StaticResource ProtocolBadge.Template}"
                                     VerticalAlignment="Center" Focusable="False" />
                 </Grid>
             </Border>
@@ -483,35 +469,6 @@
                 </Grid>
             </Border>
 
-            <!-- 正在进行：点会话直接切过去 -->
-            <Border Style="{StaticResource Home.Panel}" Padding="14,9" Margin="0,0,0,12"
-                    Visibility="{Binding HasOpenSessions, Converter={StaticResource BoolToVisibility}}">
-                <StackPanel Orientation="Horizontal">
-                    <Ellipse Width="8" Height="8" Fill="{DynamicResource Status.Success}" VerticalAlignment="Center" />
-                    <TextBlock Text="{Binding OpenSessionCount, StringFormat=正在进行 {0} 个会话}" FontWeight="SemiBold"
-                               Style="{StaticResource Text.Body}" Margin="9,0,14,0" VerticalAlignment="Center" />
-                    <ItemsControl ItemsSource="{Binding DataContext.Tabs, RelativeSource={RelativeSource AncestorType=Window}}" VerticalAlignment="Center">
-                        <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
-                        <ItemsControl.Resources>
-                            <DataTemplate DataType="{x:Type vm:PageTabViewModel}"><Grid Width="0" /></DataTemplate>
-                            <DataTemplate DataType="{x:Type vm:FileTransferTabViewModel}"><Grid Width="0" /></DataTemplate>
-                            <DataTemplate DataType="{x:Type vm:SessionTabViewModel}">
-                                <Button Style="{StaticResource Home.ChipButton}" Margin="0,0,6,0" Click="OnLiveSessionClick"
-                                        ToolTip="{Binding TabToolTip}" AutomationProperties.Name="{Binding TabTitle, StringFormat=切换到 {0}}">
-                                    <StackPanel Orientation="Horizontal">
-                                        <ContentControl Content="{Binding}" ContentTemplate="{StaticResource SessionKindBadge.Template}"
-                                                        VerticalAlignment="Center" Focusable="False" />
-                                        <TextBlock Text="{Binding TabTitle}" Margin="7,0,0,0" VerticalAlignment="Center" MaxWidth="160"
-                                                   TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Text.Primary}" />
-                                        <Ellipse Width="7" Height="7" Margin="8,0,0,0" VerticalAlignment="Center"
-                                                 Fill="{Binding StateBrushKey, Converter={StaticResource KeyToBrush}}" />
-                                    </StackPanel>
-                                </Button>
-                            </DataTemplate>
-                        </ItemsControl.Resources>
-                    </ItemsControl>
-                </StackPanel>
-            </Border>
         </Grid>
 
         <!-- 数字栏 -->
@@ -612,16 +569,14 @@
                                     <!-- 右键菜单与收藏行同一套（DataContext 需是连接本身） -->
                                     <Grid DataContext="{Binding Item}" Background="Transparent" ContextMenu="{StaticResource HomeRowMenu}">
                                         <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
-                                        <Grid Width="24" Height="24">
-                                            <Image Style="{StaticResource DeviceIcon.Image}" Width="24" Height="24"
-                                                   Source="{Binding DeviceIconKey, Converter={StaticResource KeyToImageSource}}" />
-                                            <ContentControl Style="{StaticResource Home.StatusDot}" />
-                                        </Grid>
+                                        <Image Style="{StaticResource DeviceIcon.Image}" Width="24" Height="24"
+                                               Source="{Binding DeviceIconKey, Converter={StaticResource KeyToImageSource}}" />
                                         <TextBlock Grid.Column="1" Text="{Binding Name}" Margin="9,0,6,0" VerticalAlignment="Center"
                                                    TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Text.Primary}" />
-                                        <TextBlock Grid.Column="2" Style="{StaticResource Text.Caption}" VerticalAlignment="Center"
+                                        <ContentControl Grid.Column="2" Style="{StaticResource Home.StatusPill}" Margin="0,0,8,0" />
+                                        <TextBlock Grid.Column="3" Style="{StaticResource Text.Caption}" VerticalAlignment="Center"
                                                    Text="{Binding DataContext.DetailText, RelativeSource={RelativeSource AncestorType=Button}}" />
                                     </Grid>
                                 </Button>

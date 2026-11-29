@@ -234,6 +234,8 @@
                             </Trigger>
                             <Trigger Property="IsChecked" Value="True">
                                 <Setter TargetName="Root" Property="Background" Value="{DynamicResource Bg.Workspace}" />
+                                <!-- 当前标签描一圈中性细边（上、左、右），会话画面是深色时也能看清哪个是当前标签 -->
+                                <Setter TargetName="Root" Property="BorderBrush" Value="{DynamicResource Stroke.Default}" />
                                 <Setter TargetName="CornerLeft" Property="Visibility" Value="Visible" />
                                 <Setter TargetName="CornerRight" Property="Visibility" Value="Visible" />
                             </Trigger>
@@ -542,7 +544,7 @@
                                             <!-- 会话 Tab：图标 + 名称 + 状态点 + 关闭 -->
                                             <DataTemplate DataType="{x:Type vm:SessionTabViewModel}">
                                                 <RadioButton x:Name="TabRoot" Style="{StaticResource WorkspaceTabHeader}"
-                                                             MinWidth="120" MaxWidth="190"
+                                                             MinWidth="120"
                                                              IsChecked="{Binding IsActive, Mode=OneWay}"
                                                              Checked="OnTabHeaderChecked"
                                                              ContextMenuOpening="OnTabContextMenuOpening"
@@ -559,7 +561,7 @@
                                                         <TextBlock Text="{Binding TabTitle}"
                                                                    Style="{StaticResource Workspace.TabTitle}"
                                                                    Margin="7,0,0,0"
-                                                                   MaxWidth="104"
+                                                                   MaxWidth="120"
                                                                    TextTrimming="CharacterEllipsis"
                                                                    VerticalAlignment="Center"
                                                                    FontSize="13" />
