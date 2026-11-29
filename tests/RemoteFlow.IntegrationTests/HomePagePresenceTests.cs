@@ -133,6 +133,44 @@ public sealed class HomePagePresenceTests : IDisposable
     }
 
     [Fact]
+    public async Task 最近里同一台设备只出现一次_取最近那条_PowerShell单列()
+    {
+        var profile = await _connections.CreateAsync(new ConnectionProfile
+        {
+            Name = "反复连接的主机",
+            Host = "192.0.2.20",
+            Port = 22,
+            Protocol = RemoteFlow.Core.Models.ProtocolType.Ssh,
+        });
+        var now = DateTimeOffset.Now;
+        foreach (var minutesAgo in new[] { 90, 30, 5 })
+        {
+            await _history.AddAsync(new ConnectionHistoryEntry
+            {
+                ConnectionId = profile.Id, ConnectionName = profile.Name, Host = profile.Host,
+                Protocol = profile.Protocol, StartedAt = now.AddMinutes(-minutesAgo),
+                EndedAt = now.AddMinutes(-minutesAgo + 2), Result = ConnectionResult.Success,
+            });
+        }
+
+        await _history.AddAsync(new ConnectionHistoryEntry
+        {
+            ConnectionId = profile.Id, ConnectionName = profile.Name, Host = profile.Host,
+            Protocol = profile.Protocol, SessionKind = SessionKind.PowerShell, StartedAt = now.AddMinutes(-60),
+            EndedAt = now.AddMinutes(-59), Result = ConnectionResult.Success,
+        });
+
+        var viewModel = CreateViewModel(new PresenceProbeService());
+        await viewModel.LoadAsync();
+
+        var rows = viewModel.RecentDays.SelectMany(d => d.Rows).Where(r => r.Entry.ConnectionId == profile.Id).ToList();
+        Assert.Equal(2, rows.Count);
+        var normal = Assert.Single(rows, r => !r.IsPowerShell);
+        Assert.Equal(now.AddMinutes(-5).ToLocalTime().ToString("HH:mm"), normal.TimeText);
+        Assert.Single(rows, r => r.IsPowerShell);
+    }
+
+    [Fact]
     public async Task 有会话的设备在最近与常用设备里显示已连接_不是在线()
     {
         _provider.Factory = request => new ConnectedSession(request.Profile);

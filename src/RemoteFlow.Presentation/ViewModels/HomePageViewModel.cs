@@ -663,8 +663,15 @@ public sealed partial class HomePageViewModel : ObservableObject
         var today = DateTime.Today;
         TodayConnectionCount = history.Count(h => h.StartedAt.ToLocalTime().Date == today);
 
+        // 每台设备只留最近的一条（PowerShell 与远程桌面 / SSH 算两种用法，各留一条）：同一台连了好几次不再重复出现。
+        var latest = history
+            .OrderByDescending(h => h.StartedAt)
+            .DistinctBy(h => (h.ConnectionId, h.SessionKind == SessionKind.PowerShell))
+            .Take(RecentRowLimit)
+            .ToList();
+
         RecentDays.Clear();
-        foreach (var day in history.Take(RecentRowLimit)
+        foreach (var day in latest
                      .GroupBy(h => h.StartedAt.ToLocalTime().Date)
                      .OrderByDescending(g => g.Key))
         {
@@ -678,8 +685,8 @@ public sealed partial class HomePageViewModel : ObservableObject
         }
 
         // 记录不够 8 条时（如历史被清理过）：用设备的「最近连接时间」补齐，归到「更早」，同一台不重复。
-        var shownIds = history.Take(RecentRowLimit).Select(h => h.ConnectionId).ToHashSet();
-        var missing = RecentRowLimit - Math.Min(history.Count, RecentRowLimit);
+        var shownIds = latest.Select(h => h.ConnectionId).ToHashSet();
+        var missing = RecentRowLimit - latest.Count;
         if (missing > 0)
         {
             var fill = profiles
