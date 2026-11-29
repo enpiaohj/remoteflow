@@ -29,9 +29,9 @@ public sealed class SmbFileSystemTests : IDisposable
         {
             Directory.Delete(_root, recursive: true);
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // 清理失败不影响测试结论。
+            // 清理失败不影响测试结论。部分 Windows 版本递归删除含目录联接点的目录会报拒绝访问。
         }
     }
 
