@@ -237,16 +237,6 @@
                                 <Setter TargetName="CornerLeft" Property="Visibility" Value="Visible" />
                                 <Setter TargetName="CornerRight" Property="Visibility" Value="Visible" />
                             </Trigger>
-                            <!-- 会话标签（Tag=Session）选中时与下方的远程画面同色（Bg.Session），标签和画面连成一体 -->
-                            <MultiTrigger>
-                                <MultiTrigger.Conditions>
-                                    <Condition Property="IsChecked" Value="True" />
-                                    <Condition Property="Tag" Value="Session" />
-                                </MultiTrigger.Conditions>
-                                <Setter TargetName="Root" Property="Background" Value="{DynamicResource Bg.Session}" />
-                                <Setter TargetName="CornerLeft" Property="Fill" Value="{DynamicResource Bg.Session}" />
-                                <Setter TargetName="CornerRight" Property="Fill" Value="{DynamicResource Bg.Session}" />
-                            </MultiTrigger>
                             <Trigger Property="IsKeyboardFocused" Value="True">
                                 <Setter TargetName="Root" Property="BorderBrush" Value="{DynamicResource Brand.Default}" />
                             </Trigger>
@@ -292,16 +282,6 @@
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
-        </Style>
-
-        <!-- 会话标签标题：选中时底色是深色的会话底（Bg.Session），文字用浅色 -->
-        <Style x:Key="Workspace.SessionTabTitle" TargetType="TextBlock">
-            <Setter Property="Foreground" Value="{DynamicResource Text.Secondary}" />
-            <Style.Triggers>
-                <DataTrigger Binding="{Binding IsActive}" Value="True">
-                    <Setter Property="Foreground" Value="#F2F4F7" />
-                </DataTrigger>
-            </Style.Triggers>
         </Style>
 
         <!-- 标签条上的小图标按钮：滚动箭头、新建「+」 -->
@@ -562,7 +542,6 @@
                                             <!-- 会话 Tab：图标 + 名称 + 状态点 + 关闭 -->
                                             <DataTemplate DataType="{x:Type vm:SessionTabViewModel}">
                                                 <RadioButton x:Name="TabRoot" Style="{StaticResource WorkspaceTabHeader}"
-                                                             Tag="Session"
                                                              MinWidth="120" MaxWidth="190"
                                                              IsChecked="{Binding IsActive, Mode=OneWay}"
                                                              Checked="OnTabHeaderChecked"
@@ -578,7 +557,7 @@
                                                                         VerticalAlignment="Center"
                                                                         Focusable="False" />
                                                         <TextBlock Text="{Binding TabTitle}"
-                                                                   Style="{StaticResource Workspace.SessionTabTitle}"
+                                                                   Style="{StaticResource Workspace.TabTitle}"
                                                                    Margin="7,0,0,0"
                                                                    MaxWidth="104"
                                                                    TextTrimming="CharacterEllipsis"
@@ -617,7 +596,6 @@
                                                                     <Style.Triggers>
                                                                         <DataTrigger Binding="{Binding IsActive}" Value="True">
                                                                             <Setter Property="Visibility" Value="Visible" />
-                                                                            <Setter Property="Foreground" Value="#C9CED6" />
                                                                         </DataTrigger>
                                                                         <DataTrigger Binding="{Binding IsMouseOver, ElementName=TabRoot}" Value="True">
                                                                             <Setter Property="Visibility" Value="Visible" />
@@ -695,9 +673,11 @@
                                                  ToolTip="{Binding Title}"
                                                  AutomationProperties.Name="{Binding Title}">
                                         <!-- DockPanel 而非 StackPanel：本区块不放 StackPanel（见 CompactTabStrip_GivesSelectorRealWidth） -->
-                                        <DockPanel LastChildFill="False">
-                                            <Path Style="{StaticResource Workspace.PageTabIcon}" Margin="13,0,2,0" />
-                                            <Button Style="{StaticResource Workspace.PageMenuArrow}" Margin="0,0,6,0" Click="OnPageMenuArrowClick" />
+                                        <DockPanel LastChildFill="False" Margin="12,0,8,0">
+                                            <Path Style="{StaticResource Workspace.PageTabIcon}" Margin="0" />
+                                            <TextBlock Text="{Binding Title}" Style="{StaticResource Workspace.TabTitle}"
+                                                       Margin="8,0,0,0" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                            <Button Style="{StaticResource Workspace.PageMenuArrow}" Click="OnPageMenuArrowClick" />
                                         </DockPanel>
                                     </RadioButton>
 

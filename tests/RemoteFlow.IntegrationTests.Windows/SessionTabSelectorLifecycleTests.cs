@@ -116,7 +116,8 @@ public sealed class SessionTabSelectorLifecycleTests
                 Flush();
                 var toggle = (System.Windows.Controls.Primitives.ToggleButton)selector.FindName("SelectorToggle");
                 var popup = (System.Windows.Controls.Primitives.Popup)selector.FindName("SelectorPopup");
-                Assert.Equal($"返回 {tab.Title}", ((TextBlock)selector.FindName("HeaderTitle")).Text);
+                // 页面标题旁已有「← 返回 会话名」入口，选择器表头只写会话名，不再重复「返回」。
+                Assert.Equal(tab.Title, ((TextBlock)selector.FindName("HeaderTitle")).Text);
                 Assert.Equal("1", ((TextBlock)selector.FindName("HeaderCountText")).Text);
                 Assert.Equal(Visibility.Visible, ((Border)selector.FindName("HeaderCountBadge")).Visibility);
                 Assert.Equal(Visibility.Collapsed, ((Button)selector.FindName("HeaderClose")).Visibility);

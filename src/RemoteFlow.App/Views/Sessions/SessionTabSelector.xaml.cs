@@ -211,17 +211,16 @@ public sealed partial class SessionTabSelector : UserControl
                 _headerTab = returnSession;
                 returnSession.PropertyChanged += OnHeaderTabPropertyChanged;
                 ShowSessionHeader(returnSession);
-                HeaderTitle.Text = _main.ReturnTabLabel;
             }
             else if (returnTab is FileTransferTabViewModel returnTransfer)
             {
                 _headerTransferTab = returnTransfer;
                 returnTransfer.PropertyChanged += OnHeaderTabPropertyChanged;
                 ShowTransferHeader(returnTransfer);
-                HeaderTitle.Text = _main.ReturnTabLabel;
             }
 
             HeaderClose.Visibility = Visibility.Collapsed;
+            // 页面标题旁已有「← 返回 会话名」，这里只写会话名（不再重复「返回」）；点它回到会话，点箭头看全部会话。
         }
 
         UpdateCountBadge();
