@@ -301,6 +301,32 @@
         </DrawingImage.Drawing>
     </DrawingImage>
 
+    <!-- 「我的设备」分组：与「所有设备」同一套全彩画法——蓝色显示器 + 右下角绿色人形徽章（表示「我的」），
+         不用文件夹，和其它分组的双色文件夹区分开。 -->
+    <DrawingImage x:Key="ResourceIcon.MyDevices">
+        <DrawingImage.Drawing>
+            <DrawingGroup>
+                <GeometryDrawing Brush="#23002867"><GeometryDrawing.Geometry><RectangleGeometry Rect="4,11,46,32" RadiusX="6" RadiusY="6" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="{StaticResource DeviceIcon.Blue}"><GeometryDrawing.Geometry><RectangleGeometry Rect="3,8,47,32" RadiusX="5" RadiusY="5" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="#EAF8FF"><GeometryDrawing.Geometry><RectangleGeometry Rect="8,13,37,21" RadiusX="2" RadiusY="2" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="#2B6FB9" Geometry="M23,40 H30 V46 H38 V50 H15 V46 H23 Z" />
+                <GeometryDrawing Brush="#21001839"><GeometryDrawing.Geometry><EllipseGeometry Center="48,48" RadiusX="14" RadiusY="14" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing>
+                    <GeometryDrawing.Brush>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                            <GradientStop Color="#5FD08B" Offset="0" />
+                            <GradientStop Color="#2FA864" Offset="1" />
+                        </LinearGradientBrush>
+                    </GeometryDrawing.Brush>
+                    <GeometryDrawing.Geometry><EllipseGeometry Center="47,46" RadiusX="13" RadiusY="13" /></GeometryDrawing.Geometry>
+                </GeometryDrawing>
+                <GeometryDrawing Brush="#FFFFFFFF"><GeometryDrawing.Geometry><EllipseGeometry Center="47,42" RadiusX="4.2" RadiusY="4.2" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="#FFFFFFFF" Geometry="M39.5,54 C40.2,49.8 43.3,47.6 47,47.6 C50.7,47.6 53.8,49.8 54.5,54 C52.5,55.6 50,56.5 47,56.5 C44,56.5 41.5,55.6 39.5,54 Z" />
+                <GeometryDrawing Brush="#55FFFFFF" Geometry="M8,13 H22 L8,25 Z" />
+            </DrawingGroup>
+        </DrawingImage.Drawing>
+    </DrawingImage>
+
     <DrawingImage x:Key="ResourceIcon.Favorites">
         <DrawingImage.Drawing>
             <DrawingGroup>

@@ -29,7 +29,7 @@ public sealed class OrganizationIconResourceTests
     }
 
     [Fact]
-    public void 应用合并组织图标且资源树使用Path而非字体文件夹()
+    public void 应用合并组织图标且资源树按语义键绘制而非字体文件夹()
     {
         var app = File.ReadAllText(FindProjectFile("src", "RemoteFlow.App", "App.xaml"));
         Assert.Contains("Themes/OrganizationIcons.xaml", app, StringComparison.Ordinal);
@@ -37,8 +37,9 @@ public sealed class OrganizationIconResourceTests
 
         var tree = File.ReadAllText(FindProjectFile(
             "src", "RemoteFlow.App", "Views", "Pages", "ConnectionResourceTree.xaml"));
-        Assert.Contains("IconResourceKey", tree, StringComparison.Ordinal);
-        Assert.Contains("KeyToGeometry", tree, StringComparison.Ordinal);
+        // 分组图标由 GroupFolderIcon 按语义资源键（GroupIcon.*）绘制双色文件夹，不用字体字符。
+        Assert.Contains("IconKey=\"{Binding IconResourceKey}\"", tree, StringComparison.Ordinal);
+        Assert.Contains("views:GroupFolderIcon", tree, StringComparison.Ordinal);
         Assert.DoesNotContain("Text=\"{StaticResource Icon.Folder}\"", tree, StringComparison.Ordinal);
     }
 
@@ -52,7 +53,9 @@ public sealed class OrganizationIconResourceTests
 
         Assert.Contains("IconOptions", group, StringComparison.Ordinal);
         Assert.Contains("IconOptions", tag, StringComparison.Ordinal);
-        Assert.Contains("KeyToGeometry", group, StringComparison.Ordinal);
+        // 分组图标选择器用与资源树相同的双色文件夹预览；标签仍按语义键取几何。
+        Assert.Contains("views:GroupFolderIcon", group, StringComparison.Ordinal);
+        Assert.Contains("IconKey=\"{Binding Key}\"", group, StringComparison.Ordinal);
         Assert.Contains("KeyToGeometry", tag, StringComparison.Ordinal);
     }
 

@@ -133,11 +133,10 @@
                     </Path>
                 </Button>
 
-                <!-- 组织图标：内置分组固定语义，自定义分组可选择；颜色沿用稳定分组色板。 -->
-                <Path Grid.Column="1" Style="{StaticResource OrganizationIcon.Path}"
-                      Width="16" Height="16"
-                      Data="{Binding IconResourceKey, Converter={StaticResource KeyToGeometry}, ConverterParameter=GroupIcon.Folder}"
-                      Fill="{Binding FolderBrushKey, Converter={StaticResource KeyToBrush}}" />
+                <!-- 分组图标：双色实心文件夹（颜色沿用稳定分组色板，自选图标印在前片上）；
+                     「我的设备」用全彩设备图标，与上面「所有设备」同一套。 -->
+                <views:GroupFolderIcon Grid.Column="1" Width="18" Height="18" VerticalAlignment="Center"
+                                       IconKey="{Binding IconResourceKey}" BrushKey="{Binding FolderBrushKey}" />
                 <TextBlock Grid.Column="2" Text="{Binding Name}" FontSize="13" Margin="8,0,0,0"
                            Foreground="{DynamicResource Text.Primary}" VerticalAlignment="Center"
                            TextTrimming="CharacterEllipsis" />

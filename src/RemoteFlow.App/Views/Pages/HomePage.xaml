@@ -646,9 +646,8 @@
                                                     <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" />
                                                     <ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" />
                                                 </Grid.ColumnDefinitions>
-                                                <Path Style="{StaticResource OrganizationIcon.Path}" Width="16" Height="16" VerticalAlignment="Center"
-                                                      Data="{Binding IconKey, Converter={StaticResource KeyToGeometry}, ConverterParameter=GroupIcon.Folder}"
-                                                      Fill="{Binding FolderBrushKey, Converter={StaticResource KeyToBrush}}" />
+                                                <views:GroupFolderIcon Width="20" Height="20" VerticalAlignment="Center"
+                                                                       IconKey="{Binding IconKey}" BrushKey="{Binding FolderBrushKey}" />
                                                 <TextBlock Grid.Column="1" Text="{Binding Name}" Margin="10,0,8,0" VerticalAlignment="Center"
                                                            TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Text.Primary}" />
                                                 <ItemsControl Grid.Column="2" ItemsSource="{Binding DeviceIconKeys}" VerticalAlignment="Center"
