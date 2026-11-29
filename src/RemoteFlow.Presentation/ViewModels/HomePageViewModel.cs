@@ -419,11 +419,23 @@ public sealed partial class HomePageViewModel : ObservableObject
         }
     }
 
+    /// <summary>
+    /// 「最近」里每一行有自己的行对象，并且只看同一种用法的会话：PowerShell 行只看 PowerShell 会话，
+    /// 远程桌面 / SSH 行只看非 PowerShell 会话——开着远程桌面时，那台设备的 PowerShell 记录不会跟着显示「已连接」。
+    /// 常用设备、收藏等按设备算，任意会话都算。
+    /// </summary>
+    private readonly HashSet<ConnectionItemViewModel> _powerShellRowItems = [];
+    private readonly HashSet<ConnectionItemViewModel> _defaultRowItems = [];
+
     private void ApplyRealtimeState(ConnectionItemViewModel item)
     {
-        var matches = _sessions.ActiveSessions.Where(x => x.Profile.Id == item.Id).ToArray();
+        bool? powerShell = _powerShellRowItems.Contains(item) ? true : _defaultRowItems.Contains(item) ? false : null;
+        var matches = _sessions.ActiveSessions
+            .Where(x => x.Profile.Id == item.Id
+                        && (powerShell is null || (x.Kind == SessionKind.PowerShell) == powerShell))
+            .ToArray();
         item.IsConnected = matches.Any(x => x.State == ConnectionState.Connected);
-        item.HasActiveSession = _sessions.HasActiveSession(item.Id);
+        item.HasActiveSession = powerShell is null ? _sessions.HasActiveSession(item.Id) : matches.Length > 0;
         item.IsConnecting = matches.Any(x => x.State is ConnectionState.Connecting or ConnectionState.Reconnecting);
         item.IsFailed = matches.Any(x => x.State == ConnectionState.Failed);
     }
@@ -671,14 +683,31 @@ public sealed partial class HomePageViewModel : ObservableObject
             .ToList();
 
         RecentDays.Clear();
+        _powerShellRowItems.Clear();
+        _defaultRowItems.Clear();
+
+        // 「最近」的一行一个行对象，状态只看这一行的用法（见 ApplyRealtimeState）。
+        ConnectionItemViewModel? RowItem(Guid connectionId, bool powerShell)
+        {
+            if (!byId.TryGetValue(connectionId, out var profile))
+            {
+                return null;
+            }
+
+            var rowItem = BuildItem(profile, groupNames);
+            (powerShell ? _powerShellRowItems : _defaultRowItems).Add(rowItem);
+            ApplyRealtimeState(rowItem);
+            return rowItem;
+        }
+
         foreach (var day in latest
                      .GroupBy(h => h.StartedAt.ToLocalTime().Date)
                      .OrderByDescending(g => g.Key))
         {
             var rows = day.Select(h =>
             {
-                items.TryGetValue(h.ConnectionId, out var item);
-                var live = item is not null && h.EndedAt is null && _sessions.HasActiveSession(h.ConnectionId);
+                var item = RowItem(h.ConnectionId, h.SessionKind == SessionKind.PowerShell);
+                var live = item is not null && h.EndedAt is null && item.HasActiveSession;
                 return new HomeRecentRow(h, item, live);
             }).ToList();
             RecentDays.Add(new HomeRecentDay(HomeOverviewText.DayTitle(day.Key, today), rows));
@@ -693,7 +722,10 @@ public sealed partial class HomePageViewModel : ObservableObject
                 .Where(p => p.LastConnectedAt is not null && !shownIds.Contains(p.Id))
                 .OrderByDescending(p => p.LastConnectedAt)
                 .Take(missing)
-                .Select(p => HomeRecentRow.FromDevice(p, items[p.Id], _sessions.HasActiveSession(p.Id)))
+                .Select(p => RowItem(p.Id, powerShell: false) is { } rowItem
+                    ? HomeRecentRow.FromDevice(p, rowItem, rowItem.HasActiveSession)
+                    : null)
+                .OfType<HomeRecentRow>()
                 .ToList();
             if (fill.Count > 0)
             {

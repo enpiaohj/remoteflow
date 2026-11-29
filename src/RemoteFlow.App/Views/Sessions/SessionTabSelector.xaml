@@ -180,7 +180,8 @@
                          SelectionChanged="OnSessionsListSelectionChanged"
                          PreviewKeyDown="OnSessionsListPreviewKeyDown">
                     <ListBox.Resources>
-                        <!-- 会话行：设备图标 + 名称/主机 · 协议 + 状态 + 关闭 -->
+                        <!-- 会话行：类型标记 + 名称 / 主机 + 状态 + 关闭。与标题栏会话标签一致，只用类型标记（RDP / SSH / PS），
+                             不再另放设备图标，第二行也不再重复写协议。 -->
                         <DataTemplate DataType="{x:Type vm:SessionTabViewModel}">
                             <Grid Margin="6,0" MinHeight="38" Background="Transparent">
                                 <Grid.ColumnDefinitions>
@@ -210,12 +211,7 @@
                                     </Path>
                                 </Border>
 
-                                <!-- 与会话标签一致：主机设备图标；协议写在第二行主机后 -->
-                                <Image Grid.Column="1" Style="{StaticResource DeviceIcon.Image}"
-                                       Width="20" Height="20" VerticalAlignment="Center"
-                                       Source="{Binding DeviceIconKey, Converter={StaticResource KeyToImageSource}}" />
-
-                                <StackPanel Grid.Column="2" Margin="10,0,0,0" VerticalAlignment="Center">
+                                <StackPanel Grid.Column="2" Margin="4,0,0,0" VerticalAlignment="Center">
                                     <DockPanel>
                                         <ContentControl DockPanel.Dock="Left" Content="{Binding}"
                                                         ContentTemplate="{StaticResource SessionKindBadge.Template}"
@@ -225,7 +221,7 @@
                                                    TextTrimming="CharacterEllipsis"
                                                    Foreground="{DynamicResource Text.Primary}" />
                                     </DockPanel>
-                                    <TextBlock Text="{Binding TabHostLine}"
+                                    <TextBlock Text="{Binding Profile.Host}"
                                                FontSize="11"
                                                FontFamily="{StaticResource MonoFont}"
                                                TextTrimming="CharacterEllipsis"

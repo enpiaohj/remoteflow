@@ -171,6 +171,46 @@ public sealed class HomePagePresenceTests : IDisposable
     }
 
     [Fact]
+    public async Task 开着远程会话时_同一设备的PowerShell记录不显示已连接()
+    {
+        _provider.Factory = request => new ConnectedSession(request.Profile);
+        var profile = await _connections.CreateAsync(new ConnectionProfile
+        {
+            Name = "双用法主机",
+            Host = "192.0.2.30",
+            Port = 22,
+            Protocol = RemoteFlow.Core.Models.ProtocolType.Ssh,
+        });
+        var now = DateTimeOffset.Now;
+        await _history.AddAsync(new ConnectionHistoryEntry
+        {
+            ConnectionId = profile.Id, ConnectionName = profile.Name, Host = profile.Host, Protocol = profile.Protocol,
+            StartedAt = now.AddMinutes(-2), Result = ConnectionResult.Success,
+        });
+        await _history.AddAsync(new ConnectionHistoryEntry
+        {
+            ConnectionId = profile.Id, ConnectionName = profile.Name, Host = profile.Host, Protocol = profile.Protocol,
+            SessionKind = SessionKind.PowerShell, StartedAt = now.AddMinutes(-30), EndedAt = now.AddMinutes(-25),
+            Result = ConnectionResult.Success,
+        });
+        await _sessions.CreateSessionAsync(profile);
+
+        var viewModel = CreateViewModel(new PresenceProbeService());
+        await viewModel.LoadAsync();
+
+        var rows = viewModel.RecentDays.SelectMany(d => d.Rows).Where(r => r.Entry.ConnectionId == profile.Id).ToList();
+        var normal = Assert.Single(rows, r => !r.IsPowerShell);
+        var powerShell = Assert.Single(rows, r => r.IsPowerShell);
+        Assert.True(normal.Item!.IsConnected);
+        Assert.True(normal.IsLive);
+        Assert.False(powerShell.Item!.IsConnected);
+        Assert.False(powerShell.Item.HasActiveSession);
+        Assert.False(powerShell.IsLive);
+        // 常用设备按设备算：有任意会话即「已连接」。
+        Assert.True(viewModel.FrequentDevices.Single(f => f.Item.Id == profile.Id).Item.IsConnected);
+    }
+
+    [Fact]
     public async Task 有会话的设备在最近与常用设备里显示已连接_不是在线()
     {
         _provider.Factory = request => new ConnectedSession(request.Profile);
