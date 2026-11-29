@@ -206,6 +206,29 @@ public partial class CredentialsPage : UserControl
         }
     }
 
+    /// <summary>详情窄于此宽度时两张卡片上下排。</summary>
+    private const double DetailTwoColumnMinWidth = 860;
+
+    private void OnDetailColumnsSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        var stacked = e.NewSize.Width < DetailTwoColumnMinWidth;
+        Grid.SetRow(UsageCard, stacked ? 1 : 0);
+        Grid.SetColumn(UsageCard, stacked ? 0 : 2);
+        Grid.SetColumnSpan(UsageCard, stacked ? 3 : 1);
+        Grid.SetColumnSpan(AccountCard, stacked ? 3 : 1);
+        UsageCard.Margin = stacked ? new Thickness(0, 16, 0, 0) : new Thickness(0);
+    }
+
+    /// <summary>「用在这些设备」里的一台：直接连接。</summary>
+    private async void OnConnectUsageClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: ConnectionItemViewModel item }
+            && Window.GetWindow(this)?.DataContext is MainViewModel main)
+        {
+            await main.ConnectionsPage.ConnectAsync(item);
+        }
+    }
+
     /// <summary>「用在这些设备」里的一台：回到连接工作台并选中它。</summary>
     private async void OnShowInWorkbenchClick(object sender, RoutedEventArgs e)
     {

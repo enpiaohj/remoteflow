@@ -21,6 +21,29 @@ public sealed class HomeRecentRow
         IsLive = isLive;
     }
 
+    /// <summary>
+    /// 连接记录不够时用来补齐的一行：没有对应的记录，只知道设备上次连接的时间（如历史被清理过）。
+    /// 显示日期而不是时刻，不显示时长与结果。
+    /// </summary>
+    public static HomeRecentRow FromDevice(ConnectionProfile profile, ConnectionItemViewModel item, bool isLive) => new(
+        new ConnectionHistoryEntry
+        {
+            ConnectionId = profile.Id,
+            ConnectionName = profile.Name,
+            Host = profile.Host,
+            Protocol = profile.Protocol,
+            StartedAt = profile.LastConnectedAt ?? DateTimeOffset.MinValue,
+            Result = ConnectionResult.Success,
+        },
+        item,
+        isLive)
+    {
+        IsFromDevice = true,
+    };
+
+    /// <summary>这一行来自设备的「最近连接时间」，不是一条真实的连接记录。</summary>
+    public bool IsFromDevice { get; private init; }
+
     public ConnectionHistoryEntry Entry { get; }
 
     /// <summary>对应的连接；连接已删除时为 null（只显示，不能再连）。</summary>
@@ -29,7 +52,7 @@ public sealed class HomeRecentRow
     /// <summary>这台设备此刻正有会话开着。</summary>
     public bool IsLive { get; }
 
-    public string TimeText => Entry.StartedAt.ToLocalTime().ToString("HH:mm");
+    public string TimeText => Entry.StartedAt.ToLocalTime().ToString(IsFromDevice ? "MM-dd" : "HH:mm");
 
     public string Name => Item?.Name ?? Entry.ConnectionName;
 
@@ -59,6 +82,11 @@ public sealed class HomeRecentRow
                 return "进行中";
             }
 
+            if (IsFromDevice)
+            {
+                return string.Empty;
+            }
+
             if (Entry.Result is ConnectionResult.Failed)
             {
                 return $"失败 · {ConnectionErrorText.Title(Entry.ErrorCode)}";
@@ -74,6 +102,19 @@ public sealed class HomeRecentRow
     public string ActionLabel => IsLive ? "切换" : IsFailed ? "重试" : "连接";
 
     public bool CanAct => Item is not null;
+}
+
+/// <summary>首页「常用设备」里的一台：按连接次数排，次数一样按最近连接时间。点一下就连。</summary>
+public sealed class HomeFrequentDevice(ConnectionItemViewModel item, int connectionCount, DateTimeOffset? lastConnectedAt)
+{
+    public ConnectionItemViewModel Item { get; } = item;
+
+    public int ConnectionCount { get; } = connectionCount;
+
+    /// <summary>「23 次」；没有连接记录（只知道上次连接时间）时显示日期。</summary>
+    public string DetailText => ConnectionCount > 0
+        ? $"{ConnectionCount} 次"
+        : lastConnectedAt?.ToLocalTime().ToString("MM-dd") ?? string.Empty;
 }
 
 /// <summary>首页右栏的一个分组：名称、设备数，以及组里前几台设备的图标。</summary>

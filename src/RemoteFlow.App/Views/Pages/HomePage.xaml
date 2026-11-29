@@ -574,6 +574,40 @@
                                 Visibility="{Binding HasRecentDays, Converter={StaticResource InverseBoolToVisibility}}">
                             <TextBlock Text="连接过的设备会显示在这里，失败的可以一键重试。" Style="{StaticResource Text.Caption}" />
                         </Border>
+
+                        <!-- 常用设备：按连接次数取前 6 台，点一下就连。记录多时被「最近」推到下面。 -->
+                        <StackPanel Margin="0,20,0,0" Visibility="{Binding HasFrequentDevices, Converter={StaticResource BoolToVisibility}}">
+                            <Grid Margin="0,0,0,8">
+                                <TextBlock Text="常用设备" Style="{StaticResource Text.SectionTitle}" />
+                                <TextBlock Text="按连接次数" Style="{StaticResource Text.Caption}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                            </Grid>
+                            <ItemsControl ItemsSource="{Binding FrequentDevices}">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate><UniformGrid Columns="3" /></ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate DataType="{x:Type vm:HomeFrequentDevice}">
+                                        <Button Style="{StaticResource Home.RowButton}" Margin="0,0,8,8" Padding="10,9"
+                                                ToolTip="{Binding Item.Host, StringFormat=连接 {0}}" AutomationProperties.Name="{Binding Item.Name}"
+                                                Command="{Binding DataContext.ConnectCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                CommandParameter="{Binding Item}">
+                                            <!-- 右键菜单与收藏行同一套（DataContext 需是连接本身） -->
+                                            <Grid DataContext="{Binding Item}" Background="Transparent" ContextMenu="{StaticResource HomeRowMenu}">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <Image Style="{StaticResource DeviceIcon.Image}" Width="24" Height="24"
+                                                       Source="{Binding DeviceIconKey, Converter={StaticResource KeyToImageSource}}" />
+                                                <TextBlock Grid.Column="1" Text="{Binding Name}" Margin="9,0,6,0" VerticalAlignment="Center"
+                                                           TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Text.Primary}" />
+                                                <TextBlock Grid.Column="2" Style="{StaticResource Text.Caption}" VerticalAlignment="Center"
+                                                           Text="{Binding DataContext.DetailText, RelativeSource={RelativeSource AncestorType=Button}}" />
+                                            </Grid>
+                                        </Button>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
                     </StackPanel>
                 </ScrollViewer>
             </Grid>

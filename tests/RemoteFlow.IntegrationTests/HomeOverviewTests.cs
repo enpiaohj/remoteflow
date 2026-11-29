@@ -1,4 +1,4 @@
-﻿using RemoteFlow.Core.Models;
+﻿﻿using RemoteFlow.Core.Models;
 using RemoteFlow.Core.Sessions;
 using RemoteFlow.Presentation;
 using RemoteFlow.Presentation.ViewModels;
@@ -11,6 +11,35 @@ public sealed class HomeOverviewTests
 {
     private static readonly DateTime Today = new(2026, 11, 29);
 
+    [Fact]
+    public void 用设备最近连接时间补齐的行_显示日期_不显示时长()
+    {
+        var profile = new ConnectionProfile
+        {
+            Name = "10-100-HLPC", Host = "hlpc.example.com", Protocol = ProtocolType.Rdp,
+            LastConnectedAt = new DateTimeOffset(2026, 11, 28, 16, 2, 0, TimeSpan.FromHours(8)),
+        };
+
+        var row = HomeRecentRow.FromDevice(profile, new ConnectionItemViewModel(profile), isLive: false);
+
+        Assert.True(row.IsFromDevice);
+        Assert.Equal(profile.LastConnectedAt!.Value.ToLocalTime().ToString("MM-dd"), row.TimeText);
+        Assert.Equal(string.Empty, row.ResultText);
+        Assert.Equal("远程桌面", row.ActionText);
+        Assert.Equal("连接", row.ActionLabel);
+        Assert.False(row.IsFailed);
+    }
+
+    [Fact]
+    public void 常用设备_有记录写次数_没记录写上次连接日期()
+    {
+        var profile = new ConnectionProfile { Name = "web-01", Host = "web-01.example.com", Protocol = ProtocolType.Ssh };
+        var item = new ConnectionItemViewModel(profile);
+        var last = new DateTimeOffset(2026, 11, 27, 10, 1, 0, TimeSpan.FromHours(8));
+
+        Assert.Equal("23 次", new HomeFrequentDevice(item, 23, last).DetailText);
+        Assert.Equal(last.ToLocalTime().ToString("MM-dd"), new HomeFrequentDevice(item, 0, last).DetailText);
+    }
     [Fact]
     public void 日期标题_今天昨天与更早()
     {

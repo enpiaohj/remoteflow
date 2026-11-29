@@ -556,7 +556,16 @@ public sealed partial class CredentialsPageViewModel(
         OnPropertyChanged(nameof(HasSelectedUsages));
         OnPropertyChanged(nameof(SelectedUsagesTitle));
         OnPropertyChanged(nameof(CanReplace));
+        OnPropertyChanged(nameof(SelectedLastUsedText));
     }
+
+    /// <summary>选中凭据最近一次被用来连接的时间（取用它的设备里最近的一次）；从没用过时写「还没用过」。</summary>
+    public string SelectedLastUsedText => SelectedUsages
+        .Select(u => u.LastConnectedAt)
+        .Where(t => t is not null)
+        .Max() is { } last
+        ? $"{last.ToLocalTime():yyyy-MM-dd HH:mm}（{SelectedUsages.Where(u => u.LastConnectedAt == last).Select(u => u.Name).First()}）"
+        : "还没用过";
 
     /// <summary>同一类凭据才能互换：Windows 账号之间、SSH 之间、VNC 之间。</summary>
     private static bool SameFamily(CredentialType a, CredentialType b) => Family(a) == Family(b);
@@ -644,6 +653,9 @@ public sealed partial class CredentialsPageViewModel(
 public sealed partial class CredentialItemViewModel(Credential credential, int usageCount) : ObservableObject
 {
     public Credential Credential { get; } = credential;
+
+    /// <summary>创建时间（详情里显示）。</summary>
+    public string CreatedDisplay => Credential.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
 
     public Guid Id => Credential.Id;
 

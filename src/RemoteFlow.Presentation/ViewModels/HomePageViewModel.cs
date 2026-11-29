@@ -526,6 +526,13 @@ public sealed partial class HomePageViewModel : ObservableObject
 
     public bool HasRecentDays => RecentDays.Count > 0;
 
+    /// <summary>首页「最近」下方的「常用设备」。</summary>
+    public ObservableCollection<HomeFrequentDevice> FrequentDevices { get; } = [];
+
+    public bool HasFrequentDevices => FrequentDevices.Count > 0;
+
+    private const int FrequentDeviceLimit = 6;
+
     public bool HasGroups => GroupSummaries.Count > 0;
 
     /// <summary>没有打开会话、且有上次的会话可恢复时显示“恢复上次的会话”卡片。</summary>
@@ -660,6 +667,37 @@ public sealed partial class HomePageViewModel : ObservableObject
             }).ToList();
             RecentDays.Add(new HomeRecentDay(HomeOverviewText.DayTitle(day.Key, today), rows));
         }
+
+        // 记录不够 8 条时（如历史被清理过）：用设备的「最近连接时间」补齐，归到「更早」，同一台不重复。
+        var shownIds = history.Take(RecentRowLimit).Select(h => h.ConnectionId).ToHashSet();
+        var missing = RecentRowLimit - Math.Min(history.Count, RecentRowLimit);
+        if (missing > 0)
+        {
+            var fill = profiles
+                .Where(p => p.LastConnectedAt is not null && !shownIds.Contains(p.Id))
+                .OrderByDescending(p => p.LastConnectedAt)
+                .Take(missing)
+                .Select(p => HomeRecentRow.FromDevice(p, items[p.Id], _sessions.HasActiveSession(p.Id)))
+                .ToList();
+            if (fill.Count > 0)
+            {
+                RecentDays.Add(new HomeRecentDay("更早", fill));
+            }
+        }
+
+        // 常用设备：按连接次数（最近 200 条记录内）取前几台，次数一样按最近连接时间。
+        var counts = history.GroupBy(h => h.ConnectionId).ToDictionary(g => g.Key, g => g.Count());
+        FrequentDevices.Clear();
+        foreach (var p in profiles
+                     .Where(p => counts.ContainsKey(p.Id) || p.LastConnectedAt is not null)
+                     .OrderByDescending(p => counts.GetValueOrDefault(p.Id))
+                     .ThenByDescending(p => p.LastConnectedAt)
+                     .Take(FrequentDeviceLimit))
+        {
+            FrequentDevices.Add(new HomeFrequentDevice(items[p.Id], counts.GetValueOrDefault(p.Id), p.LastConnectedAt));
+        }
+
+        OnPropertyChanged(nameof(HasFrequentDevices));
 
         // 分组：只列顶层分组，设备数含子分组。
         var children = groupList.Where(g => g.ParentId is not null).ToLookup(g => g.ParentId!.Value);

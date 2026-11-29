@@ -8,6 +8,7 @@
     <conv:ResourceKeyToBrushConverter x:Key="Controls.KeyToBrush" />
     <conv:ResourceKeyToImageSourceConverter x:Key="Controls.KeyToImageSource" />
     <conv:ResourceKeyToGeometryConverter x:Key="Controls.KeyToGeometry" />
+    <conv:NullToVisibilityConverter x:Key="Controls.NullToVisibility" />
     <conv:IconSizeConverter x:Key="Controls.IconSize" />
     <conv:UiIconGeometryConverter x:Key="UiIconGeometry" />
 
@@ -913,6 +914,22 @@
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
+    </Style>
+
+    <!-- 页面标题旁的「返回」入口：从工作台跳过来时是「← 连接工作台」，从会话切过来时是「← 返回 会话名」，
+         只显示最近的一个来处；没有可返回的地方时不显示。Alt+← / 鼠标侧键「后退」同效。
+         绑定的是主窗口的 MainViewModel（BackLabel / GoBackCommand）。 -->
+    <Style x:Key="Page.BackChip" TargetType="Button" BasedOn="{StaticResource Button.Subtle}">
+        <Setter Property="MinHeight" Value="26" />
+        <Setter Property="Padding" Value="8,0" />
+        <Setter Property="Margin" Value="12,0,0,0" />
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="ToolTip" Value="返回（Alt+←）" />
+        <Setter Property="Content" Value="{Binding DataContext.BackLabel, RelativeSource={RelativeSource AncestorType=Window}}" />
+        <Setter Property="AutomationProperties.Name" Value="{Binding DataContext.BackAutomationName, RelativeSource={RelativeSource AncestorType=Window}}" />
+        <Setter Property="Command" Value="{Binding DataContext.GoBackCommand, RelativeSource={RelativeSource AncestorType=Window}}" />
+        <Setter Property="Visibility" Value="{Binding DataContext.BackLabel, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource Controls.NullToVisibility}}" />
     </Style>
 
 </ResourceDictionary>

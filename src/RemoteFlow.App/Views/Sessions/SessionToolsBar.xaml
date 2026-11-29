@@ -27,30 +27,52 @@
         </Style>
     </UserControl.Resources>
 
-    <Grid Margin="10,0">
+    <!-- S2：会话工具放在标题栏右侧（搜索框前），与标签同一行，不再单独占一行。
+         「已连接」与主机地址不常驻：正常时只留状态图标（测过质量后带延迟），异常时才写出状态文字；
+         主机地址在状态按钮的提示和质量详情里。 -->
+    <Grid>
         <Grid.ColumnDefinitions>
             <ColumnDefinition Width="Auto" />
-            <!-- 地址与右侧按钮之间的固定间隔：工具条按内容收缩宽度，用 * 列时间隔会被压成 0，按钮贴到地址上 -->
-            <ColumnDefinition Width="*" MinWidth="12" />
+            <ColumnDefinition Width="4" />
             <ColumnDefinition Width="Auto" />
         </Grid.ColumnDefinitions>
 
         <!-- 状态入口：点击打开连接质量详情 Flyout -->
         <StackPanel Grid.Column="0" Orientation="Horizontal"
-                    HorizontalAlignment="Left" VerticalAlignment="Center" Margin="-6,0,0,0">
+                    HorizontalAlignment="Left" VerticalAlignment="Center">
             <Button Style="{StaticResource Button.Subtle}"
                     Height="30"
                     Padding="8,0"
                     Click="OnStatusEntryClick"
-                    ToolTip="连接状态 · 查看质量详情">
+                    AutomationProperties.Name="连接状态">
+                <Button.ToolTip>
+                    <TextBlock>
+                        <TextBlock.Text>
+                            <MultiBinding StringFormat="{}{0} · {1}（点击查看连接质量）">
+                                <Binding Path="StateText" />
+                                <Binding Path="Profile.Host" />
+                            </MultiBinding>
+                        </TextBlock.Text>
+                    </TextBlock>
+                </Button.ToolTip>
                 <StackPanel Orientation="Horizontal">
                     <Path Style="{StaticResource UiIcon}" Width="14" Height="14" Data="{Binding StateIconKey, Converter={StaticResource UiIconGeometry}}" Fill="{Binding StateBrushKey, Converter={StaticResource KeyToBrush}}" />
+                    <!-- 状态文字只在没连上（连接中 / 已断开 / 失败）时出现 -->
                     <TextBlock Text="{Binding StateText}"
-                               Style="{StaticResource Text.Caption}"
                                VerticalAlignment="Center"
-                               Margin="7,0,0,0" />
+                               Margin="7,0,0,0">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Caption}">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsConnected}" Value="True">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
                     <!-- 延迟：测过质量后才有数，没测时不占位 -->
-                    <TextBlock Text="{Binding Quality.LatencyText, StringFormat=· {0}}"
+                    <TextBlock Text="{Binding Quality.LatencyText}"
                                Style="{StaticResource Text.Caption}"
                                FontFamily="{StaticResource MonoFont}"
                                VerticalAlignment="Center"
@@ -58,18 +80,6 @@
                                Visibility="{Binding Quality.HasResult, Converter={StaticResource BoolToVisibility}}" />
                 </StackPanel>
             </Button>
-            <Border Width="1" Height="16" Margin="10,0,0,0"
-                    Background="{DynamicResource Stroke.Default}"
-                    IsHitTestVisible="False" />
-            <TextBlock Text="{Binding Profile.Host}"
-                       Style="{StaticResource Text.Caption}"
-                       FontFamily="{StaticResource MonoFont}"
-                       VerticalAlignment="Center"
-                       IsHitTestVisible="False"
-                       Margin="10,0,0,0"
-                       MaxWidth="220"
-                       TextTrimming="CharacterEllipsis"
-                       ToolTip="{Binding Profile.Host}" />
         </StackPanel>
 
         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
@@ -114,7 +124,7 @@
                         FocusVisualStyle="{x:Null}" />
             </StackPanel>
 
-            <Border Width="1" Height="16" Margin="6,0"
+            <Border Width="1" Height="16" Margin="4,0"
                     Background="{DynamicResource Stroke.Default}" />
 
             <!-- 窗口最大化档与完全全屏的切换入口（与 F11 等价） -->

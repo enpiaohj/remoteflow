@@ -219,6 +219,38 @@ public sealed class NavigationRefreshTests : IDisposable
     }
 
     [Fact]
+    public void 返回入口只显示最近的来处_先页面后会话()
+    {
+        var sessionTab = new SessionTabViewModel(
+            new FakeSession(),
+            _ => Task.CompletedTask,
+            _ => Task.CompletedTask,
+            SynchronousUiDispatcher.Instance,
+            new NoOpTimerFactory());
+        _main.Tabs.Add(sessionTab);
+        _main.SelectedTab = sessionTab;
+
+        // 从会话切到页面：返回入口指向会话。
+        _main.SelectedTab = _main.WorkspaceTab;
+        Assert.Equal($"← 返回 {sessionTab.Title}", _main.BackLabel);
+
+        // 再从首页跳到凭据：最近的来处是首页。
+        _main.NavigateWithReturn(NavigationPage.Credentials);
+        Assert.Equal("← 首页", _main.BackLabel);
+        Assert.Equal("返回首页", _main.BackAutomationName);
+
+        // 回到首页后，入口接着变回「返回 会话」。
+        _main.GoBackCommand.Execute(null);
+        Assert.Equal(NavigationPage.Home, _main.CurrentPage);
+        Assert.Equal($"← 返回 {sessionTab.Title}", _main.BackLabel);
+
+        // 再按一次：回到会话，入口消失。
+        _main.GoBackCommand.Execute(null);
+        Assert.Same(sessionTab, _main.SelectedTab);
+        Assert.Null(_main.BackLabel);
+        Assert.False(_main.GoBackCommand.CanExecute(null));
+    }
+    [Fact]
     public void 从会话Tab返回工作区时刷新当前页面()
     {
         _main.CurrentPage = NavigationPage.Credentials;

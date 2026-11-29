@@ -332,6 +332,10 @@ public partial class MainWindow : Window
                     System.Windows.Threading.DispatcherPriority.Background);
                 break;
 
+            case nameof(MainViewModel.IsSessionSelected):
+                UpdateSearchBoxMode();
+                break;
+
             case nameof(MainViewModel.SelectedTab):
                 // 新建 / 右键 / Ctrl+Tab / 关闭回退都可能选中视口外的标签。
                 // 等容器生成和布局完成后再请求 BringIntoView，原生滚动条保持隐藏，
@@ -345,6 +349,16 @@ public partial class MainWindow : Window
                 UpdateNewTabButtonVisibility();
                 break;
         }
+    }
+
+    /// <summary>
+    /// 窄窗口、或正在看会话（标题栏右侧要放会话工具）时，搜索框收成放大镜图标；Ctrl+K 照常可用。
+    /// </summary>
+    private void UpdateSearchBoxMode()
+    {
+        var compact = ActualWidth < CompactSearchBelowWidth || _viewModel.IsSessionSelected;
+        CommandSearchButton.Tag = compact ? "Compact" : null;
+        CommandSearchButton.Width = compact ? 34 : 270;
     }
 
     /// <summary>
@@ -1247,10 +1261,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        // 窄窗口：标题栏的搜索框收成放大镜，宽度让给会话标签（Ctrl+K 照常可用）。
-        var compactSearch = e.NewSize.Width < CompactSearchBelowWidth;
-        CommandSearchButton.Tag = compactSearch ? "Compact" : null;
-        CommandSearchButton.Width = compactSearch ? 34 : 270;
+        UpdateSearchBoxMode();
 
         // 窗口较窄时优先保证中央工作区宽度，自动收起详情面板。
         _viewModel.IsDetailPanelVisible = e.NewSize.Width >= DetailPanelBreakpoint;

@@ -172,14 +172,8 @@
                 <TextBlock Text="虚拟化工作台" Style="{StaticResource Text.SectionTitle}" FontSize="16" />
                 <TextBlock Text="{Binding SummaryText}" Style="{StaticResource Text.Caption}"
                            VerticalAlignment="Center" Margin="12,0,0,0" />
-                <!-- 从工作台左栏跳过来时才出现：回到工作台（Alt+← / 鼠标侧键「后退」同效） -->
-                <Button Style="{StaticResource Button.Subtle}" MinHeight="26" Padding="8,0" Margin="12,0,0,0" FontSize="12"
-                        VerticalAlignment="Center" ToolTip="返回（Alt+←）"
-                        Content="{Binding DataContext.ReturnPageTitle, RelativeSource={RelativeSource AncestorType=Window}}"
-                        ContentStringFormat="← {0}"
-                        AutomationProperties.Name="{Binding DataContext.ReturnPageTitle, RelativeSource={RelativeSource AncestorType=Window}, StringFormat=返回{0}}"
-                        Command="{Binding DataContext.GoBackCommand, RelativeSource={RelativeSource AncestorType=Window}}"
-                        Visibility="{Binding DataContext.ReturnPageTitle, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource NullToVisibility}}" />
+                <!-- 返回入口（来自工作台或会话） -->
+                <Button Style="{StaticResource Page.BackChip}" />
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                 <Button Style="{StaticResource Button.Icon}" Content="{StaticResource Ui.Refresh}"

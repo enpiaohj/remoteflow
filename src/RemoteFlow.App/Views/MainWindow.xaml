@@ -237,6 +237,16 @@
                                 <Setter TargetName="CornerLeft" Property="Visibility" Value="Visible" />
                                 <Setter TargetName="CornerRight" Property="Visibility" Value="Visible" />
                             </Trigger>
+                            <!-- 会话标签（Tag=Session）选中时与下方的远程画面同色（Bg.Session），标签和画面连成一体 -->
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsChecked" Value="True" />
+                                    <Condition Property="Tag" Value="Session" />
+                                </MultiTrigger.Conditions>
+                                <Setter TargetName="Root" Property="Background" Value="{DynamicResource Bg.Session}" />
+                                <Setter TargetName="CornerLeft" Property="Fill" Value="{DynamicResource Bg.Session}" />
+                                <Setter TargetName="CornerRight" Property="Fill" Value="{DynamicResource Bg.Session}" />
+                            </MultiTrigger>
                             <Trigger Property="IsKeyboardFocused" Value="True">
                                 <Setter TargetName="Root" Property="BorderBrush" Value="{DynamicResource Brand.Default}" />
                             </Trigger>
@@ -282,6 +292,16 @@
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
+        </Style>
+
+        <!-- 会话标签标题：选中时底色是深色的会话底（Bg.Session），文字用浅色 -->
+        <Style x:Key="Workspace.SessionTabTitle" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource Text.Secondary}" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsActive}" Value="True">
+                    <Setter Property="Foreground" Value="#F2F4F7" />
+                </DataTrigger>
+            </Style.Triggers>
         </Style>
 
         <!-- 标签条上的小图标按钮：滚动箭头、新建「+」 -->
@@ -542,6 +562,7 @@
                                             <!-- 会话 Tab：图标 + 名称 + 状态点 + 关闭 -->
                                             <DataTemplate DataType="{x:Type vm:SessionTabViewModel}">
                                                 <RadioButton x:Name="TabRoot" Style="{StaticResource WorkspaceTabHeader}"
+                                                             Tag="Session"
                                                              MinWidth="120" MaxWidth="190"
                                                              IsChecked="{Binding IsActive, Mode=OneWay}"
                                                              Checked="OnTabHeaderChecked"
@@ -557,7 +578,7 @@
                                                                         VerticalAlignment="Center"
                                                                         Focusable="False" />
                                                         <TextBlock Text="{Binding TabTitle}"
-                                                                   Style="{StaticResource Workspace.TabTitle}"
+                                                                   Style="{StaticResource Workspace.SessionTabTitle}"
                                                                    Margin="7,0,0,0"
                                                                    MaxWidth="104"
                                                                    TextTrimming="CharacterEllipsis"
@@ -596,6 +617,7 @@
                                                                     <Style.Triggers>
                                                                         <DataTrigger Binding="{Binding IsActive}" Value="True">
                                                                             <Setter Property="Visibility" Value="Visible" />
+                                                                            <Setter Property="Foreground" Value="#C9CED6" />
                                                                         </DataTrigger>
                                                                         <DataTrigger Binding="{Binding IsMouseOver, ElementName=TabRoot}" Value="True">
                                                                             <Setter Property="Visibility" Value="Visible" />
@@ -688,8 +710,13 @@
                         </Grid>
                     </Border>
 
-                <!-- 命令面板入口（Ctrl+K）：一处搜已开会话、设备和操作。会话工具条已移到内容区顶部。 -->
-                <Button x:Name="CommandSearchButton" Grid.Column="2"
+                <!-- 会话工具（选中会话时）+ 命令面板入口（Ctrl+K）。看会话时搜索框收成放大镜，宽度让给会话工具。 -->
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                <ContentControl x:Name="SessionToolsHost" Content="{Binding SelectedTab}"
+                                VerticalAlignment="Center" Focusable="False" Margin="0,0,2,0"
+                                shell:WindowChrome.IsHitTestVisibleInChrome="True"
+                                Visibility="{Binding IsSessionSelected, Converter={StaticResource BoolToVisibility}}" />
+                <Button x:Name="CommandSearchButton"
                         Margin="8,0,6,0" Height="28" Width="270" Cursor="Hand"
                         VerticalAlignment="Center"
                         ToolTip="搜索主机、会话或命令（Ctrl+K）"
@@ -732,6 +759,7 @@
                         </ControlTemplate>
                     </Button.Template>
                 </Button>
+                </StackPanel>
 
                 <!-- 窗口控制 -->
                 <StackPanel Grid.Column="3" Orientation="Horizontal">
@@ -761,29 +789,7 @@
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
 
-                    <!-- 会话工具条（S2）：选中会话标签时出现在内容区顶部，与当前标签同色连成一体；
-                         内容是当前会话的状态、账号@主机与操作按钮。完全全屏时随标题栏收起。 -->
-                    <Border x:Name="SessionBar" Grid.Row="0" Height="38"
-                            Background="{DynamicResource Bg.Workspace}"
-                            BorderBrush="{DynamicResource Stroke.Subtle}" BorderThickness="0,0,0,1">
-                        <Border.Style>
-                            <Style TargetType="Border">
-                                <Setter Property="Visibility" Value="Collapsed" />
-                                <Style.Triggers>
-                                    <MultiDataTrigger>
-                                        <MultiDataTrigger.Conditions>
-                                            <Condition Binding="{Binding IsSessionSelected}" Value="True" />
-                                            <Condition Binding="{Binding IsScreenFull}" Value="False" />
-                                        </MultiDataTrigger.Conditions>
-                                        <Setter Property="Visibility" Value="Visible" />
-                                    </MultiDataTrigger>
-                                </Style.Triggers>
-                            </Style>
-                        </Border.Style>
-                        <ContentControl Content="{Binding SelectedTab}"
-                                        HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
-                                        VerticalAlignment="Center" Focusable="False" />
-                    </Border>
+                    <!-- 会话工具已移到标题栏右侧（与标签同一行），内容区顶部不再单独占一行。 -->
 
 
                     <!-- 内容区：所有 Tab 内容常驻，仅切换可见性，保证会话不被销毁。

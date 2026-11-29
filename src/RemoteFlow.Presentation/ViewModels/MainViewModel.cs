@@ -458,6 +458,42 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         if (from != target)
         {
             ReturnPage = from;
+            _backPrefersPage = true;
+            RaiseBackChanged();
+        }
+    }
+
+    /// <summary>
+    /// 页面上的「返回」入口只显示最近的一个来处：刚从工作台跳过来 → 回工作台；刚从会话切过来 → 回会话。
+    /// 回工作台之后若还有离开的会话，入口接着变成「返回 会话名」。
+    /// </summary>
+    private bool _backPrefersPage;
+
+    private bool BackGoesToPage => ReturnPageTitle is not null && (_backPrefersPage || !CanReturnToSession);
+
+    /// <summary>页面标题旁「返回」入口上的文字；没有可返回的地方时为 null。</summary>
+    public string? BackLabel => BackGoesToPage ? $"← {ReturnPageTitle}"
+        : CanReturnToSession ? $"← {ReturnTabLabel}"
+        : null;
+
+    /// <summary>「返回」入口的读屏名称（不带箭头）。</summary>
+    public string? BackAutomationName => BackGoesToPage ? $"返回{ReturnPageTitle}"
+        : CanReturnToSession ? ReturnTabLabel
+        : null;
+
+    private void RaiseBackChanged()
+    {
+        OnPropertyChanged(nameof(BackLabel));
+        OnPropertyChanged(nameof(BackAutomationName));
+        GoBackCommand.NotifyCanExecuteChanged();
+    }
+
+    protected override void OnPropertyChanged(System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        base.OnPropertyChanged(e);
+        if (e.PropertyName is nameof(ReturnPage) or nameof(ReturnTab) or nameof(CanReturnToSession))
+        {
+            RaiseBackChanged();
         }
     }
 
@@ -467,13 +503,17 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [RelayCommand(CanExecute = nameof(CanGoBack))]
     private void GoBack()
     {
-        if (ReturnPage is { } page)
+        if (BackGoesToPage && ReturnPage is { } page)
         {
             NavigateTo(page);
         }
+        else if (CanReturnToSession)
+        {
+            ReturnToSession();
+        }
     }
 
-    private bool CanGoBack() => ReturnPage is not null;
+    private bool CanGoBack() => BackLabel is not null;
 
     /// <summary>回到连接工作台并选中这台设备（凭据页「用在这些设备」里点设备时用）。</summary>
     public async Task ShowInWorkbenchAsync(Guid connectionId)
@@ -627,6 +667,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         if (newValue is PageTabViewModel && oldValue is SessionTabViewModel or FileTransferTabViewModel)
         {
             ReturnTab = oldValue;
+            _backPrefersPage = false;
+            RaiseBackChanged();
         }
         else if (newValue is SessionTabViewModel or FileTransferTabViewModel)
         {
