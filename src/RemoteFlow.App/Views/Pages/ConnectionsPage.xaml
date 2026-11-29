@@ -248,7 +248,23 @@
                 <!-- 右侧留 14 与「最近连接」拉开，避免状态胶囊与时间文字贴在一起；左 8 与列头「在线」对齐 -->
                 <ContentControl Grid.Column="6" Content="{Binding}"
                                 ContentTemplate="{StaticResource ConnectionStatus.Template}"
-                                VerticalAlignment="Center" HorizontalAlignment="Left" Margin="28,0,28,0" />
+                                VerticalAlignment="Center" HorizontalAlignment="Left" Margin="28,0,28,0">
+                    <!-- 在线检测关闭、又没有会话时，这一格只会显示「● —」：不显示（Hidden 保留列宽）。
+                         有会话时照常显示「已连接 / 连接中 / 异常」。 -->
+                    <ContentControl.Style>
+                        <Style TargetType="ContentControl">
+                            <Style.Triggers>
+                                <MultiDataTrigger>
+                                    <MultiDataTrigger.Conditions>
+                                        <Condition Binding="{Binding DataContext.PresenceProbeEnabled, RelativeSource={RelativeSource AncestorType=ListBox}}" Value="False" />
+                                        <Condition Binding="{Binding HasActiveSession}" Value="False" />
+                                    </MultiDataTrigger.Conditions>
+                                    <Setter Property="Visibility" Value="Hidden" />
+                                </MultiDataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </ContentControl.Style>
+                </ContentControl>
 
                 <!-- 悬停快捷操作：鼠标移到行上时在弹性列里就地浮出「连接」，省去双击 / 走详情面板。 -->
                 <StackPanel Grid.Column="8" Orientation="Horizontal" HorizontalAlignment="Right"
@@ -276,9 +292,25 @@
                     <TextBlock Text="{Binding LastConnectedCompact}" Style="{StaticResource Text.Caption}" />
                 </StackPanel>
 
-                <!-- 行内快捷入口「编辑 / 文件传输」：常驻显示；
+                <!-- 行内快捷入口「编辑 / 文件传输」：悬停或选中时才出现（每行常驻图标太吵）；
                      VNC 没有文件传输通道，按钮由命令 CanExecute 置灰，提示给出原因。 -->
                 <StackPanel Grid.Column="9" Grid.ColumnSpan="2" Orientation="Horizontal">
+                    <StackPanel.Style>
+                        <Style TargetType="StackPanel">
+                            <Setter Property="Opacity" Value="0" />
+                            <Setter Property="IsHitTestVisible" Value="False" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+                                    <Setter Property="Opacity" Value="1" />
+                                    <Setter Property="IsHitTestVisible" Value="True" />
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+                                    <Setter Property="Opacity" Value="1" />
+                                    <Setter Property="IsHitTestVisible" Value="True" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </StackPanel.Style>
                     <Button Style="{StaticResource Button.Icon}" Width="26" Height="26" MinWidth="26" MinHeight="26"
                             Content="{StaticResource Ui.Edit}" ToolTip="编辑连接"
                             Command="{Binding DataContext.EditCommand, RelativeSource={RelativeSource AncestorType=ListBox}}"
@@ -298,10 +330,19 @@
                         <Style TargetType="Button" BasedOn="{StaticResource Button.Icon}">
                             <Setter Property="Content" Value="{StaticResource Ui.Favorite}" />
                             <Setter Property="Foreground" Value="{DynamicResource Text.Tertiary}" />
+                            <!-- 已收藏的星标常驻；未收藏的只在悬停 / 选中时出现 -->
+                            <Setter Property="Opacity" Value="0" />
                             <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+                                    <Setter Property="Opacity" Value="1" />
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+                                    <Setter Property="Opacity" Value="1" />
+                                </DataTrigger>
                                 <DataTrigger Binding="{Binding IsFavorite}" Value="True">
                                     <Setter Property="Content" Value="{StaticResource Ui.Favorite.Filled}" />
                                     <Setter Property="Foreground" Value="#F2C037" />
+                                    <Setter Property="Opacity" Value="1" />
                                 </DataTrigger>
                             </Style.Triggers>
                         </Style>
@@ -310,9 +351,26 @@
 
                 <!-- Button.Icon 自带 MinWidth/MinHeight=36，会顶掉这里的 Width/Height，
                      36 的按钮塞进 26 的列就被裁掉一截（「三个点显示不全」）；这里显式压低最小尺寸。 -->
-                <Button Grid.Column="12" Style="{StaticResource Button.Icon}" Width="26" Height="26"
+                <Button Grid.Column="12" Width="26" Height="26"
                         MinWidth="26" MinHeight="26"
-                        Content="{StaticResource Ui.More}" ToolTip="更多操作" Click="OnMoreClick" />
+                        Content="{StaticResource Ui.More}" ToolTip="更多操作" Click="OnMoreClick">
+                    <Button.Style>
+                        <Style TargetType="Button" BasedOn="{StaticResource Button.Icon}">
+                            <Setter Property="Opacity" Value="0" />
+                            <Setter Property="IsHitTestVisible" Value="False" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+                                    <Setter Property="Opacity" Value="1" />
+                                    <Setter Property="IsHitTestVisible" Value="True" />
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+                                    <Setter Property="Opacity" Value="1" />
+                                    <Setter Property="IsHitTestVisible" Value="True" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Button.Style>
+                </Button>
 
                 <!-- 行底发丝分隔线（概念稿 v0.2 的表格节奏）。
                      必须显式跨全部 13 列：Grid 子元素不指定 ColumnSpan 时只落在第 0 列，
@@ -917,6 +975,9 @@
                                     </WrapPanel>
                                     <TextBlock Text="{Binding EmptyActionHint}" Style="{StaticResource Text.Caption}"
                                                TextWrapping="Wrap" TextAlignment="Center" Margin="0,12,0,0" />
+                                    <TextBlock Text="只想临时连一下？按 Ctrl+K 输入主机名或 IP，不保存也能连。" Style="{StaticResource Text.Caption}"
+                                               TextWrapping="Wrap" TextAlignment="Center" Margin="0,6,0,0"
+                                               Visibility="{Binding ShowImportHint, Converter={StaticResource BoolToVisibility}}" />
                                 </StackPanel>
                             </Grid>
                         </ScrollViewer>

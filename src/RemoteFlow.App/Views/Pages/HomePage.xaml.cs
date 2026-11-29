@@ -46,17 +46,6 @@ public partial class HomePage : UserControl
         }
     }
 
-    /// <summary>「⋯」按钮点击即在按钮位置弹出其上下文菜单。</summary>
-    private void OnItemMenuClick(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button { ContextMenu: { } menu } button)
-        {
-            menu.PlacementTarget = button;
-            menu.Placement = PlacementMode.Bottom;
-            menu.IsOpen = true;
-        }
-    }
-
     /// <summary>
     /// 行右键菜单打开时把所在行设为选中（「最近连接 / 收藏」两列表内互斥），
     /// 让菜单动作的作用对象在视觉上明确。行模板内 ContextMenu 的 DataContext
@@ -113,18 +102,6 @@ public partial class HomePage : UserControl
     /// 最近连接 / 收藏行右键菜单的统一入口：把动作名（MenuItem.Tag）与所在行一起抛给
     /// HomePageViewModel.ConnectionActionRequested，由 MainViewModel 桥接到「我的连接」既有命令。
     /// </summary>
-    /// <summary>首页「在线 / 离线」指标：跳到工作台并带上对应的状态筛选。</summary>
-    private void OnPresenceKpiClick(object sender, RoutedEventArgs e)
-    {
-        if (sender is FrameworkElement { Tag: string tag }
-            && Window.GetWindow(this)?.DataContext is MainViewModel main
-            && Enum.TryParse<PresenceFilterOption>(tag, out var filter))
-        {
-            main.ConnectionsPage.PresenceFilter = filter;
-            main.NavigateTo(NavigationPage.Connections);
-        }
-    }
-
     private void OnRowActionClick(object sender, RoutedEventArgs e)
     {
         if (sender is MenuItem { Tag: string action } menu

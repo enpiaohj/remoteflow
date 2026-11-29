@@ -146,7 +146,21 @@
                     <!-- 统一状态指示：会话状态优先，空闲时回退到在线探测。 -->
                     <ContentControl Content="{Binding}"
                                     ContentTemplate="{StaticResource ConnectionStatus.Template}"
-                                    HorizontalAlignment="Left" Margin="0,8,0,0" />
+                                    HorizontalAlignment="Left" Margin="0,8,0,0">
+                        <ContentControl.Style>
+                            <Style TargetType="ContentControl">
+                                <Style.Triggers>
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding DataContext.ConnectionsPage.PresenceProbeEnabled, RelativeSource={RelativeSource AncestorType=Window}}" Value="False" />
+                                            <Condition Binding="{Binding HasActiveSession}" Value="False" />
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </MultiDataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </ContentControl.Style>
+                    </ContentControl>
 
                     <!-- 主操作：无活动会话 = 「连接」；有活动会话 = 「打开会话」（聚焦既有 Tab）。
                          下拉按会话状态给 新建会话 / 重新连接 / 断开连接。滚动时保持可见 -->
