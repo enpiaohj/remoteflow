@@ -92,6 +92,7 @@ public partial class MainWindow : Window
         ((INotifyCollectionChanged)viewModel.Tabs).CollectionChanged += OnTabsCollectionChanged;
 
         SizeChanged += OnWindowSizeChanged;
+        PreviewMouseDown += OnWindowPreviewMouseDownForBack;
         StateChanged += OnWindowStateChanged;
         Loaded += (_, _) =>
         {
@@ -787,6 +788,9 @@ public partial class MainWindow : Window
     /// <summary>横向滚动模式下，两个滚动箭头占的宽度。</summary>
     private const double TabNavArrowsWidth = 56;
 
+    /// <summary>窗口窄于此宽度时，标题栏搜索框收成放大镜图标。</summary>
+    private const double CompactSearchBelowWidth = 1180;
+
     private void OnTabNavPrevClick(object sender, RoutedEventArgs e) => ScrollTabStrip(-1);
 
     private void OnTabNavNextClick(object sender, RoutedEventArgs e) => ScrollTabStrip(1);
@@ -1243,6 +1247,11 @@ public partial class MainWindow : Window
             return;
         }
 
+        // 窄窗口：标题栏的搜索框收成放大镜，宽度让给会话标签（Ctrl+K 照常可用）。
+        var compactSearch = e.NewSize.Width < CompactSearchBelowWidth;
+        CommandSearchButton.Tag = compactSearch ? "Compact" : null;
+        CommandSearchButton.Width = compactSearch ? 34 : 270;
+
         // 窗口较窄时优先保证中央工作区宽度，自动收起详情面板。
         _viewModel.IsDetailPanelVisible = e.NewSize.Width >= DetailPanelBreakpoint;
     }
@@ -1330,6 +1339,97 @@ public partial class MainWindow : Window
         menu.PlacementTarget = button;
         menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
         menu.IsOpen = true;
+    }
+
+    // ── 页面标签 = 页面切换器 ──────────────────────────────────
+
+    /// <summary>按下时页面标签是否已经是当前标签（是 → 松开时弹出页面列表；否 → 只是切回页面）。</summary>
+    private bool _pageTabWasActive;
+
+    private void OnPageTabPreviewMouseDown(object sender, MouseButtonEventArgs e)
+        => _pageTabWasActive = !IsInsidePageMenuArrow(e.OriginalSource) && _viewModel.WorkspaceTab.IsActive;
+
+    private void OnPageTabPreviewMouseUp(object sender, MouseButtonEventArgs e)
+    {
+        if (_pageTabWasActive && sender is FrameworkElement tab && tab.IsMouseOver && !IsInsidePageMenuArrow(e.OriginalSource))
+        {
+            _pageTabWasActive = false;
+            OpenPageMenu(tab);
+        }
+    }
+
+    private void OnPageMenuArrowClick(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (sender is DependencyObject arrow
+            && FindAncestor<RadioButton>(arrow) is { } tab)
+        {
+            OpenPageMenu(tab);
+        }
+    }
+
+    private bool IsInsidePageMenuArrow(object source)
+        => source is DependencyObject d && FindAncestor<Button>(d) is { Style: { } style }
+           && ReferenceEquals(style, TryFindResource("Workspace.PageMenuArrow"));
+
+    private static T? FindAncestor<T>(DependencyObject? d) where T : DependencyObject
+    {
+        while (d is not null and not T)
+        {
+            d = d is Visual or System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d);
+        }
+
+        return d as T;
+    }
+
+    /// <summary>在页面标签下弹出页面列表；当前页加粗、用品牌色标出。</summary>
+    private void OpenPageMenu(FrameworkElement target)
+    {
+        if (FindResource("PageMenu") is not ContextMenu menu)
+        {
+            return;
+        }
+
+        var current = _viewModel.CurrentPage switch
+        {
+            NavigationPage.Favorites or NavigationPage.Recent => NavigationPage.Connections,
+            NavigationPage.About => NavigationPage.Settings,
+            var p => p,
+        };
+        foreach (var item in menu.Items.OfType<MenuItem>())
+        {
+            var isCurrent = item.Tag is NavigationPage page && page == current;
+            item.FontWeight = isCurrent ? FontWeights.SemiBold : FontWeights.Normal;
+            if (isCurrent)
+            {
+                item.SetResourceReference(ForegroundProperty, "Brand.Default");
+            }
+            else
+            {
+                item.ClearValue(ForegroundProperty);
+            }
+
+            if (item.Tag is NavigationPage.Vmware)
+            {
+                item.Visibility = _viewModel.VmwarePage is null ? Visibility.Collapsed : Visibility.Visible;
+            }
+        }
+
+        menu.DataContext = _viewModel;
+        menu.PlacementTarget = target;
+        menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+        menu.IsOpen = true;
+    }
+
+    /// <summary>鼠标侧键「后退」：从工作台跳到凭据 / 虚拟化之后回到工作台（与 Alt+← 相同）。</summary>
+    private void OnWindowPreviewMouseDownForBack(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton == MouseButton.XButton1 && _viewModel.WorkspaceTab.IsActive
+            && _viewModel.GoBackCommand.CanExecute(null))
+        {
+            _viewModel.GoBackCommand.Execute(null);
+            e.Handled = true;
+        }
     }
 
     /// <summary>

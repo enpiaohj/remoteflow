@@ -15,6 +15,35 @@
         <conv:BoolToVisibilityConverter x:Key="BoolToVisibility" />
         <conv:DepthToMarginConverter x:Key="DepthToMargin" />
         <conv:ResourceKeyToBrushConverter x:Key="KeyToBrush" />
+        <conv:NullToVisibilityConverter x:Key="NullToVisibility" />
+
+        <!-- 跳转行（虚拟化 / 凭据）：外观与智能视图行一致（高 32），但它是按钮、不参与选中——点了换页。 -->
+        <Style x:Key="ResourceTree.JumpRow" TargetType="Button">
+            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="Margin" Value="4,0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="shell:WindowChrome.IsHitTestVisibleInChrome" Value="True" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Root" Background="Transparent" BorderBrush="Transparent" BorderThickness="1"
+                                CornerRadius="6" Padding="10,0,8,0">
+                            <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Stretch" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Root" Property="Background" Value="{DynamicResource Bg.Hover}" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Root" Property="BorderBrush" Value="{DynamicResource Brand.Default}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
 
         <!-- 分组右键菜单（原属连接页，随树移到本控件）-->
         <ContextMenu x:Key="GroupMenu" x:Shared="False" Opened="OnGroupContextMenuOpened">
@@ -157,6 +186,53 @@
                     </Style>
                 </ListBox.ItemContainerStyle>
             </ListBox>
+
+            <!-- 虚拟化、凭据也是「连接资源」：在工作台里一键进去（换页，页面标题旁会出现「← 连接工作台」） -->
+            <StackPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+                <Button Style="{StaticResource ResourceTree.JumpRow}" ToolTip="打开虚拟化页（Ctrl+3）" AutomationProperties.Name="虚拟化"
+                        Visibility="{Binding DataContext.VmwarePage, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource NullToVisibility}}"
+                        Command="{Binding DataContext.NavigateWithReturnToCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                        CommandParameter="{x:Static vm:NavigationPage.Vmware}">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.Server}" Width="17" Height="17"
+                              Fill="{DynamicResource Protocol.Vnc}" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="1" Text="虚拟化" FontSize="13" Margin="10,0,0,0"
+                                   Foreground="{DynamicResource Text.Primary}" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="2" Style="{StaticResource Text.Label}" VerticalAlignment="Center" Margin="8,0,0,0"
+                                   Text="{Binding DataContext.VmwarePage.SourceCount, RelativeSource={RelativeSource AncestorType=Window}}" />
+                        <!-- ↗：点了会换到另一个页面（与上面原地筛选的三行区分） -->
+                        <TextBlock Grid.Column="3" Text="↗" FontSize="11" Margin="6,0,0,0" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Text.Tertiary}" />
+                    </Grid>
+                </Button>
+                <Button Style="{StaticResource ResourceTree.JumpRow}" ToolTip="打开凭据页（Ctrl+4）" AutomationProperties.Name="凭据"
+                        Command="{Binding DataContext.NavigateWithReturnToCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                        CommandParameter="{x:Static vm:NavigationPage.Credentials}">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.Credential}" Width="17" Height="17"
+                              Fill="{DynamicResource Status.Warning}" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="1" Text="凭据" FontSize="13" Margin="10,0,0,0"
+                                   Foreground="{DynamicResource Text.Primary}" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="2" Style="{StaticResource Text.Label}" VerticalAlignment="Center" Margin="8,0,0,0"
+                                   Text="{Binding DataContext.CredentialsPage.Items.Count, RelativeSource={RelativeSource AncestorType=Window}}" />
+                        <!-- ↗：点了会换到另一个页面（与上面原地筛选的三行区分） -->
+                        <TextBlock Grid.Column="3" Text="↗" FontSize="11" Margin="6,0,0,0" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Text.Tertiary}" />
+                    </Grid>
+                </Button>
+            </StackPanel>
 
             <Border DockPanel.Dock="Top" Style="{StaticResource Surface.Divider}" Margin="2,4,2,8" />
 

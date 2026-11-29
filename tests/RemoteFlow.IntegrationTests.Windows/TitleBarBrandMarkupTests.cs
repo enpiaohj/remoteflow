@@ -43,7 +43,14 @@ public sealed class TitleBarBrandMarkupTests
         var style = Regex.Match(markup, "<Style x:Key=\"WorkspaceTabHeader\".*?</Style>", RegexOptions.Singleline);
         Assert.True(style.Success, "未找到标签样式 WorkspaceTabHeader。");
         Assert.Contains("Value=\"{DynamicResource Bg.Workspace}\"", style.Value, StringComparison.Ordinal);
-        Assert.DoesNotContain("Brand.Default", style.Value, StringComparison.Ordinal);
+
+        // 选中态只换底色、不加品牌色描边；品牌色描边只留给键盘焦点（可访问性），不随选中出现。
+        var checkedTrigger = Regex.Match(style.Value, "<Trigger Property=\"IsChecked\" Value=\"True\">.*?</Trigger>", RegexOptions.Singleline);
+        Assert.True(checkedTrigger.Success, "标签样式应有选中态触发器。");
+        Assert.DoesNotContain("Brand.Default", checkedTrigger.Value, StringComparison.Ordinal);
+        var focusTrigger = Regex.Match(style.Value, "<Trigger Property=\"IsKeyboardFocused\" Value=\"True\">.*?</Trigger>", RegexOptions.Singleline);
+        Assert.Single(Regex.Matches(style.Value, "Brand\\.Default"));
+        Assert.Contains("Brand.Default", focusTrigger.Value, StringComparison.Ordinal);
     }
 
     [Fact]

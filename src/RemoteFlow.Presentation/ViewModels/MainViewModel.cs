@@ -429,9 +429,66 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     /// <summary>虚拟化页（可能为 null：未注册 VMware 能力的平台 / 测试）。</summary>
     public VmwarePageViewModel? VmwarePage { get; }
 
+    /// <summary>凭据页（工作台左栏、首页数字栏显示凭据条数时读取）。</summary>
+    public CredentialsPageViewModel CredentialsPage => _credentialsPage;
+
+    /// <summary>
+    /// 从哪个页面「跳」过来的（如在工作台左栏点了「凭据」）：页面标题旁据此显示「← 连接工作台」。
+    /// 直接从页面列表 / 快捷键进入的页面为 null。任何一次换页都会清掉它。
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ReturnPageTitle))]
+    [NotifyCanExecuteChangedFor(nameof(GoBackCommand))]
+    private NavigationPage? _returnPage;
+
+    /// <summary>返回入口上的页面名；没有可返回的页面时为 null。</summary>
+    public string? ReturnPageTitle => ReturnPage switch
+    {
+        NavigationPage.Connections or NavigationPage.Favorites or NavigationPage.Recent => "连接工作台",
+        NavigationPage.Home => "首页",
+        null => null,
+        _ => null,
+    };
+
+    /// <summary>跳到另一个页面，并记住来处，让目标页显示返回入口（Alt+← 同样可用）。</summary>
+    public void NavigateWithReturn(NavigationPage target)
+    {
+        var from = CurrentPage;
+        NavigateTo(target);
+        if (from != target)
+        {
+            ReturnPage = from;
+        }
+    }
+
+    [RelayCommand]
+    private void NavigateWithReturnTo(NavigationPage target) => NavigateWithReturn(target);
+
+    [RelayCommand(CanExecute = nameof(CanGoBack))]
+    private void GoBack()
+    {
+        if (ReturnPage is { } page)
+        {
+            NavigateTo(page);
+        }
+    }
+
+    private bool CanGoBack() => ReturnPage is not null;
+
+    /// <summary>回到连接工作台并选中这台设备（凭据页「用在这些设备」里点设备时用）。</summary>
+    public async Task ShowInWorkbenchAsync(Guid connectionId)
+    {
+        NavigateTo(NavigationPage.Connections);
+        await _pageReloadTask;
+        ConnectionsPage.SelectById(connectionId);
+    }
+
     partial void OnCurrentPageChanged(NavigationPage value)
     {
         OnPropertyChanged(nameof(IsConnectionListPage));
+
+        // 换页即清掉「从哪来」；NavigateWithReturn 会在换页之后再写回来处。
+        ReturnPage = null;
 
         // 虚拟化页只在可见时自动刷新虚拟机状态。
         VmwarePage?.SetActive(value == NavigationPage.Vmware);
@@ -753,6 +810,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             {
                 case NavigationPage.Home:
                     await (lightweight ? HomePage.RefreshAsync(ct) : HomePage.LoadAsync(ct));
+                    if (VmwarePage is not null)
+                    {
+                        await VmwarePage.RefreshSourceCountAsync(ct);
+                    }
                     break;
 
                 case NavigationPage.Connections:
@@ -765,6 +826,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                     if (version == _pageReloadVersion && CurrentPage == page)
                     {
                         ConnectionsPage.ApplyCredentialNames(_credentialsPage.GetNameMap());
+                    }
+
+                    if (VmwarePage is not null)
+                    {
+                        await VmwarePage.RefreshSourceCountAsync(ct);
                     }
                     break;
 

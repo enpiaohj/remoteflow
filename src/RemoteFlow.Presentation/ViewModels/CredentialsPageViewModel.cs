@@ -614,6 +614,30 @@ public sealed partial class CredentialsPageViewModel(
 
         return item.Credential.Type == CredentialType.SshPrivateKey ? resolved.PrivateKey : resolved.Password;
     }
+
+    /// <summary>
+    /// SSH 私钥凭据的公钥指纹（由平台层提供计算方法，如 SSH.NET）。私钥与口令只在本方法内经手，不保存、不返回。
+    /// 不是私钥凭据、保险库里没有、或算不出来时返回 null。
+    /// </summary>
+    public async Task<string?> GetPrivateKeyFingerprintAsync(
+        CredentialItemViewModel? item,
+        Func<string, string?, string?> computeFingerprint,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(computeFingerprint);
+        if (item is not { HasSecret: true } || item.Credential.Type != CredentialType.SshPrivateKey)
+        {
+            return null;
+        }
+
+        using var resolved = await credentials.ResolveAsync(item.Id, ct);
+        if (resolved is null || resolved.SecretMissing || string.IsNullOrEmpty(resolved.PrivateKey))
+        {
+            return null;
+        }
+
+        return computeFingerprint(resolved.PrivateKey, resolved.Password);
+    }
 }
 
 /// <summary>凭据列表行。</summary>

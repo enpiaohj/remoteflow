@@ -64,24 +64,33 @@ public sealed class OrganizationIconResourceTests
     }
 
     [Fact]
-    public void Logo菜单包含全部页面入口且再点当前页也会导航()
+    public void 页面列表包含全部页面入口且再点当前页也会导航()
     {
         var mainWindow = File.ReadAllText(FindProjectFile(
             "src", "RemoteFlow.App", "Views", "MainWindow.xaml"));
         var code = File.ReadAllText(FindProjectFile(
             "src", "RemoteFlow.App", "Views", "MainWindow.xaml.cs"));
 
-        // S2 去掉左栏后，页面入口都在 Logo 菜单：首页 / 连接工作台 / 虚拟化 / 凭据 / 设置 / 帮助。
+        // 页面入口在页面标签的下拉列表里：首页 / 连接工作台 / 虚拟化 / 凭据 / 设置；
+        // Logo 菜单只留使用指南、版本与检查更新。合起来仍覆盖全部页面，一个不少。
         // 「关于」（含软件更新）已并入 设置 → 关于，不单独占一个入口。
-        var menu = System.Text.RegularExpressions.Regex.Match(
-            mainWindow, "<ContextMenu x:Key=\"LogoMenu\".*?</ContextMenu>",
-            System.Text.RegularExpressions.RegexOptions.Singleline);
-        Assert.True(menu.Success, "未找到 Logo 菜单。");
-        var items = System.Text.RegularExpressions.Regex.Matches(
-            menu.Value, "Tag=\"\\{x:Static vm:NavigationPage\\.(\\w+)\\}\" Click=\"OnLogoMenuNavigate\"");
-        Assert.Equal(
-            ["Home", "Connections", "Vmware", "Credentials", "Settings", "Help"],
-            items.Select(m => m.Groups[1].Value).ToArray());
+        string[] MenuPages(string key)
+        {
+            var menu = System.Text.RegularExpressions.Regex.Match(
+                mainWindow, $"<ContextMenu x:Key=\"{key}\".*?</ContextMenu>",
+                System.Text.RegularExpressions.RegexOptions.Singleline);
+            Assert.True(menu.Success, $"未找到菜单 {key}。");
+            return System.Text.RegularExpressions.Regex.Matches(
+                    menu.Value, "Tag=\"\\{x:Static vm:NavigationPage\\.(\\w+)\\}\" Click=\"OnLogoMenuNavigate\"")
+                .Select(m => m.Groups[1].Value).ToArray();
+        }
+
+        Assert.Equal(["Home", "Connections", "Vmware", "Credentials", "Settings"], MenuPages("PageMenu"));
+        Assert.Equal(["Help"], MenuPages("LogoMenu"));
+
+        // 页面标签与它的小箭头都能打开页面列表。
+        Assert.Contains("Click=\"OnPageMenuArrowClick\"", mainWindow, StringComparison.Ordinal);
+        Assert.Contains("PreviewMouseLeftButtonUp=\"OnPageTabPreviewMouseUp\"", mainWindow, StringComparison.Ordinal);
 
         // 已在当前页时再点也必须导航（从会话标签回到页面并刷新）：处理函数不能先判断是否已选中。
         var handler = System.Text.RegularExpressions.Regex.Match(

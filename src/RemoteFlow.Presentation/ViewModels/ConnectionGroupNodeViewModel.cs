@@ -26,9 +26,12 @@ public sealed partial class ConnectionGroupNodeViewModel : ObservableObject
     /// “我的设备”固定品牌蓝，“未分组”固定中性灰。</summary>
     public string FolderBrushKey => IsUngrouped
         ? "Status.Idle"
-        : IsBuiltIn
-            ? "Brand.Default"
-            : FolderPalette[Math.Abs((GroupId ?? Guid.Empty).GetHashCode()) % FolderPalette.Count];
+        : FolderBrushKeyFor(GroupId ?? Guid.Empty, IsBuiltIn);
+
+    /// <summary>分组图标颜色：与资源树同一套规则，首页分组概览等处复用，保证同一分组处处同色。</summary>
+    public static string FolderBrushKeyFor(Guid groupId, bool isBuiltIn) => isBuiltIn
+        ? "Brand.Default"
+        : FolderPalette[Math.Abs(groupId.GetHashCode()) % FolderPalette.Count];
 
     /// <summary>侧边栏彩色文件夹调色板（蓝 / 紫 / 绿 / 橙 / 灰），与主题语义色共用资源键。</summary>
     private static readonly IReadOnlyList<string> FolderPalette =

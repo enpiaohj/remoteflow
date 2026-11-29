@@ -49,6 +49,13 @@
                                Style="{StaticResource Text.Caption}"
                                VerticalAlignment="Center"
                                Margin="7,0,0,0" />
+                    <!-- 延迟：测过质量后才有数，没测时不占位 -->
+                    <TextBlock Text="{Binding Quality.LatencyText, StringFormat=· {0}}"
+                               Style="{StaticResource Text.Caption}"
+                               FontFamily="{StaticResource MonoFont}"
+                               VerticalAlignment="Center"
+                               Margin="6,0,0,0"
+                               Visibility="{Binding Quality.HasResult, Converter={StaticResource BoolToVisibility}}" />
                 </StackPanel>
             </Button>
             <Border Width="1" Height="16" Margin="10,0,0,0"

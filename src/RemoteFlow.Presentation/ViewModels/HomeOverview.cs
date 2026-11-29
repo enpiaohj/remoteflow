@@ -84,7 +84,10 @@ public sealed class HomeGroupSummary(ConnectionGroup group, int count, IReadOnly
     public string Name => Group.Name;
 
     /// <summary>与工作台资源树相同的分组图标键（GroupIcon.*）。</summary>
-    public string IconKey => GroupIconCatalog.NormalizeCustom(Group.Icon);
+    public string IconKey => Group.IsBuiltIn ? GroupIconCatalog.MyDevicesKey : GroupIconCatalog.NormalizeCustom(Group.Icon);
+
+    /// <summary>与工作台资源树相同的分组图标颜色。</summary>
+    public string FolderBrushKey => ConnectionGroupNodeViewModel.FolderBrushKeyFor(Group.Id, Group.IsBuiltIn);
 
     public int Count { get; } = count;
 

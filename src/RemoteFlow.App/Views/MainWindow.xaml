@@ -101,9 +101,9 @@
             <MenuItem Tag="shutdownDevice" Header="关机…" views:MenuItemAssist.IconKey="Ui.Power" views:MenuItemAssist.IsDanger="True" Visibility="Collapsed" />
         </ContextMenu>
 
-        <!-- Logo 菜单：S2 去掉左栏后，所有页面入口都在这里。点击项在代码后置里直接调用 NavigateTo，
-             已在当前页时再点也会回到该页（从会话标签回到页面）。 -->
-        <ContextMenu x:Key="LogoMenu" x:Shared="False" Placement="Bottom">
+        <!-- 页面列表：点页面标签（已在页面上时）或标签上的小箭头弹出。点击项在代码后置里直接调用 NavigateTo，
+             已在当前页时再点也会回到该页（从会话标签回到页面）；当前页在打开时由代码后置加粗标出。 -->
+        <ContextMenu x:Key="PageMenu" x:Shared="False" Placement="Bottom">
             <MenuItem Header="首页" InputGestureText="Ctrl+1" views:MenuItemAssist.IconKey="Ui.Home"
                       Tag="{x:Static vm:NavigationPage.Home}" Click="OnLogoMenuNavigate" />
             <MenuItem Header="连接工作台" InputGestureText="Ctrl+2" views:MenuItemAssist.IconKey="Ui.Connections"
@@ -115,7 +115,11 @@
             <Separator />
             <MenuItem Header="设置" InputGestureText="Ctrl+," views:MenuItemAssist.IconKey="Ui.Settings"
                       Tag="{x:Static vm:NavigationPage.Settings}" Click="OnLogoMenuNavigate" />
-            <MenuItem Header="帮助" InputGestureText="F1" views:MenuItemAssist.IconKey="Ui.Help"
+        </ContextMenu>
+
+        <!-- Logo 菜单：页面入口已移到页面标签上，这里只留帮助、版本与检查更新。 -->
+        <ContextMenu x:Key="LogoMenu" x:Shared="False" Placement="Bottom">
+            <MenuItem Header="使用指南" InputGestureText="F1" views:MenuItemAssist.IconKey="Ui.Help"
                       Tag="{x:Static vm:NavigationPage.Help}" Click="OnLogoMenuNavigate" />
             <Separator />
             <MenuItem Header="{Binding AppVersion}" HeaderStringFormat="RemoteFlow {0}" IsEnabled="False" />
@@ -198,26 +202,43 @@
             <Setter Property="Height" Value="36" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="shell:WindowChrome.IsHitTestVisibleInChrome" Value="True" />
+            <!-- 系统虚线焦点框在标签上很突兀（点过标签后一直挂着）：改由模板在键盘焦点时描品牌色边 -->
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="RadioButton">
                         <!-- S2：标签栏就是标题栏。当前标签与下方内容区同底色（Bg.Workspace）、无描边，
                              标签像内容区向上长出的一块；其余标签透明，悬停给浅底。 -->
-                        <Border x:Name="Root"
-                                Background="Transparent"
-                                BorderBrush="Transparent"
-                                BorderThickness="1,1,1,0"
-                                CornerRadius="8,8,0,0"
-                                Margin="0,0,2,0"
-                                SnapsToDevicePixels="True">
-                            <ContentPresenter VerticalAlignment="Center" />
-                        </Border>
+                        <Grid Margin="0,0,2,0">
+                            <!-- 内凹圆角：当前标签两侧各一小块与内容区同色的反向圆角，标签和下面的内容连成一体 -->
+                            <Path x:Name="CornerLeft" Width="8" Height="8" Margin="-8,0,0,0"
+                                  HorizontalAlignment="Left" VerticalAlignment="Bottom"
+                                  Data="M8,0 L8,8 L0,8 A8,8 0 0 0 8,0 Z"
+                                  Fill="{DynamicResource Bg.Workspace}" Visibility="Collapsed" IsHitTestVisible="False" />
+                            <Path x:Name="CornerRight" Width="8" Height="8" Margin="0,0,-8,0"
+                                  HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                  Data="M0,0 A8,8 0 0 0 8,8 L0,8 Z"
+                                  Fill="{DynamicResource Bg.Workspace}" Visibility="Collapsed" IsHitTestVisible="False" />
+                            <Border x:Name="Root"
+                                    Background="Transparent"
+                                    BorderBrush="Transparent"
+                                    BorderThickness="1,1,1,0"
+                                    CornerRadius="8,8,0,0"
+                                    SnapsToDevicePixels="True">
+                                <ContentPresenter VerticalAlignment="Center" />
+                            </Border>
+                        </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Root" Property="Background" Value="{DynamicResource Bg.Hover}" />
                             </Trigger>
                             <Trigger Property="IsChecked" Value="True">
                                 <Setter TargetName="Root" Property="Background" Value="{DynamicResource Bg.Workspace}" />
+                                <Setter TargetName="CornerLeft" Property="Visibility" Value="Visible" />
+                                <Setter TargetName="CornerRight" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Root" Property="BorderBrush" Value="{DynamicResource Brand.Default}" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -232,6 +253,35 @@
                     <Setter Property="Foreground" Value="{DynamicResource Text.Primary}" />
                 </DataTrigger>
             </Style.Triggers>
+        </Style>
+
+        <!-- 页面标签上的小箭头：点了弹出页面列表 -->
+        <Style x:Key="Workspace.PageMenuArrow" TargetType="Button">
+            <Setter Property="Width" Value="18" />
+            <Setter Property="Height" Value="18" />
+            <Setter Property="Margin" Value="6,0,0,0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="ToolTip" Value="切换页面（Ctrl+1～4）" />
+            <Setter Property="AutomationProperties.Name" Value="切换页面" />
+            <Setter Property="shell:WindowChrome.IsHitTestVisibleInChrome" Value="True" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Root" CornerRadius="5" Background="Transparent">
+                            <Path x:Name="Glyph" Style="{StaticResource UiIcon}" Data="{StaticResource Ui.ChevronDown}" Width="9" Height="9"
+                                  Fill="{DynamicResource Text.Tertiary}" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Root" Property="Background" Value="{DynamicResource Bg.Hover}" />
+                                <Setter TargetName="Glyph" Property="Fill" Value="{DynamicResource Text.Primary}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
 
         <!-- 标签条上的小图标按钮：滚动箭头、新建「+」 -->
@@ -267,13 +317,15 @@
         <KeyBinding Key="K" Modifiers="Ctrl" Command="{Binding OpenCommandPaletteCommand}" />
         <KeyBinding Key="F" Modifiers="Ctrl" Command="{Binding FocusSearchCommand}" />
         <KeyBinding Key="N" Modifiers="Ctrl" Command="{Binding NewConnectionCommand}" />
-        <!-- S2 去掉左栏后，页面入口在 Logo 菜单；快捷键与菜单里标注的一致 -->
+        <!-- 页面入口在页面标签的下拉列表里；快捷键与列表里标注的一致 -->
         <KeyBinding Key="D1" Modifiers="Ctrl" Command="{Binding NavigateToCommand}" CommandParameter="{x:Static vm:NavigationPage.Home}" />
         <KeyBinding Key="D2" Modifiers="Ctrl" Command="{Binding NavigateToCommand}" CommandParameter="{x:Static vm:NavigationPage.Connections}" />
         <KeyBinding Key="D3" Modifiers="Ctrl" Command="{Binding NavigateToCommand}" CommandParameter="{x:Static vm:NavigationPage.Vmware}" />
         <KeyBinding Key="D4" Modifiers="Ctrl" Command="{Binding NavigateToCommand}" CommandParameter="{x:Static vm:NavigationPage.Credentials}" />
         <KeyBinding Key="OemComma" Modifiers="Ctrl" Command="{Binding NavigateToCommand}" CommandParameter="{x:Static vm:NavigationPage.Settings}" />
         <KeyBinding Key="F1" Command="{Binding NavigateToCommand}" CommandParameter="{x:Static vm:NavigationPage.Help}" />
+        <!-- 从工作台跳到凭据 / 虚拟化之后，Alt+← 回到工作台（鼠标侧键「后退」同样，见代码后台） -->
+        <KeyBinding Key="Left" Modifiers="Alt" Command="{Binding GoBackCommand}" />
     </Window.InputBindings>
 
     <!--
@@ -406,6 +458,7 @@
                     </Button>
                 </StackPanel>
 
+
                     <!-- 标签条：常驻标题栏行（浏览器式），无会话 / 有会话统一；
                          完全全屏时随标题栏整行收起。
                          双呈现：Normal = 普通 Tab 列表；Compact = 工作台 Tab 固定 +
@@ -451,6 +504,7 @@
                                               HorizontalScrollBarVisibility="Hidden"
                                               VerticalScrollBarVisibility="Disabled">
                                     <ItemsControl x:Name="TabHeadersItemsControl"
+                                                  Padding="8,0"
                                                   ItemsSource="{Binding Tabs}"
                                                   PreviewMouseLeftButtonDown="OnTabDragStart"
                                                   PreviewMouseMove="OnTabDragMove"
@@ -464,23 +518,31 @@
                                         <ItemsControl.Resources>
                                             <!-- 页面标签（S2）：只有一个，固定在最左、不能关闭；显示当前页面的图标和名称，
                                                  从 Logo 菜单切换页面时跟着变。 -->
+                                            <!-- 页面标签（S2）：只有一个，固定在最左、不能关闭；显示当前页面的图标和名称。
+                                                 它本身就是页面切换器：正在看会话时点它 = 回到页面（同普通标签）；
+                                                 已在页面上再点 = 弹出页面列表；小箭头任何时候都弹出列表。 -->
                                             <DataTemplate DataType="{x:Type vm:PageTabViewModel}">
                                                 <RadioButton Style="{StaticResource WorkspaceTabHeader}"
                                                              IsChecked="{Binding IsActive, Mode=OneWay}"
                                                              Checked="OnTabHeaderChecked"
+                                                             PreviewMouseLeftButtonDown="OnPageTabPreviewMouseDown"
+                                                             PreviewMouseLeftButtonUp="OnPageTabPreviewMouseUp"
                                                              ContextMenuOpening="OnTabContextMenuOpening"
+                                                             ToolTip="切换页面"
                                                              AutomationProperties.Name="{Binding Title}">
-                                                    <StackPanel Orientation="Horizontal" Margin="12,0,14,0">
+                                                    <StackPanel Orientation="Horizontal" Margin="12,0,8,0">
                                                         <Path Style="{StaticResource Workspace.PageTabIcon}" Margin="0" />
                                                         <TextBlock Text="{Binding Title}" Style="{StaticResource Workspace.TabTitle}"
                                                                    Margin="8,0,0,0" FontSize="13" FontWeight="SemiBold"
                                                                    VerticalAlignment="Center" />
+                                                        <Button Style="{StaticResource Workspace.PageMenuArrow}" Click="OnPageMenuArrowClick" />
                                                     </StackPanel>
                                                 </RadioButton>
                                             </DataTemplate>
                                             <!-- 会话 Tab：图标 + 名称 + 状态点 + 关闭 -->
                                             <DataTemplate DataType="{x:Type vm:SessionTabViewModel}">
                                                 <RadioButton x:Name="TabRoot" Style="{StaticResource WorkspaceTabHeader}"
+                                                             MinWidth="120" MaxWidth="190"
                                                              IsChecked="{Binding IsActive, Mode=OneWay}"
                                                              Checked="OnTabHeaderChecked"
                                                              ContextMenuOpening="OnTabContextMenuOpening"
@@ -497,7 +559,7 @@
                                                         <TextBlock Text="{Binding TabTitle}"
                                                                    Style="{StaticResource Workspace.TabTitle}"
                                                                    Margin="7,0,0,0"
-                                                                   MaxWidth="160"
+                                                                   MaxWidth="104"
                                                                    TextTrimming="CharacterEllipsis"
                                                                    VerticalAlignment="Center"
                                                                    FontSize="13" />
@@ -606,8 +668,15 @@
                                                  DataContext="{Binding WorkspaceTab}"
                                                  IsChecked="{Binding IsActive, Mode=OneWay}"
                                                  Checked="OnTabHeaderChecked"
-                                                 ToolTip="{Binding Title}">
-                                        <Path Style="{StaticResource Workspace.PageTabIcon}" />
+                                                 PreviewMouseLeftButtonDown="OnPageTabPreviewMouseDown"
+                                                 PreviewMouseLeftButtonUp="OnPageTabPreviewMouseUp"
+                                                 ToolTip="{Binding Title}"
+                                                 AutomationProperties.Name="{Binding Title}">
+                                        <!-- DockPanel 而非 StackPanel：本区块不放 StackPanel（见 CompactTabStrip_GivesSelectorRealWidth） -->
+                                        <DockPanel LastChildFill="False">
+                                            <Path Style="{StaticResource Workspace.PageTabIcon}" Margin="13,0,2,0" />
+                                            <Button Style="{StaticResource Workspace.PageMenuArrow}" Margin="0,0,6,0" Click="OnPageMenuArrowClick" />
+                                        </DockPanel>
                                     </RadioButton>
 
                                     <sessions:SessionTabSelector x:Name="SessionSelector"
@@ -643,7 +712,7 @@
                                     <TextBlock x:Name="Label" Grid.Column="1" Text="搜索主机、会话或命令" Margin="8,0,0,0"
                                                Style="{StaticResource Text.Caption}" VerticalAlignment="Center"
                                                TextTrimming="CharacterEllipsis" />
-                                    <Border Grid.Column="2" BorderThickness="1" BorderBrush="{DynamicResource Stroke.Default}"
+                                    <Border x:Name="Hint" Grid.Column="2" BorderThickness="1" BorderBrush="{DynamicResource Stroke.Default}"
                                             CornerRadius="4" Padding="5,0" VerticalAlignment="Center">
                                         <TextBlock Text="Ctrl+K" FontSize="10.5" Foreground="{DynamicResource Text.Tertiary}" />
                                     </Border>
@@ -652,6 +721,12 @@
                             <ControlTemplate.Triggers>
                                 <Trigger Property="IsMouseOver" Value="True">
                                     <Setter TargetName="Root" Property="BorderBrush" Value="{DynamicResource Text.Tertiary}" />
+                                </Trigger>
+                                <!-- 窄窗口（代码后台按宽度设 Tag=Compact）：收成放大镜图标，把宽度让给会话标签 -->
+                                <Trigger Property="Tag" Value="Compact">
+                                    <Setter TargetName="Label" Property="Visibility" Value="Collapsed" />
+                                    <Setter TargetName="Hint" Property="Visibility" Value="Collapsed" />
+                                    <Setter TargetName="Root" Property="Padding" Value="9,0" />
                                 </Trigger>
                             </ControlTemplate.Triggers>
                         </ControlTemplate>

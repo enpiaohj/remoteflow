@@ -13,6 +13,7 @@
         <conv:BoolToVisibilityConverter x:Key="BoolToVisibility" />
         <conv:InverseBoolToVisibilityConverter x:Key="InverseBoolToVisibility" />
         <conv:ResourceKeyToBrushConverter x:Key="KeyToBrush" />
+        <conv:NullToVisibilityConverter x:Key="NullToVisibility" />
         <conv:CountToVisibilityConverter x:Key="CountToVisibility" />
 
         <!-- 区块标题 + 右侧「查看全部」链接 -->
@@ -104,6 +105,30 @@
             <Setter Property="Margin" Value="7,0,0,3" />
             <Setter Property="VerticalAlignment" Value="Bottom" />
         </Style>
+        <!-- 数字栏里可点的一项（凭据 / 虚拟化）：文字用链接色，悬停给浅底，点了直达对应页面 -->
+        <Style x:Key="Home.StatLink" TargetType="Button">
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Margin" Value="4,5,4,5" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Root" Background="Transparent" BorderBrush="Transparent" BorderThickness="1"
+                                CornerRadius="7" Padding="10,6">
+                            <ContentPresenter />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Root" Property="Background" Value="{DynamicResource Bg.Hover}" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Root" Property="BorderBrush" Value="{DynamicResource Brand.Default}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style x:Key="Home.DayTitle" TargetType="TextBlock" BasedOn="{StaticResource Text.Caption}">
             <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="Margin" Value="4,12,0,4" />
@@ -125,6 +150,31 @@
                     <ControlTemplate TargetType="Button">
                         <Border x:Name="Root" Background="{DynamicResource Bg.Layer}" BorderBrush="{DynamicResource Stroke.Subtle}"
                                 BorderThickness="1" CornerRadius="9" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Stretch" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Root" Property="Background" Value="{DynamicResource Bg.Hover}" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Root" Property="BorderBrush" Value="{DynamicResource Brand.Default}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <!-- 右栏的轻量行：无描边，悬停给浅底 -->
+        <Style x:Key="Home.ListRow" TargetType="Button">
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Padding" Value="8,7" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Root" Background="Transparent" BorderBrush="Transparent" BorderThickness="1"
+                                CornerRadius="8" Padding="{TemplateBinding Padding}">
                             <ContentPresenter HorizontalAlignment="Stretch" />
                         </Border>
                         <ControlTemplate.Triggers>
@@ -272,7 +322,9 @@
                 <TextBlock Text="{Binding DateLine, Mode=OneWay}" Style="{StaticResource Text.Caption}"
                            Foreground="{DynamicResource Text.Tertiary}" Margin="14,4,0,0" VerticalAlignment="Center" />
             </StackPanel>
+            <!-- 标题栏右上已有同一个入口（Ctrl+K），有设备后不再重复；新用户首页仍给一个显眼的入口 -->
             <Button x:Name="QuickConnectButton" Grid.Column="1" Width="320" Height="34" Cursor="Hand"
+                    Visibility="{Binding IsFirstRun, Converter={StaticResource BoolToVisibility}}"
                     Click="OnQuickConnectClick"
                     AutomationProperties.Name="快速连接：输入主机名或 IP"
                     ToolTip="输入主机名、IP 或设备名称连接（Ctrl+K）">
@@ -426,6 +478,10 @@
         <Border Grid.Row="2" Style="{StaticResource Home.Panel}" Padding="4,0" Margin="0,0,0,16"
                 Visibility="{Binding IsFirstRun, Converter={StaticResource InverseBoolToVisibility}}">
             <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
                 <StackPanel Orientation="Horizontal">
                     <StackPanel Style="{StaticResource Home.Stat}">
                         <TextBlock Text="{Binding TotalConnections}" Style="{StaticResource Home.StatNumber}" />
@@ -454,12 +510,35 @@
                         </TextBlock>
                         <TextBlock Text="项需要注意" Style="{StaticResource Home.StatLabel}" />
                     </StackPanel>
+
+                    <!-- 凭据、虚拟化：数字栏里直接点进去（标题栏只有一个页面标签，这里补一个顺手的入口） -->
+                    <Border Width="1" Height="22" Margin="2,0,6,0" VerticalAlignment="Center" Background="{DynamicResource Stroke.Subtle}" />
+                    <Button Style="{StaticResource Home.StatLink}" ToolTip="打开凭据（Ctrl+4）" AutomationProperties.Name="打开凭据"
+                            Command="{Binding DataContext.NavigateToCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                            CommandParameter="{x:Static vm:NavigationPage.Credentials}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="{Binding CredentialCount}" Style="{StaticResource Home.StatNumber}" />
+                            <TextBlock Text="条凭据" Style="{StaticResource Home.StatLabel}" Foreground="{DynamicResource Brand.Default}" />
+                        </StackPanel>
+                    </Button>
+                    <Button Style="{StaticResource Home.StatLink}" ToolTip="打开虚拟化（Ctrl+3）" AutomationProperties.Name="打开虚拟化"
+                            Visibility="{Binding DataContext.VmwarePage, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource NullToVisibility}}"
+                            Command="{Binding DataContext.NavigateToCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                            CommandParameter="{x:Static vm:NavigationPage.Vmware}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="{Binding DataContext.VmwarePage.SourceCount, RelativeSource={RelativeSource AncestorType=Window}}" Style="{StaticResource Home.StatNumber}" />
+                            <TextBlock Text="台虚拟化主机" Style="{StaticResource Home.StatLabel}" Foreground="{DynamicResource Brand.Default}" />
+                        </StackPanel>
+                    </Button>
                 </StackPanel>
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,14,0"
-                            Visibility="{Binding IsPresenceProbeOff, Converter={StaticResource BoolToVisibility}}">
-                    <TextBlock Text="在线检测未开启，看不到哪些设备在线" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" />
-                    <Button Content="开启" Style="{StaticResource Home.LinkButton}" Margin="6,0,0,0" Command="{Binding OpenPresenceSettingsCommand}" />
-                </StackPanel>
+                <!-- 在线检测提示：放在数字栏剩余空间里，窄窗口时截断而不是压到数字上 -->
+                <DockPanel Grid.Column="1" LastChildFill="True" Margin="12,0,14,0" VerticalAlignment="Center"
+                           Visibility="{Binding IsPresenceProbeOff, Converter={StaticResource BoolToVisibility}}">
+                    <Button DockPanel.Dock="Right" Content="开启" Style="{StaticResource Home.LinkButton}" Margin="6,0,0,0"
+                            ToolTip="在线检测未开启，看不到哪些设备在线" Command="{Binding OpenPresenceSettingsCommand}" />
+                    <TextBlock Text="在线检测未开启，看不到哪些设备在线" Style="{StaticResource Text.Caption}" VerticalAlignment="Center"
+                               TextAlignment="Right" TextTrimming="CharacterEllipsis" />
+                </DockPanel>
             </Grid>
         </Border>
 
@@ -514,24 +593,34 @@
                             <ItemsControl ItemsSource="{Binding GroupSummaries}">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate DataType="{x:Type vm:HomeGroupSummary}">
-                                        <Button Style="{StaticResource Home.RowButton}" Margin="0,0,0,4"
+                                        <!-- 与收藏同样的轻量行（不再每行一张描边卡片）：彩色分组图标（与工作台资源树同色）
+                                             + 名称 + 组里有哪几种设备（去重，叠放）+ 台数 -->
+                                        <Button Style="{StaticResource Home.ListRow}"
                                                 Command="{Binding DataContext.OpenGroupCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                CommandParameter="{Binding}" AutomationProperties.Name="{Binding Name}">
+                                                CommandParameter="{Binding}" AutomationProperties.Name="{Binding Name}"
+                                                ToolTip="在连接工作台打开这个分组">
                                             <Grid>
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" />
                                                     <ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" />
                                                 </Grid.ColumnDefinitions>
-                                                <Path Width="16" Height="16" Stretch="Uniform" Fill="{DynamicResource Text.Secondary}" VerticalAlignment="Center"
-                                                      Data="{Binding IconKey, Converter={StaticResource KeyToGeometry}}" />
+                                                <Path Style="{StaticResource OrganizationIcon.Path}" Width="16" Height="16" VerticalAlignment="Center"
+                                                      Data="{Binding IconKey, Converter={StaticResource KeyToGeometry}, ConverterParameter=GroupIcon.Folder}"
+                                                      Fill="{Binding FolderBrushKey, Converter={StaticResource KeyToBrush}}" />
                                                 <TextBlock Grid.Column="1" Text="{Binding Name}" Margin="10,0,8,0" VerticalAlignment="Center"
                                                            TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Text.Primary}" />
-                                                <ItemsControl Grid.Column="2" ItemsSource="{Binding DeviceIconKeys}" VerticalAlignment="Center" IsHitTestVisible="False">
+                                                <ItemsControl Grid.Column="2" ItemsSource="{Binding DeviceIconKeys}" VerticalAlignment="Center"
+                                                              IsHitTestVisible="False" Margin="6,0,0,0">
                                                     <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
                                                     <ItemsControl.ItemTemplate>
                                                         <DataTemplate>
-                                                            <Image Style="{StaticResource DeviceIcon.Image}" Width="20" Height="20" Margin="2,0,0,0"
-                                                                   Source="{Binding Converter={StaticResource KeyToImageSource}}" />
+                                                            <!-- 叠放：每个图标一块带底色描边的小圆角块，向左压住前一个 -->
+                                                            <Border Width="22" Height="22" CornerRadius="6" Margin="-5,0,0,0" Padding="2"
+                                                                    Background="{DynamicResource Bg.Layer}" BorderThickness="1.5"
+                                                                    BorderBrush="{DynamicResource Bg.Workspace}">
+                                                                <Image Style="{StaticResource DeviceIcon.Image}"
+                                                                       Source="{Binding Converter={StaticResource KeyToImageSource}}" />
+                                                            </Border>
                                                         </DataTemplate>
                                                     </ItemsControl.ItemTemplate>
                                                 </ItemsControl>

@@ -450,6 +450,7 @@
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
 
                             <!-- 字段名（Tag）+ 当前值：「协议 全部」。字段名比值淡一档，值是视觉重点。 -->
@@ -466,11 +467,31 @@
                                                   VerticalAlignment="Center" />
                             </StackPanel>
 
-                            <Path Grid.Column="1" Data="{StaticResource Ui.ChevronDown}"
+                            <Path x:Name="Chevron" Grid.Column="2" Data="{StaticResource Ui.ChevronDown}"
                                   Width="12" Height="12" Stretch="Uniform"
                                   Margin="7,0,0,0"
                                   Fill="{TemplateBinding Foreground}"
-                                  VerticalAlignment="Center" />
+                                  VerticalAlignment="Center" IsHitTestVisible="False" />
+
+                            <!-- 生效中的筛选：「×」只清掉这一项（替代下拉箭头），其余筛选不动 -->
+                            <Button x:Name="ClearButton" Grid.Column="2" Width="18" Height="18" Margin="5,0,-4,0"
+                                    VerticalAlignment="Center" Cursor="Hand" Focusable="False"
+                                    ToolTip="移除这个筛选" AutomationProperties.Name="移除这个筛选"
+                                    views:FilterPillAssist.IsClearButton="True" Visibility="Collapsed">
+                                <Button.Template>
+                                    <ControlTemplate TargetType="Button">
+                                        <Border x:Name="Bg" CornerRadius="9" Background="Transparent">
+                                            <Path Data="{StaticResource Ui.Close}" Width="9" Height="9" Stretch="Uniform"
+                                                  Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ComboBox}}" />
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="Bg" Property="Background" Value="{DynamicResource Bg.Hover}" />
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Button.Template>
+                            </Button>
                         </Grid>
 
                         <Popup x:Name="PART_Popup"
@@ -496,6 +517,25 @@
                             </Border>
                         </Popup>
                     </Grid>
+                    <ControlTemplate.Triggers>
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="views:FilterPillAssist.ShowClear" Value="True" />
+                                <Condition Property="HasItems" Value="True" />
+                            </MultiTrigger.Conditions>
+                            <Setter TargetName="ClearButton" Property="Visibility" Value="Visible" />
+                            <Setter TargetName="Chevron" Property="Visibility" Value="Collapsed" />
+                        </MultiTrigger>
+                        <!-- 首项 = 未筛选：不显示「×」，照常显示下拉箭头（放在后面，优先级更高） -->
+                        <Trigger Property="SelectedIndex" Value="0">
+                            <Setter TargetName="ClearButton" Property="Visibility" Value="Collapsed" />
+                            <Setter TargetName="Chevron" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                        <Trigger Property="SelectedIndex" Value="-1">
+                            <Setter TargetName="ClearButton" Property="Visibility" Value="Collapsed" />
+                            <Setter TargetName="Chevron" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
@@ -515,6 +555,7 @@
 
     <!-- 排序胶囊：形状同筛选胶囊，但始终中性色（排序不是筛选，不该显示成「生效中」）。 -->
     <Style x:Key="Filter.Pill.ComboBox.Neutral" TargetType="ComboBox" BasedOn="{StaticResource Filter.Pill.ComboBox}">
+        <Setter Property="views:FilterPillAssist.ShowClear" Value="False" />
         <Setter Property="Background" Value="{DynamicResource Bg.Subtle}" />
         <Setter Property="Foreground" Value="{DynamicResource Text.Secondary}" />
         <Setter Property="FontWeight" Value="Normal" />

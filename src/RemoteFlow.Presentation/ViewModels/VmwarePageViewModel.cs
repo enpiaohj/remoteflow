@@ -345,12 +345,21 @@ public sealed partial class VmwarePageViewModel : ObservableObject, IDisposable
         else _timer.Stop();
     }
 
+    /// <summary>已添加的虚拟化主机（来源）数。工作台左栏、首页数字栏显示用。</summary>
+    [ObservableProperty]
+    private int _sourceCount;
+
+    /// <summary>只从本地数据库读来源数，不连接主机、不刷新虚拟机（不在虚拟化页时也可调用）。</summary>
+    public async Task RefreshSourceCountAsync(CancellationToken ct = default)
+        => SourceCount = (await _service.GetSourcesAsync(ct)).Count;
+
     public async Task LoadAsync(CancellationToken ct = default)
     {
         var previous = SelectedSource?.Source.Id;
         var sources = await _service.GetSourcesAsync(ct);
         Sources.Clear();
         foreach (var source in sources) Sources.Add(new VmwareSourceItemViewModel(source));
+        SourceCount = Sources.Count;
         OnPropertyChanged(nameof(HasSources));
         OnPropertyChanged(nameof(ShowEmptySources));
 

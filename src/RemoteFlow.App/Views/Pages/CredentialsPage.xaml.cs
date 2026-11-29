@@ -83,6 +83,7 @@ public partial class CredentialsPage : UserControl
         {
             // 换了凭据：先把上一条显示着的明文遮回去。
             HideSecret();
+            _ = RefreshFingerprintAsync();
         }
         else if (e.PropertyName == nameof(CredentialsPageViewModel.IsLoading)
                  && sender is CredentialsPageViewModel { IsLoading: false, SelectedItem: null, Items.Count: > 0 } vm)
@@ -171,6 +172,47 @@ public partial class CredentialsPage : UserControl
         finally
         {
             _copiedSecretHash = null;
+        }
+    }
+
+    /// <summary>选中 SSH 私钥时算出公钥指纹显示；其余类型隐藏这一行。快速切换时只采用最后一次的结果。</summary>
+    private async Task RefreshFingerprintAsync()
+    {
+        var version = ++_fingerprintVersion;
+        FingerprintRow.Visibility = Visibility.Collapsed;
+        FingerprintText.Text = string.Empty;
+        if (ViewModel is not { SelectedItem: { Credential.Type: Core.Models.CredentialType.SshPrivateKey } item } vm)
+        {
+            return;
+        }
+
+        var fingerprint = await vm.GetPrivateKeyFingerprintAsync(item, Protocol.Ssh.SshKeyFingerprint.TryCompute);
+        if (version != _fingerprintVersion)
+        {
+            return;
+        }
+
+        FingerprintRow.Visibility = Visibility.Visible;
+        FingerprintText.Text = fingerprint ?? "无法读取（私钥格式不认识或口令不对）";
+    }
+
+    private int _fingerprintVersion;
+
+    private void OnCopyFingerprintClick(object sender, RoutedEventArgs e)
+    {
+        if (FingerprintText.Text.StartsWith("SHA256:", StringComparison.Ordinal))
+        {
+            ClipboardText.TryCopy(FingerprintText.Text);
+        }
+    }
+
+    /// <summary>「用在这些设备」里的一台：回到连接工作台并选中它。</summary>
+    private async void OnShowInWorkbenchClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: ConnectionItemViewModel item }
+            && Window.GetWindow(this)?.DataContext is MainViewModel main)
+        {
+            await main.ShowInWorkbenchAsync(item.Id);
         }
     }
 

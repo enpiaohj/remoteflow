@@ -511,6 +511,10 @@ public sealed partial class HomePageViewModel : ObservableObject
     [ObservableProperty]
     private int _todayConnectionCount;
 
+    /// <summary>已保存的凭据条数（数字栏里可点，直达凭据页）。</summary>
+    [ObservableProperty]
+    private int _credentialCount;
+
     /// <summary>当前打开着的会话数（含连接中），数字栏与“正在进行”条用。</summary>
     public int OpenSessionCount => _sessions.ActiveSessions.Count;
 
@@ -673,8 +677,9 @@ public sealed partial class HomePageViewModel : ObservableObject
                 continue;
             }
 
+            // 只放组里出现过的几种设备图标（去重，最多 3 种）：四个一样的 Windows 图标并不传达信息。
             GroupSummaries.Add(new HomeGroupSummary(group, members.Count,
-                members.Take(4).Select(p => items[p.Id].DeviceIconKey).ToList()));
+                members.Select(p => items[p.Id].DeviceIconKey).Distinct(StringComparer.Ordinal).Take(3).ToList()));
         }
 
         // 需要注意：最近一次连接失败的设备、太久没更新的凭据。
@@ -698,7 +703,9 @@ public sealed partial class HomePageViewModel : ObservableObject
         {
             try
             {
-                var stale = (await _credentials.GetAllAsync(ct))
+                var allCredentials = await _credentials.GetAllAsync(ct);
+                CredentialCount = allCredentials.Count;
+                var stale = allCredentials
                     .Where(c => DateTimeOffset.Now - c.UpdatedAt > StaleCredentialAge)
                     .OrderBy(c => c.UpdatedAt).ToList();
                 if (stale.Count > 0)

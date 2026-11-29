@@ -166,6 +166,42 @@ public sealed class NavigationRefreshTests : IDisposable
     }
 
     [Fact]
+    public void 跳转后记住来处_返回后清掉()
+    {
+        Assert.Equal(NavigationPage.Home, _main.CurrentPage);
+        Assert.False(_main.GoBackCommand.CanExecute(null));
+
+        _main.NavigateWithReturn(NavigationPage.Credentials);
+
+        Assert.Equal(NavigationPage.Credentials, _main.CurrentPage);
+        Assert.Equal(NavigationPage.Home, _main.ReturnPage);
+        Assert.Equal("首页", _main.ReturnPageTitle);
+        Assert.True(_main.GoBackCommand.CanExecute(null));
+
+        _main.GoBackCommand.Execute(null);
+
+        Assert.Equal(NavigationPage.Home, _main.CurrentPage);
+        Assert.Null(_main.ReturnPage);
+        Assert.Null(_main.ReturnPageTitle);
+        Assert.False(_main.GoBackCommand.CanExecute(null));
+    }
+
+    [Fact]
+    public void 普通换页会清掉来处_同页跳转不记来处()
+    {
+        _main.NavigateWithReturn(NavigationPage.Credentials);
+        Assert.NotNull(_main.ReturnPage);
+
+        // 从页面列表 / 快捷键直接换页：不再显示返回入口。
+        _main.NavigateTo(NavigationPage.Home);
+        Assert.Null(_main.ReturnPage);
+
+        // 已在目标页上再「跳」一次：没有可返回的地方。
+        _main.NavigateWithReturn(NavigationPage.Home);
+        Assert.Null(_main.ReturnPage);
+    }
+
+    [Fact]
     public void CurrentPage绑定切换与同页程序导航都各刷新一次()
     {
         Assert.Equal(0, _credentialRepository.GetAllCount);
