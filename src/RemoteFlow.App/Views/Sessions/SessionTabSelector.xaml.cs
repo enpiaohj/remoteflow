@@ -246,7 +246,8 @@ public sealed partial class SessionTabSelector : UserControl
     {
         if (e.PropertyName is nameof(WorkspaceTabViewModel.Title)
             or nameof(SessionTabViewModel.StateText)
-            or nameof(SessionTabViewModel.StateBrushKey))
+            or nameof(SessionTabViewModel.StateBrushKey)
+            or nameof(SessionTabViewModel.IsConnected))
         {
             RefreshHeader();
         }
@@ -264,7 +265,11 @@ public sealed partial class SessionTabSelector : UserControl
 
     private void ShowSessionHeader(SessionTabViewModel session)
     {
-        ShowDeviceIcon(session.DeviceIconKey);
+        // 与标题栏普通会话标签一致：类型标记（RDP / SSH / VNC / PS）已说明会话类型，不再另放设备图标；
+        // 状态圆点只在没连上时出现。
+        HeaderDeviceIcon.Visibility = Visibility.Collapsed;
+        HeaderIcon.Visibility = Visibility.Collapsed;
+        HeaderKindBadge.Margin = new Thickness(0);
         HeaderKindBadge.Content = session;
         HeaderKindBadge.Visibility = Visibility.Visible;
         HeaderTitle.Text = session.TabTitle;
@@ -274,7 +279,7 @@ public sealed partial class SessionTabSelector : UserControl
             HeaderDot.Fill = brush;
         }
 
-        HeaderDot.Visibility = Visibility.Visible;
+        HeaderDot.Visibility = session.IsConnected ? Visibility.Collapsed : Visibility.Visible;
         // 头部按钮服务会话与文件传输两种 Tab，提示语必须跟着切换，
         // 否则文件传输 Tab 上会写着「关闭会话」。
         HeaderClose.ToolTip = "关闭会话 (Ctrl+W)";

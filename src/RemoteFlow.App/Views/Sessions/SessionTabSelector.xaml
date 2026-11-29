@@ -34,18 +34,32 @@
                       ContextMenu="{DynamicResource SessionTabContextMenu}"
                       ToolTip="当前会话：右键可重新连接 / 关闭会话 / 关闭全部会话"
                       Click="OnToggleClick">
-            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+            <!-- 用 Grid 而非横向 StackPanel：StackPanel 给子元素无限宽度，标题栏空间不足、
+                 头部被压窄时标题不会省略而是被直接裁掉（实测「核心交换机」显示成半个字）。
+                 标题所在列为星号列，受约束时收缩并显示省略号；子元素顺序与列号一一对应。 -->
+            <Grid HorizontalAlignment="Left" VerticalAlignment="Center">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
                 <!-- 设备图标与会话数角标。角标排在名称后方、与图标互不重叠：
                      叠在图标右上角会切断协议图标的框线（实测压掉 37%~55% 笔迹，
                      框形图标的右上角正是边框所在），协议因此难以辨认。
                      页面返回态显示全部会话数量（含 1）；当前会话态从 2 起显示。 -->
                 <!-- 会话 / 文件传输：与普通标签相同的设备图标（16×16），不再用与页面图标雷同的协议线框图标 -->
                 <Image x:Name="HeaderDeviceIcon"
+                       Grid.Column="0"
                        Width="16" Height="16"
                        VerticalAlignment="Center"
                        Visibility="Collapsed" />
                 <!-- 仅「活动连接」（未选中会话）时使用 -->
                 <Path x:Name="HeaderIcon"
+                      Grid.Column="1"
                       Style="{StaticResource UiIcon}"
                       Width="16" Height="16"
                       VerticalAlignment="Center"
@@ -56,11 +70,12 @@
                      标题区上限 272，头部上限 380；独立箭头不额外添加水平边距，
                      为角标和关闭按钮预留空间，常见会话名完整显示，更长的才省略。 -->
                 <ContentControl x:Name="HeaderKindBadge"
+                                Grid.Column="2"
                                 ContentTemplate="{StaticResource SessionKindBadge.Template}"
                                 Margin="7,0,0,0" VerticalAlignment="Center"
                                 Focusable="False" IsHitTestVisible="False"
                                 Visibility="Collapsed" />
-                <Grid MaxWidth="272" VerticalAlignment="Center">
+                <Grid MaxWidth="272" Grid.Column="3" HorizontalAlignment="Left" VerticalAlignment="Center">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
@@ -88,6 +103,7 @@
                                Foreground="{DynamicResource Text.Primary}" />
                 </Grid>
                 <Ellipse x:Name="HeaderDot"
+                         Grid.Column="4"
                          Width="7" Height="7"
                          Margin="7,0,0,0"
                          VerticalAlignment="Center" />
@@ -95,6 +111,7 @@
                      排在箭头之前（Windows Terminal / 浏览器惯例），箭头因此恒定锚在最右、
                      不随 × 的出现与消失而位移。 -->
                 <Button x:Name="HeaderClose"
+                        Grid.Column="5"
                         Style="{StaticResource Button.Icon}"
                         Width="24" Height="24"
                         MinWidth="24" MinHeight="24"
@@ -105,6 +122,7 @@
                         Visibility="Collapsed"
                         Click="OnHeaderCloseClick" />
                 <Button x:Name="SelectorArrow"
+                        Grid.Column="6"
                         Style="{StaticResource Button.Icon}"
                         Width="24" Height="24" MinWidth="24" MinHeight="24"
                         Margin="0"
@@ -112,7 +130,7 @@
                         ToolTip="选择会话"
                         AutomationProperties.Name="选择会话"
                         Click="OnArrowClick" />
-            </StackPanel>
+            </Grid>
             <ToggleButton.Template>
                 <ControlTemplate TargetType="ToggleButton">
                     <Border x:Name="Root"

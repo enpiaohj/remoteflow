@@ -143,6 +143,46 @@ public sealed class SessionTabSelectorHeaderLayoutTests
         });
     }
 
+    /// <summary>
+    /// 标题栏空间不足、头部被压窄时：标题必须省略而不是被裁成半个字，
+    /// 关闭按钮与下拉箭头仍完整留在可视区内（此前横向 StackPanel 会把它们挤出去）。
+    /// </summary>
+    [Theory]
+    [InlineData(200)]
+    [InlineData(160)]
+    public void 头部被压窄时标题省略且箭头完整可见(double width)
+    {
+        UiTestHost.RunOnSta(() =>
+        {
+            UiTestHost.LoadAppResources();
+            try
+            {
+                var (selector, toggle, close, _) = BuildSelector();
+                close.Visibility = Visibility.Visible;
+                var header = (TextBlock)selector.FindName("HeaderTitle");
+                header.Text = "上海-生产-数据库-主节点-01-灾备";
+                selector.Measure(new Size(width, 36));
+                selector.Arrange(new Rect(0, 0, width, 36));
+                selector.UpdateLayout();
+
+                header.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                var natural = header.DesiredSize.Width - header.Margin.Left - header.Margin.Right;
+                Assert.True(header.ActualWidth + 0.5 < natural, $"宽度 {width} 时标题应收缩省略，实际 {header.ActualWidth}，完整 {natural}");
+
+                var arrow = (Button)selector.FindName("SelectorArrow");
+                var arrowRect = arrow.TransformToAncestor(toggle).TransformBounds(new Rect(0, 0, arrow.ActualWidth, arrow.ActualHeight));
+                var closeRect = close.TransformToAncestor(toggle).TransformBounds(new Rect(0, 0, close.ActualWidth, close.ActualHeight));
+                Assert.True(arrowRect.Right <= toggle.ActualWidth + 0.5, $"下拉箭头右缘 {arrowRect.Right:F1} 超出头部 {toggle.ActualWidth:F1}");
+                Assert.True(closeRect.Right <= arrowRect.Left + 0.5, "关闭按钮应完整排在箭头左侧");
+                Assert.Equal(24d, arrow.ActualWidth);
+            }
+            finally
+            {
+                UiTestHost.RestoreAppResources();
+            }
+        });
+    }
+
     [Fact]
     public void 关闭按钮排在箭头之前()
     {
@@ -221,11 +261,11 @@ public sealed class SessionTabSelectorHeaderLayoutTests
         element.UpdateLayout();
     }
 
-    /// <summary>头部内容的 StackPanel（ToggleButton 模板内的 ContentPresenter 之子）。</summary>
-    private static StackPanel FindHeaderPanel(ToggleButton toggle)
+    /// <summary>头部内容面板（ToggleButton 模板内的 ContentPresenter 之子）。</summary>
+    private static Panel FindHeaderPanel(ToggleButton toggle)
     {
         var root = (Border)toggle.Template.FindName("Root", toggle)!;
         var presenter = (ContentPresenter)root.Child;
-        return (StackPanel)presenter.Content;
+        return (Panel)presenter.Content;
     }
 }
