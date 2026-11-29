@@ -105,9 +105,24 @@ public partial class ConnectionCredentialDialog : Window
             MoreOptionsButton.Visibility = Visibility.Collapsed;
         }
 
+        // 快速连接输入里带了用户名（如 ssh deploy@host）：预填，焦点直接给密码框。
+        var prefilled = false;
+        if (UsernamePanel.Visibility == Visibility.Visible && !string.IsNullOrWhiteSpace(request.DefaultUsername))
+        {
+            UsernameInput.Text = request.DefaultUsername.Trim();
+            prefilled = true;
+        }
+
+        // 临时连接（未保存）不能把凭据记到连接上：不提供「记住」。
+        if (!request.AllowRemember)
+        {
+            RememberCheck.IsChecked = false;
+            RememberCheck.Visibility = Visibility.Collapsed;
+        }
+
         Loaded += (_, _) =>
         {
-            if (UsernamePanel.Visibility == Visibility.Visible)
+            if (UsernamePanel.Visibility == Visibility.Visible && !prefilled)
             {
                 UsernameInput.Focus();
             }

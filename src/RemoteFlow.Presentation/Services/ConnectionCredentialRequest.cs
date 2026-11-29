@@ -11,7 +11,9 @@ public sealed record ConnectionCredentialRequest(
     string ConnectionName,
     string Target,
     ConnectionCredentialRequirement Requirement,
-    IReadOnlyList<SavedCredentialChoice>? SavedCredentials = null);
+    IReadOnlyList<SavedCredentialChoice>? SavedCredentials = null,
+    string? DefaultUsername = null,
+    bool AllowRemember = true);
 
 /// <summary>「更多选项」列表里的一条已保存凭据。<paramref name="Account"/> 为「域\用户」展示串，不含 Secret。</summary>
 public sealed record SavedCredentialChoice(Guid Id, string Name, string Account);

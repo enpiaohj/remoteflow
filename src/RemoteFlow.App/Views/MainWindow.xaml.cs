@@ -1259,6 +1259,65 @@ public partial class MainWindow : Window
     /// PreviewMouseLeftButtonUp 时 RadioButton 尚未处理点击，IsChecked 仍是点击前的状态，
     /// 因此切换到其它页的正常点击不会走这里，不会重复加载。
     /// </summary>
+    // ── 命令面板（Ctrl+K）──
+
+    private void OnCommandPaletteOpened(object? sender, EventArgs e)
+    {
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input, () =>
+        {
+            CommandPaletteInput.Focus();
+            Keyboard.Focus(CommandPaletteInput);
+            CommandPaletteInput.SelectAll();
+        });
+    }
+
+    private void OnCommandPaletteClosed(object? sender, EventArgs e) => _viewModel.CommandPalette.IsOpen = false;
+
+    private void OnCommandPaletteKeyDown(object sender, KeyEventArgs e)
+    {
+        var palette = _viewModel.CommandPalette;
+        switch (e.Key)
+        {
+            case Key.Down:
+                palette.MoveSelection(1);
+                break;
+            case Key.Up:
+                palette.MoveSelection(-1);
+                break;
+            case Key.PageDown:
+                palette.MoveSelection(6);
+                break;
+            case Key.PageUp:
+                palette.MoveSelection(-6);
+                break;
+            case Key.Enter:
+                palette.ExecuteCommand.Execute(null);
+                break;
+            case Key.Escape:
+                palette.CloseCommand.Execute(null);
+                break;
+            default:
+                return;
+        }
+
+        if (palette.Selected is { } selected)
+        {
+            CommandPaletteList.ScrollIntoView(selected);
+        }
+
+        e.Handled = true;
+    }
+
+    private void OnCommandPaletteItemClick(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is DependencyObject source
+            && ItemsControl.ContainerFromElement(CommandPaletteList, source) is ListBoxItem { DataContext: CommandPaletteItem item })
+        {
+            _viewModel.CommandPalette.ExecuteCommand.Execute(item);
+            e.Handled = true;
+        }
+    }
+
     /// <summary>Logo 菜单：S2 去掉左栏后，所有页面入口都在这里。</summary>
     private void OnLogoMenuClick(object sender, RoutedEventArgs e)
     {

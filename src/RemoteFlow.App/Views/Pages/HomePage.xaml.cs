@@ -147,7 +147,7 @@ public partial class HomePage : UserControl
     {
         if (Window.GetWindow(this)?.DataContext is MainViewModel main)
         {
-            main.FocusSearchCommand.Execute(null);
+            main.OpenCommandPaletteCommand.Execute(null);
         }
     }
 

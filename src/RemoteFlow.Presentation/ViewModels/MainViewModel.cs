@@ -73,6 +73,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     /// 按种类区分：同一主机的远程桌面与 PowerShell 互不阻挡。</summary>
     private readonly HashSet<(Guid ProfileId, SessionKind Kind)> _openingProfileIds = [];
 
+    /// <summary>快速连接打开的临时连接（未保存）：Id → 输入里带的用户名。询问账号时预填、且不提供「记住」。</summary>
+    private readonly Dictionary<Guid, string?> _temporaryProfiles = [];
+
     public MainViewModel(
         SessionManager sessions,
         HomePageViewModel homePage,
@@ -159,6 +162,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         // 首页 / 连接页所有「点设备→开会话」都收敛到这里统一处理：去重、聚焦、失败提示。
         HomePage.OpenConnectionRequested += async (_, profile) => await OpenSessionAsync(profile);
         HomePage.RestoreSessionsRequested += async (_, profiles) => await OpenSessionsSequentiallyAsync(profiles);
+
+        CommandPalette = new CommandPaletteViewModel(() => Tabs.OfType<SessionTabViewModel>());
+        CommandPalette.ExecuteRequested += async (_, item) => await ExecutePaletteItemAsync(item);
         ConnectionsPage.OpenConnectionRequested += async (_, profile) => await OpenSessionAsync(profile);
 
         // 批量连接：按顺序逐个打开，每个会话等到真正开始连接再开下一个（见 OpenSessionsSequentiallyAsync）。
@@ -1059,6 +1065,90 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         HomePage.SetRestorableSessions(profiles);
     }
 
+    /// <summary>命令面板（Ctrl+K）。</summary>
+    public CommandPaletteViewModel CommandPalette { get; }
+
+    /// <summary>打开命令面板：先取全部设备，再显示。</summary>
+    [RelayCommand]
+    private async Task OpenCommandPaletteAsync(string? initialQuery)
+    {
+        IReadOnlyList<ConnectionProfile> devices;
+        try
+        {
+            devices = await ConnectionsPage.GetAllProfilesAsync();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "命令面板读取设备列表失败");
+            devices = [];
+        }
+
+        CommandPalette.Open(devices, initialQuery);
+    }
+
+    private async Task ExecutePaletteItemAsync(CommandPaletteItem item)
+    {
+        switch (item.Kind)
+        {
+            case CommandPaletteItemKind.Session when item.Tab is { } tab:
+                SelectedTab = tab;
+                break;
+            case CommandPaletteItemKind.Device when item.Profile is { } profile:
+                await OpenSessionAsync(profile);
+                break;
+            case CommandPaletteItemKind.QuickConnect when item.Target is { } target:
+                await OpenTemporaryConnectionAsync(target, item.Protocol);
+                break;
+            case CommandPaletteItemKind.Action:
+                await ExecutePaletteActionAsync(item);
+                break;
+        }
+    }
+
+    private async Task ExecutePaletteActionAsync(CommandPaletteItem item)
+    {
+        switch (item.ActionKey)
+        {
+            case CommandPaletteViewModel.ActionNewConnection:
+                await NewConnectionAsync();
+                break;
+            case CommandPaletteViewModel.ActionNewCredential:
+                await NewCredentialAsync();
+                break;
+            case CommandPaletteViewModel.ActionNewGroup:
+                await NewGroupAsync();
+                break;
+            case CommandPaletteViewModel.ActionNavigate when item.Page is { } page:
+                NavigateTo(page);
+                break;
+            case CommandPaletteViewModel.ActionCheckUpdate when Update is not null:
+                await Update.CheckCommand.ExecuteAsync(null);
+                break;
+            case CommandPaletteViewModel.ActionSaveAsDevice when item.Target is { } target:
+                await CreateConnectionFromSeedAsync(new ConnectionEditorSeed(
+                    Name: target.Host, Protocol: item.Protocol, Host: target.Host, Port: target.Port));
+                break;
+        }
+    }
+
+    /// <summary>
+    /// 快速连接：用输入的地址临时连一台没保存的主机。不入库；询问账号时预填输入里的用户名、
+    /// 不提供「记住」（密码不保存）。连接记录照常写入历史，首页「最近」里可见。
+    /// </summary>
+    public async Task OpenTemporaryConnectionAsync(QuickConnectTarget target, ProtocolType protocol)
+    {
+        var profile = new ConnectionProfile
+        {
+            Name = target.Host,
+            Host = target.Host,
+            Port = target.Port ?? ConnectionProfile.GetDefaultPort(protocol),
+            Protocol = protocol,
+            Notes = "快速连接（未保存）",
+        };
+        _temporaryProfiles[profile.Id] = target.Username;
+        await OpenSessionCoreAsync(profile, forceNew: false, failures: null, target.Kind);
+    }
+
     /// <summary>Ctrl+K：聚焦全局搜索。实际聚焦由视图处理。</summary>
     public event EventHandler? FocusSearchRequested;
 
@@ -1424,11 +1514,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 string.IsNullOrEmpty(c.Domain) ? c.Username : $"{c.Domain}\\{c.Username}"))
             .ToList();
 
+        var isTemporary = _temporaryProfiles.TryGetValue(profile.Id, out var temporaryUser);
         var input = await _dialogs.PromptConnectionCredentialAsync(
             new ConnectionCredentialRequest(profile.Name,
                 // PowerShell 远程不走连接里填的 RDP 端口，别让输入框写错目标。
                 kind == SessionKind.PowerShell ? $"{profile.Host}（PowerShell 远程）" : $"{profile.Host}:{profile.Port}",
-                requirement, saved));
+                requirement, saved,
+                DefaultUsername: temporaryUser,
+                // 临时连接没有保存，不能把凭据记到它身上。
+                AllowRemember: !isTemporary));
         if (input is null)
         {
             return (false, null);

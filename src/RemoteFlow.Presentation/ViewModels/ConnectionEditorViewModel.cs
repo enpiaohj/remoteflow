@@ -85,6 +85,17 @@ public sealed partial class ConnectionEditorViewModel : ObservableObject
                 {
                     _profile.CredentialId = credentialId;
                 }
+
+                // 快速连接「存为设备」：带上输入的主机与端口。
+                if (!string.IsNullOrWhiteSpace(seed.Host))
+                {
+                    _profile.Host = seed.Host.Trim();
+                }
+
+                if (seed.Port is { } seedPort and > 0 and <= 65535)
+                {
+                    _profile.Port = seedPort;
+                }
             }
         }
 

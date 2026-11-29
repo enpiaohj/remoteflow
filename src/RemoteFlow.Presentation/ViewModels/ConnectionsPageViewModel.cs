@@ -312,6 +312,10 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
     /// <summary>树计数徽章：各智能视图的全量计数（不受当前筛选影响）。</summary>
     public int AllCount => _allItems.Count;
 
+    /// <summary>读取全部已保存设备（命令面板用；不依赖工作台是否已加载）。</summary>
+    public Task<IReadOnlyList<ConnectionProfile>> GetAllProfilesAsync(CancellationToken ct = default)
+        => _connections.GetAllAsync(ct);
+
     public int FavoritesCount => _allItems.Count(i => i.IsFavorite);
 
     public int RecentCount => _allItems.Count(i => i.LastConnectedAt is not null);

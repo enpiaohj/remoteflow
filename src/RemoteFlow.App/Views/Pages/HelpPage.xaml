@@ -131,7 +131,9 @@
                                 </Border>
                                 <TextBlock Grid.Column="1" Style="{StaticResource Help.Body}">
                                     <Run Text="Ctrl+K" FontWeight="SemiBold" Foreground="{DynamicResource Text.Primary}" />
-                                    <Run Text="聚焦全局搜索：按名称、IP、标签、备注快速定位设备。" />
+                                    <Run Text="打开命令面板：搜索已打开的会话、设备和操作；输入主机名或 IP 可以直接连接（不保存设备）。在工作台里按 " />
+                                    <Run Text="Ctrl+F" FontWeight="SemiBold" Foreground="{DynamicResource Text.Primary}" />
+                                    <Run Text=" 按名称、IP、标签、备注筛选。" />
                                 </TextBlock>
                             </Grid>
                         </StackPanel>

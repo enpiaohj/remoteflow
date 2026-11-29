@@ -879,17 +879,17 @@ public partial class ConnectionsPage : UserControl
     private void OnNewConnectionMenuClick(object sender, RoutedEventArgs e)
         => ViewModel?.CreateCommand.Execute(null);
 
-    /// <summary>Ctrl+K 聚焦页内搜索框（与设计稿的工作台交互一致）。</summary>
+    /// <summary>Ctrl+F 聚焦页内搜索框（Ctrl+K 已用于命令面板）。</summary>
     private void OnPageKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.K && Keyboard.Modifiers == ModifierKeys.Control)
+        if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control)
         {
             FocusFilter();
             e.Handled = true;
         }
     }
 
-    /// <summary>聚焦页内搜索框（Ctrl+K / 全局焦点搜索的落点）。</summary>
+    /// <summary>聚焦页内搜索框（Ctrl+F / 全局焦点搜索的落点）。</summary>
     public void FocusFilter()
     {
         if (PageFilterBox is { IsVisible: true })

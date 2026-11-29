@@ -22,7 +22,9 @@ public sealed record ConnectionEditorSeed(
     Guid? CredentialId = null,
     string? Name = null,
     ProtocolType? Protocol = null,
-    Guid? GroupId = null);
+    Guid? GroupId = null,
+    string? Host = null,
+    int? Port = null);
 
 /// <summary>
 /// 支持用 <see cref="ConnectionEditorSeed"/> 预填新建连接的对话框服务能力（如「用此凭据新建主机连接」）。
