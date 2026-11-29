@@ -1,4 +1,4 @@
-﻿﻿using RemoteFlow.Core.Models;
+﻿﻿﻿using RemoteFlow.Core.Models;
 using RemoteFlow.Core.Sessions;
 using RemoteFlow.Presentation;
 using RemoteFlow.Presentation.ViewModels;
@@ -16,7 +16,7 @@ public sealed class HomeOverviewTests
     {
         var profile = new ConnectionProfile
         {
-            Name = "10-100-HLPC", Host = "hlpc.example.com", Protocol = ProtocolType.Rdp,
+            Name = "lab-pc-01", Host = "lab-pc-01.example.com", Protocol = ProtocolType.Rdp,
             LastConnectedAt = new DateTimeOffset(2026, 11, 28, 16, 2, 0, TimeSpan.FromHours(8)),
         };
 

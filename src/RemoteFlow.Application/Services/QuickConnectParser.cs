@@ -30,7 +30,7 @@ public sealed record QuickConnectTarget(
 /// <summary>
 /// 把命令面板 / 首页快速连接框里的输入解析成连接目标。
 /// <list type="bullet">
-/// <item><c>10.0.0.5</c>、<c>web-01.example.com</c>、<c>host:2222</c></item>
+/// <item><c>192.0.2.10</c>、<c>web-01.example.com</c>、<c>host:2222</c></item>
 /// <item><c>ssh deploy@web-01</c>、<c>rdp dc-01</c>、<c>vnc imac:5901</c>、<c>ps files-01</c></item>
 /// <item><c>ssh://deploy@web-01:22</c>、<c>rdp://dc-01</c>、<c>vnc://imac</c></item>
 /// </list>

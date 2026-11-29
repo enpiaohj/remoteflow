@@ -8,7 +8,7 @@ namespace RemoteFlow.Core.Tests;
 public sealed class QuickConnectParserTests
 {
     [Theory]
-    [InlineData("10.0.0.5", "10.0.0.5", null, null, null)]
+    [InlineData("192.0.2.10", "192.0.2.10", null, null, null)]
     [InlineData("web-01.example.com", "web-01.example.com", null, null, null)]
     [InlineData("host.example.com:2222", "host.example.com", 2222, null, null)]
     [InlineData("192.0.2.10:3389", "192.0.2.10", 3389, null, null)]
