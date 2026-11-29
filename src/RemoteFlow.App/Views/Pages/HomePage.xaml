@@ -129,6 +129,40 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        <!-- 设备图标右下角的状态点（DataContext = ConnectionItemViewModel），与工作台同一套颜色语义：
+             有会话时按会话状态（已连接蓝 / 连接中琥珀 / 异常红），否则按在线检测（在线绿 / 离线灰 / 探测中琥珀）。
+             在线检测关闭、也没有会话时不显示。外圈用页面底色描一圈，把点从图标上「抬」出来。 -->
+        <!-- 用模板而不是 Setter 设 Child：Setter 里的元素会被所有使用者共用，只有一处能显示 -->
+        <Style x:Key="Home.StatusDot" TargetType="ContentControl">
+            <Setter Property="Width" Value="11" />
+            <Setter Property="Height" Value="11" />
+            <Setter Property="HorizontalAlignment" Value="Right" />
+            <Setter Property="VerticalAlignment" Value="Bottom" />
+            <Setter Property="Margin" Value="0,0,-3,-2" />
+            <Setter Property="IsHitTestVisible" Value="False" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ContentControl">
+                        <Border CornerRadius="6" Background="{DynamicResource Bg.Workspace}">
+                            <Ellipse Width="7" Height="7" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                     Fill="{Binding ConnectionStatusBrushKey, Converter={StaticResource KeyToBrush}}" />
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Presence}" Value="Unknown">
+                    <Setter Property="Visibility" Value="Collapsed" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsStatusEmphasized}" Value="True">
+                    <Setter Property="Visibility" Value="Visible" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding}" Value="{x:Null}">
+                    <Setter Property="Visibility" Value="Collapsed" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
         <Style x:Key="Home.DayTitle" TargetType="TextBlock" BasedOn="{StaticResource Text.Caption}">
             <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="Margin" Value="4,12,0,4" />
@@ -244,8 +278,11 @@
                     </Grid.ColumnDefinitions>
                     <TextBlock Text="{Binding TimeText}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" />
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Image Style="{StaticResource DeviceIcon.Image}" Width="26" Height="26"
-                               Source="{Binding DeviceIconKey, Converter={StaticResource KeyToImageSource}}" />
+                        <Grid Width="26" Height="26" ToolTip="{Binding Item.ConnectionStatusTooltip}">
+                            <Image Style="{StaticResource DeviceIcon.Image}" Width="26" Height="26"
+                                   Source="{Binding DeviceIconKey, Converter={StaticResource KeyToImageSource}}" />
+                            <ContentControl Style="{StaticResource Home.StatusDot}" DataContext="{Binding Item}" />
+                        </Grid>
                         <TextBlock Text="{Binding Name}" Margin="10,0,8,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
                                    Foreground="{DynamicResource Text.Primary}" />
                     </StackPanel>
@@ -284,8 +321,11 @@
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <Image Style="{StaticResource DeviceIcon.Image}" Width="26" Height="26"
-                           Source="{Binding DeviceIconKey, Converter={StaticResource KeyToImageSource}}" />
+                    <Grid Width="26" Height="26" ToolTip="{Binding ConnectionStatusTooltip}">
+                        <Image Style="{StaticResource DeviceIcon.Image}" Width="26" Height="26"
+                               Source="{Binding DeviceIconKey, Converter={StaticResource KeyToImageSource}}" />
+                        <ContentControl Style="{StaticResource Home.StatusDot}" />
+                    </Grid>
                     <TextBlock Grid.Column="1" Text="{Binding Name}" Margin="10,0,8,0" VerticalAlignment="Center"
                                TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Text.Primary}" />
                     <ContentControl Grid.Column="2" Content="{Binding}" ContentTemplate="{StaticResource ProtocolBadge.Template}"
@@ -574,8 +614,11 @@
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
-                                        <Image Style="{StaticResource DeviceIcon.Image}" Width="24" Height="24"
-                                               Source="{Binding DeviceIconKey, Converter={StaticResource KeyToImageSource}}" />
+                                        <Grid Width="24" Height="24">
+                                            <Image Style="{StaticResource DeviceIcon.Image}" Width="24" Height="24"
+                                                   Source="{Binding DeviceIconKey, Converter={StaticResource KeyToImageSource}}" />
+                                            <ContentControl Style="{StaticResource Home.StatusDot}" />
+                                        </Grid>
                                         <TextBlock Grid.Column="1" Text="{Binding Name}" Margin="9,0,6,0" VerticalAlignment="Center"
                                                    TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Text.Primary}" />
                                         <TextBlock Grid.Column="2" Style="{StaticResource Text.Caption}" VerticalAlignment="Center"

@@ -248,6 +248,15 @@ public sealed partial class HomePageViewModel : ObservableObject
         }
     }
 
+    /// <summary>
+    /// 首页上所有需要显示在线状态的设备行：最近连接、收藏、按天分组的「最近」、常用设备。
+    /// 同一台设备在几处各有独立的行对象，探测按 Id 去重，结果写回每一处。
+    /// </summary>
+    private IEnumerable<ConnectionItemViewModel> PresenceItems => RecentItems
+        .Concat(FavoriteItems)
+        .Concat(RecentDays.SelectMany(d => d.Rows).Select(r => r.Item).OfType<ConnectionItemViewModel>())
+        .Concat(FrequentDevices.Select(f => f.Item));
+
     /// <summary>把缓存的探测结果 / 进行中状态套到新建的行对象上。</summary>
     private void RestorePresence()
     {
@@ -256,7 +265,7 @@ public sealed partial class HomePageViewModel : ObservableObject
             return;
         }
 
-        foreach (var item in RecentItems.Concat(FavoriteItems))
+        foreach (var item in PresenceItems)
         {
             if (_probingIds.Contains(item.Id))
             {
@@ -280,8 +289,7 @@ public sealed partial class HomePageViewModel : ObservableObject
             return;
         }
 
-        var targets = RecentItems
-            .Concat(FavoriteItems)
+        var targets = PresenceItems
             .GroupBy(item => item.Id)
             .Select(group => group.First())
             .ToArray();
@@ -294,7 +302,7 @@ public sealed partial class HomePageViewModel : ObservableObject
         _probeCts = batchCts;
         var ct = batchCts.Token;
 
-        foreach (var item in RecentItems.Concat(FavoriteItems))
+        foreach (var item in PresenceItems)
         {
             item.MarkProbing();
             _probingIds.Add(item.Id);
@@ -326,7 +334,7 @@ public sealed partial class HomePageViewModel : ObservableObject
                     // 结果按 Id 写入「当前」集合：期间若因会话变化重建过行对象，新行同样得到结果。
                     _probingIds.Remove(target.Id);
                     _presenceCache[target.Id] = (online, probedAt);
-                    foreach (var current in RecentItems.Concat(FavoriteItems).Where(item => item.Id == target.Id))
+                    foreach (var current in PresenceItems.Where(item => item.Id == target.Id))
                     {
                         current.SetProbeResult(online, probedAt);
                     }

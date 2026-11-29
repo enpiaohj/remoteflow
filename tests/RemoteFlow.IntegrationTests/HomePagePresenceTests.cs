@@ -97,6 +97,41 @@ public sealed class HomePagePresenceTests : IDisposable
     }
 
     [Fact]
+    public async Task 首页最近与常用设备的行也拿到在线状态_仍只探测一次()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var acceptCts = new CancellationTokenSource();
+        var accepted = 0;
+        var acceptLoop = AcceptConnectionsAsync(listener, () => Interlocked.Increment(ref accepted), acceptCts.Token);
+
+        // 没有连接记录，只有「最近连接时间」：「最近」用它补齐成一行，「常用设备」也会列出它。
+        await _connections.CreateAsync(new ConnectionProfile
+        {
+            Name = "常用主机",
+            Host = "127.0.0.1",
+            Port = port,
+            Protocol = RemoteFlow.Core.Models.ProtocolType.Ssh,
+            LastConnectedAt = DateTimeOffset.Now.AddDays(-1),
+        });
+
+        var viewModel = CreateViewModel(new PresenceProbeService());
+        await viewModel.LoadAsync();
+        await WaitUntilAsync(
+            () => viewModel.RecentDays.SelectMany(d => d.Rows).Single().Item?.Presence == PresenceState.Online
+                  && viewModel.FrequentDevices.Single().Item.Presence == PresenceState.Online);
+        await Task.Delay(100);
+
+        // 同一台设备出现在最近连接、按天分组的「最近」、常用设备几处，只建立一次探测连接。
+        Assert.Equal(1, Volatile.Read(ref accepted));
+
+        acceptCts.Cancel();
+        listener.Stop();
+        await IgnoreCancellationAsync(acceptLoop);
+    }
+
+    [Fact]
     public async Task 会话状态变化触发的首页刷新不重复探测也不清空在线状态()
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
