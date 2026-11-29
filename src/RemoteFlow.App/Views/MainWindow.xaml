@@ -664,9 +664,16 @@
                             </Border>
 
                             <!-- 紧凑：模块入口（图标，名称由页面标题唯一展示）+ 当前会话选择器 -->
+                            <!-- 两列 Grid 而非横向 StackPanel：StackPanel 给选择器无限宽度，标题栏放不下时
+                                 选择器按完整宽度排列后被外层裁掉（会话名切成半个字、关闭与箭头不可见）。
+                                 星号列 + 靠左，让选择器拿到真实剩余宽度，名称才会省略。 -->
                             <Border x:Name="CompactTabStrip" Visibility="Collapsed">
-                                <StackPanel Orientation="Horizontal">
-                                    <RadioButton Style="{StaticResource WorkspaceTabHeader}"
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <RadioButton Grid.Column="0" Style="{StaticResource WorkspaceTabHeader}"
                                                  DataContext="{Binding WorkspaceTab}"
                                                  IsChecked="{Binding IsActive, Mode=OneWay}"
                                                  Checked="OnTabHeaderChecked"
@@ -675,8 +682,10 @@
                                     </RadioButton>
 
                                     <sessions:SessionTabSelector x:Name="SessionSelector"
+                                                                 Grid.Column="1"
+                                                                 HorizontalAlignment="Left"
                                                                  VerticalAlignment="Bottom" />
-                                </StackPanel>
+                                </Grid>
                             </Border>
                         </Grid>
                     </Border>

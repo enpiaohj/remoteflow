@@ -102,6 +102,26 @@ public sealed class MainWindowChromeRegressionTests
     }
 
     /// <summary>
+    /// 紧凑态外层必须把真实剩余宽度交给选择器：横向 StackPanel 给子元素无限宽度，
+    /// 选择器按完整宽度排列后被标题栏裁掉（会话名切成半个字、关闭与箭头不可见）。
+    /// 选择器自身受约束时的省略由 SessionTabSelectorHeaderLayoutTests 实测。
+    /// </summary>
+    [Fact]
+    public void CompactTabStrip_GivesSelectorRealWidth()
+    {
+        var markup = File.ReadAllText(FindProjectFile("src", "RemoteFlow.App", "Views", "MainWindow.xaml"));
+        var start = markup.IndexOf("x:Name=\"CompactTabStrip\"", StringComparison.Ordinal);
+        Assert.True(start >= 0, "找不到 CompactTabStrip");
+        var end = markup.IndexOf("</Border>", start, StringComparison.Ordinal);
+        var block = markup[start..end];
+
+        Assert.DoesNotContain("<StackPanel", block, StringComparison.Ordinal);
+        Assert.Contains("<ColumnDefinition Width=\"*\" />", block, StringComparison.Ordinal);
+        var selector = block[block.IndexOf("SessionTabSelector", StringComparison.Ordinal)..];
+        Assert.Contains("HorizontalAlignment=\"Left\"", selector, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// 收起态头部：会话数角标 + 当前会话关闭按钮。
     /// 这两件都必须常驻头部，而不是只在展开的下拉里——那正是用户反馈的缺口。
     /// </summary>
