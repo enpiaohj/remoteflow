@@ -95,3 +95,6 @@ native/rdp/freerdp-dist/
 
 # 视觉设计讨论工作区（brainstorming 视觉稿，非产品源码）
 .superpowers/
+
+# 本地生成的网页 / 报告 / 原型（不入公开仓库）
+/outputs/
