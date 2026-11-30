@@ -350,6 +350,7 @@ public partial class App : System.Windows.Application
         services.AddSingleton<DefaultGroupResolver>();
         services.AddSingleton<IDialogService, DialogService>();
         services.AddSingleton<ISshHostKeyPolicy, InteractiveSshHostKeyPolicy>();
+        services.AddSingleton<ISshInteractiveAuthPrompt, InteractiveSshAuthPrompt>();
         services.AddSingleton<ISessionViewFactory, SessionViewFactory>();
         services.AddSingleton<IFileTransferLauncher, FileTransferLauncher>();
 

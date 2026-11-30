@@ -43,8 +43,10 @@ public sealed class SftpFileSystemFactory : IRemoteFileSystemFactory
             gate.Reset();
 
             // 每轮重建 ConnectionInfo：认证方法对象带状态，不复用上一轮的。
+            var interactive = SshConnectionInfoFactory.CreateInteractiveAuth(
+                host, port, request.Credential, request.AuthPrompt, _logger);
             var info = SshConnectionInfoFactory.Build(
-                host, port, request.Credential, profile.Ssh.ConnectTimeoutSeconds, profile.Ssh.Encoding);
+                host, port, request.Credential, profile.Ssh.ConnectTimeoutSeconds, profile.Ssh.Encoding, interactive);
             var client = new SftpClient(info);
             client.HostKeyReceived += gate.OnHostKeyReceived;
             if (profile.Ssh.KeepAliveSeconds > 0)
@@ -54,7 +56,14 @@ public sealed class SftpFileSystemFactory : IRemoteFileSystemFactory
 
             try
             {
-                await client.ConnectAsync(cancellationToken).ConfigureAwait(false);
+                // 认证在调用线程上同步进行：放到线程池，等待用户输入验证码时界面线程才能弹窗。
+                using (interactive?.Prepare(
+                           client, info, SshConnectionInfoFactory.ConnectTimeout(profile.Ssh.ConnectTimeoutSeconds),
+                           cancellationToken))
+                {
+                    await Task.Run(() => client.ConnectAsync(cancellationToken), cancellationToken).ConfigureAwait(false);
+                }
+
                 client.HostKeyReceived -= gate.OnHostKeyReceived;
                 _logger.LogInformation("SFTP 已连接（独立文件传输），尝试 {Attempt}", attempt + 1);
                 return new SftpFileSystem(client, _logger);
@@ -67,6 +76,11 @@ public sealed class SftpFileSystemFactory : IRemoteFileSystemFactory
                 if (ex is OperationCanceledException)
                 {
                     throw;
+                }
+
+                if (interactive?.UserCancelled == true)
+                {
+                    throw ConnectionException.FromCode(ConnectionErrorCode.Cancelled, ex);
                 }
 
                 if (attempt == 0 && gate.PendingHostKey is { } pending && request.HostKeyPolicy is { } policy)

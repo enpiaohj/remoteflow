@@ -41,6 +41,15 @@ public sealed partial class SshSession : ITerminalSession, IFileTransferSession,
     private readonly SemaphoreSlim _lifecycleMutex = new(1, 1);
 
     private ResolvedCredential? _credential;
+
+    /// <summary>键盘交互认证应答。会话内打开 SFTP 时复用同一份连接信息，也复用它。</summary>
+    private SshInteractiveAuth? _interactive;
+
+    /// <summary>远端编码非 UTF-8 时的转换；UTF-8 连接为 null。</summary>
+    private SshTerminalTranscoder? _transcoder;
+
+    /// <summary>链路中断只处理一次。</summary>
+    private int _transportLost;
     private volatile bool _disposed;
 
     /// <summary>会话已进入收尾（Disconnect / Dispose / 远端 EOF）。置位后不再允许重新连接。</summary>
@@ -171,6 +180,12 @@ public sealed partial class SshSession : ITerminalSession, IFileTransferSession,
                         return;
                     }
 
+                    if (_interactive?.UserCancelled == true)
+                    {
+                        Fail(ConnectionErrorCode.Cancelled, null);
+                        return;
+                    }
+
                     Fail(MapError(ex), ex);
                     return;
                 }
@@ -198,7 +213,13 @@ public sealed partial class SshSession : ITerminalSession, IFileTransferSession,
             _client.KeepAliveInterval = TimeSpan.FromSeconds(Profile.Ssh.KeepAliveSeconds);
         }
 
-        await _client.ConnectAsync(cancellationToken);
+        // SSH.NET 的认证在调用线程上同步进行：放到线程池，等待用户输入验证码时界面线程才能弹窗。
+        var client = _client;
+        var connectTimeout = SshConnectionInfoFactory.ConnectTimeout(Profile.Ssh.ConnectTimeoutSeconds);
+        using (_interactive?.Prepare(client, connectionInfo, connectTimeout, cancellationToken))
+        {
+            await Task.Run(() => client.ConnectAsync(cancellationToken), cancellationToken);
+        }
 
         // 初始终端尺寸只是占位：UI 完成布局后会立即调用 Resize 传入真实行列数。
         _shell = _client.CreateShellStream(
@@ -209,8 +230,15 @@ public sealed partial class SshSession : ITerminalSession, IFileTransferSession,
             height: 600,
             bufferSize: 16 * 1024);
 
+        _transcoder = SshTerminalTranscoder.Create(connectionInfo.Encoding);
         _readLoopCts = new CancellationTokenSource();
         _readLoopTask = Task.Run(() => ReadLoopAsync(_shell, _readLoopCts.Token), CancellationToken.None);
+        StartWriter(_shell, connectionInfo, connectTimeout);
+
+        // 链路中断时 SSH.NET 只触发错误事件，阻塞中的读取不会返回（实测 FIN / RST 都如此），
+        // 仅靠「读到流末尾」会让会话一直显示已连接。
+        _shell.ErrorOccurred += OnTransportError;
+        client.ErrorOccurred += OnTransportError;
 
         SetState(ConnectionState.Connected);
 
@@ -234,30 +262,22 @@ public sealed partial class SshSession : ITerminalSession, IFileTransferSession,
         SendInput(Encoding.UTF8.GetBytes(text));
     }
 
-    /// <summary>向远端发送原始字节。</summary>
+    /// <summary>向远端发送终端输入（UTF-8 字节）。立即返回，实际发送在后台线程按顺序进行。</summary>
     public void SendInput(byte[] data)
     {
-        var shell = _shell;
-        if (shell is null || State != ConnectionState.Connected)
+        var outbound = _outbound;
+        if (outbound is null || State != ConnectionState.Connected)
         {
             return;
         }
 
-        try
+        if (Environment.GetEnvironmentVariable("RF_VERIFY") == "1")
         {
-            if (Environment.GetEnvironmentVariable("RF_VERIFY") == "1")
-            {
-                Console.WriteLine(
-                    $"[RF][out] {data.Length}B \"{Encoding.UTF8.GetString(data).Replace("\n", "\\n").Replace("\r", "\\r")}\"");
-            }
+            Console.WriteLine(
+                $"[RF][out] {data.Length}B \"{Encoding.UTF8.GetString(data).Replace("\n", "\\n").Replace("\r", "\\r")}\"");
+        }
 
-            shell.Write(data, 0, data.Length);
-            shell.Flush();
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "SSH 会话 {SessionId} 发送输入失败", SessionId);
-        }
+        outbound.Writer.TryWrite(new Outbound(_transcoder?.ToRemote(data) ?? data, 0, 0, 0, 0));
     }
 
     /// <summary>
@@ -265,21 +285,14 @@ public sealed partial class SshSession : ITerminalSession, IFileTransferSession,
     /// </summary>
     public void Resize(int columns, int rows, int pixelWidth, int pixelHeight)
     {
-        var shell = _shell;
-        if (shell is null || State != ConnectionState.Connected || columns <= 0 || rows <= 0)
+        var outbound = _outbound;
+        if (outbound is null || State != ConnectionState.Connected || columns <= 0 || rows <= 0)
         {
             return;
         }
 
-        try
-        {
-            shell.ChangeWindowSize((uint)columns, (uint)rows, (uint)Math.Max(pixelWidth, 0), (uint)Math.Max(pixelHeight, 0));
-        }
-        catch (Exception ex)
-        {
-            // 尺寸调整失败不影响会话可用性，记录即可。
-            _logger.LogDebug(ex, "SSH 会话 {SessionId} 调整终端尺寸失败", SessionId);
-        }
+        outbound.Writer.TryWrite(new Outbound(
+            null, (uint)columns, (uint)rows, (uint)Math.Max(pixelWidth, 0), (uint)Math.Max(pixelHeight, 0)));
     }
 
     public async Task DisconnectAsync()
@@ -362,7 +375,11 @@ public sealed partial class SshSession : ITerminalSession, IFileTransferSession,
             {
                 // 会话被关闭（Disconnect / Dispose）时 _lifecycleCts 被取消，连接中的 SFTP 随之中断。
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifecycleCts.Token);
-                await sftpClient.ConnectAsync(linked.Token);
+                var connectTimeout = SshConnectionInfoFactory.ConnectTimeout(Profile.Ssh.ConnectTimeoutSeconds);
+                using (_interactive?.Prepare(sftpClient, client.ConnectionInfo, connectTimeout, linked.Token))
+                {
+                    await Task.Run(() => sftpClient.ConnectAsync(linked.Token), linked.Token);
+                }
             }
             catch (Exception ex)
             {
@@ -400,8 +417,14 @@ public sealed partial class SshSession : ITerminalSession, IFileTransferSession,
     // ── 连接构建 ──────────────────────────────────────────────────
 
     private ConnectionInfo BuildConnectionInfo()
-        => SshConnectionInfoFactory.Build(
-            Profile.Host, Profile.Port, _credential, Profile.Ssh.ConnectTimeoutSeconds, Profile.Ssh.Encoding);
+    {
+        _interactive = SshConnectionInfoFactory.CreateInteractiveAuth(
+            Profile.Host, Profile.Port, _credential, _request.AuthPrompt, _logger);
+
+        return SshConnectionInfoFactory.Build(
+            Profile.Host, Profile.Port, _credential, Profile.Ssh.ConnectTimeoutSeconds, Profile.Ssh.Encoding,
+            _interactive);
+    }
 
     // ── 数据读取 ──────────────────────────────────────────────────
 
@@ -424,7 +447,11 @@ public sealed partial class SshSession : ITerminalSession, IFileTransferSession,
 
                 var chunk = new byte[read];
                 Buffer.BlockCopy(buffer, 0, chunk, 0, read);
-                DataReceived?.Invoke(this, chunk);
+                chunk = _transcoder?.ToTerminal(chunk) ?? chunk;
+                if (chunk.Length > 0)
+                {
+                    DataReceived?.Invoke(this, chunk);
+                }
             }
 
             // 读到流末尾表示远端已关闭会话：置 Disconnected 后立即幂等清理 _client/_shell，
@@ -452,6 +479,33 @@ public sealed partial class SshSession : ITerminalSession, IFileTransferSession,
             _logger.LogWarning(ex, "SSH 会话 {SessionId} 读取数据中断", SessionId);
             Fail(ConnectionErrorCode.RemoteClosed, ex);
         }
+    }
+
+    private void OnTransportError(object? sender, ExceptionEventArgs e)
+    {
+        // 客户端与终端通道会各报一次，只处理第一次。
+        if (Interlocked.Exchange(ref _transportLost, 1) == 0)
+        {
+            _ = HandleTransportLostAsync(e.Exception);
+        }
+    }
+
+    private async Task HandleTransportLostAsync(Exception ex)
+    {
+        // 正常注销时对方可能紧接着关掉连接：先给读取循环一点时间读到流末尾，按正常断开处理。
+        if (_readLoopTask is { } readLoop)
+        {
+            await Task.WhenAny(readLoop, Task.Delay(TimeSpan.FromMilliseconds(500)));
+        }
+
+        if (_closing || _disposed || State != ConnectionState.Connected)
+        {
+            return;
+        }
+
+        _closing = true;
+        Fail(ConnectionErrorCode.RemoteClosed, ex);
+        await CleanupAsync(skipReadLoopWait: true);
     }
 
     // ── 生命周期 ──────────────────────────────────────────────────
@@ -495,6 +549,10 @@ public sealed partial class SshSession : ITerminalSession, IFileTransferSession,
 
             _readLoopTask = null;
 
+            // 结束发送队列；写入线程若正阻塞在发送上，随下面的释放返回。
+            _outbound?.Writer.TryComplete();
+            _outbound = null;
+
             _readLoopCts?.Dispose();
             _readLoopCts = null;
 
@@ -506,12 +564,17 @@ public sealed partial class SshSession : ITerminalSession, IFileTransferSession,
                 await sftp.DisposeAsync();
             }
 
-            _shell?.Dispose();
-            _shell = null;
+            if (_shell is not null)
+            {
+                _shell.ErrorOccurred -= OnTransportError;
+                _shell.Dispose();
+                _shell = null;
+            }
 
             if (_client is not null)
             {
                 _client.HostKeyReceived -= _hostKeyGate.OnHostKeyReceived;
+                _client.ErrorOccurred -= OnTransportError;
 
                 if (_client.IsConnected)
                 {

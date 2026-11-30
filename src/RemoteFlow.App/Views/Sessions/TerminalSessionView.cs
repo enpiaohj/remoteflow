@@ -47,9 +47,8 @@ public sealed class TerminalSessionView : ContentControl, IDisposable
     private readonly WebView2 _webView;
     private readonly DispatcherTimer _flushTimer;
 
-    /// <summary>待写入终端的输出缓冲。由协议线程写入，UI 线程按帧取走。</summary>
-    private readonly List<byte[]> _pendingOutput = [];
-    private readonly Lock _outputLock = new();
+    /// <summary>待写入终端的输出。由协议线程写入，UI 线程按帧分批取走，页面确认后继续。</summary>
+    private readonly TerminalOutputQueue _output = new();
 
     private bool _terminalReady;
     private readonly TerminalSizeSync _size;
@@ -191,6 +190,10 @@ public sealed class TerminalSessionView : ContentControl, IDisposable
                     }
                     break;
 
+                case "written":
+                    _output.Acknowledge(root.GetProperty("bytes").GetInt32());
+                    break;
+
                 case "resize":
                     _size.Report(
                         root.GetProperty("cols").GetInt32(),
@@ -313,41 +316,14 @@ public sealed class TerminalSessionView : ContentControl, IDisposable
 
     // ── 输出合批 ──────────────────────────────────────────────────
 
-    private void OnSessionDataReceived(object? sender, byte[] data)
-    {
-        // 该事件来自 SSH 读取线程，只做入队，真正写入终端由 UI 线程按帧完成。
-        lock (_outputLock)
-        {
-            _pendingOutput.Add(data);
-        }
-    }
+    // 该事件来自 SSH 读取线程，只做入队，真正写入终端由 UI 线程按帧完成。
+    private void OnSessionDataReceived(object? sender, byte[] data) => _output.Enqueue(data);
 
     private async void OnFlushTick(object? sender, EventArgs e)
     {
-        if (_disposed || !_terminalReady)
+        if (_disposed || !_terminalReady || _output.TakeBatch() is not { } batch)
         {
             return;
-        }
-
-        byte[] batch;
-        lock (_outputLock)
-        {
-            if (_pendingOutput.Count == 0)
-            {
-                return;
-            }
-
-            var total = _pendingOutput.Sum(chunk => chunk.Length);
-            batch = new byte[total];
-
-            var offset = 0;
-            foreach (var chunk in _pendingOutput)
-            {
-                Buffer.BlockCopy(chunk, 0, batch, offset, chunk.Length);
-                offset += chunk.Length;
-            }
-
-            _pendingOutput.Clear();
         }
 
         await InvokeTerminalAsync("write", Convert.ToBase64String(batch));

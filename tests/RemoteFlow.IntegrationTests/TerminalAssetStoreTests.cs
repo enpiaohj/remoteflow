@@ -31,6 +31,25 @@ public sealed class TerminalAssetStoreTests
     }
 
     [Fact]
+    public void 输入法按键处理依赖的xterm内部成员仍然存在()
+    {
+        // terminal.html 改写了 xterm 的内部成员来处理 keyCode=229（掉字、重复发送、退格删不掉）。
+        // 升级 xterm 后这些名字一旦变化，改写会静默失效，这里先行拦住。
+        using var workspace = new TempWorkspace();
+        TerminalAssetStore.ExtractTo(workspace.Root);
+        var xterm = File.ReadAllText(Path.Combine(workspace.Root, "xterm.js"));
+
+        foreach (var member in new[]
+                 {
+                     "_inputEvent(", "_compositionHelper", "_handleAnyTextareaChanges(",
+                     "_isSendingComposition", "triggerDataEvent(",
+                 })
+        {
+            Assert.Contains(member, xterm);
+        }
+    }
+
+    [Fact]
     public void EnsureAvailable_Reextracts_WhenDirectoryWasDeletedExternally()
     {
         // 磁盘清理工具 / 误删把资产目录删掉后，新会话必须自愈重建——

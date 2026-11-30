@@ -452,6 +452,20 @@
       ctxMenu.style.display = 'none';
     }
 
+    // 复制：文本交宿主写剪贴板，同时记为「粘贴选中」的来源。没有选区时什么都不做。
+    function copySelection() {
+      const text = terminal.getSelection();
+      if (text) {
+        lastCopied = text;
+        post({ type: 'copy-selection', text });
+      }
+    }
+
+    // 粘贴：通知宿主读剪贴板并走粘贴安全确认（多行 / 大文本），确认后回填。
+    function requestPaste() {
+      post({ type: 'request-paste' });
+    }
+
     if (isWindowsHost) {
       document.addEventListener('contextmenu', e => {
         const target = e.target;
@@ -479,11 +493,7 @@
       });
 
       ctxCopy.addEventListener('click', () => {
-        const text = terminal.getSelection();
-        if (text) {
-          lastCopied = text;
-          post({ type: 'copy-selection', text });
-        }
+        copySelection();
         terminal.clearSelection();
         closeCtxMenu();
         terminal.focus();
@@ -491,8 +501,7 @@
 
       ctxPaste.addEventListener('click', () => {
         closeCtxMenu();
-        // 通知宿主读剪贴板并走粘贴安全确认（多行 / 大文本），确认后回填
-        post({ type: 'request-paste' });
+        requestPaste();
         terminal.focus();
       });
 
@@ -516,11 +525,61 @@
         terminal.focus();
       });
 
-      // Ctrl+Shift+F：全局查找（与菜单标注一致；终端持有焦点时生效）
+      // ── keyCode=229 只保留一个发送来源（仅 Windows / WebView2）──────
+      // xterm 对 229 按键的做法是下一拍比较隐藏输入框的前后差异：多了就发多出的字，少了就发 DEL。
+      // 它和上面的补丁同时在发：字符晚到时只有补丁发出去；字符紧跟 keydown 时两边都发（打 abc 收到 aabbcc）。
+      // 退格更依赖隐藏输入框里恰好有字可删——回车、Ctrl+C、失焦会清空它，非 229 路径打的字也不进去，
+      // 远端那一行比它长时，前面的字就删不掉。
+      // 因此停用差异比较：字符只走 input 事件，功能键按物理键位直接发送。
+      // macOS（WKWebView）事件顺序不同，保持原行为。
+      try {
+        terminal._core._compositionHelper._handleAnyTextareaChanges = () => {};
+      } catch (e) {
+        console.warn('[RemoteFlow] 输入法按键处理未生效（xterm 内部结构可能已变）：', e);
+      }
+
+      const imeFunctionKey = e => {
+        switch (e.code) {
+          case 'Backspace': return e.ctrlKey ? '\b' : '\x7f';
+          case 'Delete': return '\x1b[3~';
+          case 'Enter':
+          case 'NumpadEnter': return '\r';
+          case 'Tab': return e.shiftKey ? '\x1b[Z' : '\t';
+          default: return null;
+        }
+      };
+
       terminal.attachCustomKeyEventHandler(e => {
-        if (e.type === 'keydown' && e.ctrlKey && e.shiftKey && (e.key === 'F' || e.key === 'f')) {
-          openSearch();
-          return false;
+        if (e.type !== 'keydown') {
+          return true;
+        }
+
+        // 菜单、工具提示与帮助页标注的快捷键（终端持有焦点时生效）。按物理键位判断，不受输入法影响。
+        if (e.ctrlKey && e.shiftKey && !e.altKey) {
+          const action = { KeyC: copySelection, KeyV: requestPaste, KeyF: openSearch }[e.code];
+          if (action) {
+            // 阻止默认行为：否则 Ctrl+Shift+V 还会触发一次浏览器粘贴。
+            e.preventDefault();
+            action();
+            return false;
+          }
+        }
+
+        // 正在拼写拼音时（isComposing），退格 / 回车归输入法处理，不发往远端。
+        const composition = terminal._core._compositionHelper;
+        if (e.keyCode === 229 && !e.isComposing && !(composition && composition.isComposing)) {
+          const sequence = imeFunctionKey(e);
+          if (sequence !== null) {
+            e.preventDefault();
+            const send = () => terminal._core.coreService.triggerDataEvent(sequence, true);
+            // 刚上屏的汉字要下一拍才发出：功能键排在它后面，保证顺序。
+            if (composition && composition._isSendingComposition) {
+              setTimeout(send, 0);
+            } else {
+              send();
+            }
+            return false;
+          }
         }
         return true;
       });
@@ -658,7 +717,11 @@
     window.rfTerminal = {
       /** 写入来自远端的原始字节（Base64）。 */
       write(base64) {
-        terminal.write(fromBase64(base64));
+        const bytes = fromBase64(base64);
+        // Windows 宿主按渲染进度限流：这一批渲染完回一个确认。macOS 宿主不需要。
+        terminal.write(bytes, isWindowsHost
+          ? () => post({ type: 'written', bytes: bytes.length })
+          : undefined);
       },
 
       /** 直接写入一行提示文本，用于显示本地状态信息。 */

@@ -1,4 +1,5 @@
 using System.Text;
+using Microsoft.Extensions.Logging;
 using Renci.SshNet;
 using RemoteFlow.Core.Models;
 using RemoteFlow.Core.Sessions;
@@ -12,8 +13,25 @@ namespace RemoteFlow.Protocol.Ssh;
 /// </summary>
 internal static class SshConnectionInfoFactory
 {
+    // GBK / GB18030 / Big5 属于代码页编码，不注册提供程序时取不到（会静默退回 UTF-8）。
+    static SshConnectionInfoFactory() => Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+
+    /// <summary>配置的连接超时（下限 5 秒）。</summary>
+    internal static TimeSpan ConnectTimeout(int seconds) => TimeSpan.FromSeconds(Math.Max(seconds, 5));
+
+    /// <summary>为凭据准备键盘交互认证应答。凭据缺失或无用户名时返回 null，由 <see cref="Build"/> 报错。</summary>
+    public static SshInteractiveAuth? CreateInteractiveAuth(
+        string host, int port, ResolvedCredential? credential, ISshInteractiveAuthPrompt? prompt, ILogger logger)
+        => credential is null || string.IsNullOrWhiteSpace(credential.Username)
+            ? null
+            : new SshInteractiveAuth(
+                host, port, credential.Username,
+                credential.Type == CredentialType.SshPrivateKey ? null : credential.Password,
+                prompt, logger);
+
     public static ConnectionInfo Build(
-        string host, int port, ResolvedCredential? credential, int connectTimeoutSeconds, string encodingName)
+        string host, int port, ResolvedCredential? credential, int connectTimeoutSeconds, string encodingName,
+        SshInteractiveAuth? interactive = null)
     {
         if (credential is null)
         {
@@ -35,9 +53,11 @@ internal static class SshConnectionInfoFactory
             _ => new PasswordAuthenticationMethod(username, credential.Password ?? string.Empty)
         };
 
-        return new ConnectionInfo(host, port, username, authentication)
+        AuthenticationMethod[] methods = interactive is null ? [authentication] : [authentication, interactive.Method];
+
+        return new ConnectionInfo(host, port, username, methods)
         {
-            Timeout = TimeSpan.FromSeconds(Math.Max(connectTimeoutSeconds, 5)),
+            Timeout = ConnectTimeout(connectTimeoutSeconds),
             Encoding = ResolveEncoding(encodingName)
         };
     }

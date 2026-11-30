@@ -46,6 +46,21 @@ public sealed class SessionRequest
 
     /// <summary>SSH Host Key 校验策略。仅 SSH 使用。</summary>
     public ISshHostKeyPolicy? HostKeyPolicy { get; init; }
+
+    /// <summary>SSH 键盘交互认证中需要用户回答的提示。仅 SSH 使用；null 时只能自动回答密码。</summary>
+    public ISshInteractiveAuthPrompt? AuthPrompt { get; init; }
+}
+
+/// <summary>SSH 服务器在键盘交互认证中向用户提出的一个问题（验证码、动态口令等）。</summary>
+/// <param name="Instruction">服务器给出的说明，可能为空。内容由服务器决定。</param>
+/// <param name="Prompt">服务器给出的提示语。内容由服务器决定。</param>
+public sealed record SshAuthChallenge(string Host, int Port, string Username, string Instruction, string Prompt);
+
+/// <summary>向用户索取键盘交互认证的回答。由 UI 层实现，从后台线程调用。</summary>
+public interface ISshInteractiveAuthPrompt
+{
+    /// <summary>返回用户的回答；用户取消返回 null。回答不得写入日志或持久化。</summary>
+    Task<string?> PromptAsync(SshAuthChallenge challenge, CancellationToken cancellationToken);
 }
 
 /// <summary>

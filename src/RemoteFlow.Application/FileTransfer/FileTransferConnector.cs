@@ -34,14 +34,17 @@ public sealed class FileTransferConnector : IFileTransferConnector
     private readonly IReadOnlyDictionary<FileTransferChannel, IRemoteFileSystemFactory> _factories;
     private readonly CredentialService _credentials;
     private readonly ISshHostKeyPolicy _hostKeyPolicy;
+    private readonly ISshInteractiveAuthPrompt? _authPrompt;
     private readonly ILogger<FileTransferConnector> _logger;
 
     public FileTransferConnector(
         IEnumerable<IRemoteFileSystemFactory> factories,
         CredentialService credentials,
         ISshHostKeyPolicy hostKeyPolicy,
-        ILogger<FileTransferConnector> logger)
+        ILogger<FileTransferConnector> logger,
+        ISshInteractiveAuthPrompt? authPrompt = null)
     {
+        _authPrompt = authPrompt;
         _factories = factories.ToDictionary(f => f.Channel);
         _credentials = credentials;
         _hostKeyPolicy = hostKeyPolicy;
@@ -95,7 +98,7 @@ public sealed class FileTransferConnector : IFileTransferConnector
 
             var factory = _factories[support.Channel!.Value];
             var fileSystem = await factory
-                .OpenAsync(new FileSystemOpenRequest(profile, credential, _hostKeyPolicy), cancellationToken)
+                .OpenAsync(new FileSystemOpenRequest(profile, credential, _hostKeyPolicy, _authPrompt), cancellationToken)
                 .ConfigureAwait(false);
 
             _logger.LogInformation(

@@ -30,6 +30,7 @@ public sealed class SessionManager : IAsyncDisposable
     private readonly IConnectionRepository _connections;
     private readonly IHistoryRepository _history;
     private readonly ISshHostKeyPolicy _hostKeyPolicy;
+    private readonly ISshInteractiveAuthPrompt? _authPrompt;
     private readonly ILogger<SessionManager> _logger;
 
     private readonly ConcurrentDictionary<Guid, SessionEntry> _sessions = new();
@@ -50,8 +51,10 @@ public sealed class SessionManager : IAsyncDisposable
         IHistoryRepository history,
         ISshHostKeyPolicy hostKeyPolicy,
         ILogger<SessionManager> logger,
-        IEnumerable<ISessionKindProvider>? kindProviders = null)
+        IEnumerable<ISessionKindProvider>? kindProviders = null,
+        ISshInteractiveAuthPrompt? authPrompt = null)
     {
+        _authPrompt = authPrompt;
         _providers = providers.ToDictionary(p => p.Protocol);
         _kindProviders = (kindProviders ?? []).ToDictionary(p => p.Kind);
         _credentials = credentials;
@@ -313,7 +316,8 @@ public sealed class SessionManager : IAsyncDisposable
             {
                 Profile = profile,
                 Credential = credential,
-                HostKeyPolicy = _hostKeyPolicy
+                HostKeyPolicy = _hostKeyPolicy,
+                AuthPrompt = _authPrompt
             });
         }
         catch
