@@ -32,7 +32,7 @@ public sealed class CredentialBackupTests : IDisposable
                 Name = "DomainAdmin",
                 Type = CredentialType.WindowsDomain,
                 Username = "piaohj",
-                Domain = "cygdi",
+                Domain = "contoso",
                 Description = "POC DC 管理员",
                 Password = "P@ssw0rd-北京-2026!",
             },
@@ -60,7 +60,7 @@ public sealed class CredentialBackupTests : IDisposable
         var admin = result.Payload.Credentials[0];
         Assert.Equal("DomainAdmin", admin.Name);
         Assert.Equal(CredentialType.WindowsDomain, admin.Type);
-        Assert.Equal("cygdi", admin.Domain);
+        Assert.Equal("contoso", admin.Domain);
         Assert.Equal("P@ssw0rd-北京-2026!", admin.Password);
 
         var git = result.Payload.Credentials[1];
