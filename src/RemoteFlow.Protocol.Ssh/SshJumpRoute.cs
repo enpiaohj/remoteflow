@@ -58,6 +58,16 @@ internal sealed class SshJumpRoute : ISessionRoute
 
     public string JumpName => _jump.Name;
 
+    public string TrustHost(string targetHost) => TrustHostFor(targetHost, _jump.Host, _jump.Port);
+
+    internal static string TrustHostFor(string targetHost, string jumpHost, int jumpPort)
+    {
+        var host = targetHost.Trim();
+        var loopback = host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+            || (System.Net.IPAddress.TryParse(host, out var address) && System.Net.IPAddress.IsLoopback(address));
+        return loopback ? $"{targetHost}（经 {jumpHost.Trim()}:{jumpPort}）" : targetHost;
+    }
+
     public async Task<RouteEndpoint> OpenAsync(string targetHost, int targetPort, CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
@@ -175,7 +185,7 @@ internal sealed class SshJumpRoute : ISessionRoute
 
     private (ForwardedPortLocal, RouteEndpoint) StartForward(SshClient client, string targetHost, int targetPort)
     {
-        var preferred = LoopbackAddressFor(targetHost, targetPort);
+        var preferred = LoopbackAddressFor(TrustHost(targetHost), targetPort);
         foreach (var address in new[] { preferred, "127.0.0.1" })
         {
             var forward = new ForwardedPortLocal(address, targetHost, (uint)targetPort);

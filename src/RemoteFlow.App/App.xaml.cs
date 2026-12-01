@@ -361,6 +361,12 @@ public partial class App : System.Windows.Application
         services.AddSingleton<LocalDataWiper>();
         services.AddCloudSync();
         services.AddSingleton<ISessionRouteFactory, SshJumpRouteFactory>();
+
+        // 反向隧道：定义存 tunnels.json（不含秘密），服务装在本机。
+        services.AddSingleton<RemoteFlow.Core.Tunnels.ITunnelStore>(_ => new RemoteFlow.Infrastructure.Tunnels.JsonTunnelStore(paths.TunnelsPath));
+        services.AddSingleton<RemoteFlow.Core.Tunnels.IRemoteShellFactory, SshRemoteShellFactory>();
+        services.AddSingleton<RemoteFlow.Core.Tunnels.ILocalTunnelHost, RemoteFlow.Infrastructure.Tunnels.WindowsTunnelHost>();
+        services.AddSingleton<RemoteFlow.Application.Tunnels.TunnelDeploymentService>();
         services.AddSingleton<AppServices.SessionRouteResolver>();
         services.AddSingleton<AppServices.SessionManager>();
 
@@ -394,6 +400,7 @@ public partial class App : System.Windows.Application
         services.AddSingleton<RemoteFlow.Presentation.Host.ILaunchOnStartupService, WpfLaunchOnStartupService>();
         services.AddSingleton<DefaultGroupResolver>();
         services.AddSingleton<IDialogService, DialogService>();
+        services.AddSingleton<ITunnelDialogService>(sp => (DialogService)sp.GetRequiredService<IDialogService>());
         services.AddSingleton<ISshHostKeyPolicy, InteractiveSshHostKeyPolicy>();
         services.AddSingleton<ISshInteractiveAuthPrompt, InteractiveSshAuthPrompt>();
         services.AddSingleton<ISessionViewFactory, SessionViewFactory>();
@@ -412,6 +419,7 @@ public partial class App : System.Windows.Application
         services.AddSingleton<ConnectionsPageViewModel>();
         services.AddSingleton<CredentialsPageViewModel>();
         services.AddSingleton<VmwarePageViewModel>();
+        services.AddSingleton<TunnelsPageViewModel>();
         services.AddSingleton<SettingsPageViewModel>();
         services.AddSingleton<CloudSyncViewModel>();
         services.AddSingleton<MainViewModel>();

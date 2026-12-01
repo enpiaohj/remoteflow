@@ -76,7 +76,9 @@ public sealed partial class SshSession : ITerminalSession, IFileTransferSession,
         _request = request;
         _credential = request.Credential;
         _logger = logger;
-        _hostKeyGate = new SshHostKeyGate(request.HostKeyPolicy, request.Profile.Host, request.Profile.Port, logger, SessionId);
+        _hostKeyGate = new SshHostKeyGate(
+            request.HostKeyPolicy, request.Route?.TrustHost(request.Profile.Host) ?? request.Profile.Host,
+            request.Profile.Port, logger, SessionId);
     }
 
     public Guid SessionId { get; } = Guid.NewGuid();
@@ -391,7 +393,9 @@ public sealed partial class SshSession : ITerminalSession, IFileTransferSession,
                 throw new InvalidOperationException("会话未连接，无法打开文件传输。");
             }
 
-            var gate = new SshHostKeyGate(_request.HostKeyPolicy, Profile.Host, Profile.Port, _logger, SessionId);
+            var gate = new SshHostKeyGate(
+                _request.HostKeyPolicy, _request.Route?.TrustHost(Profile.Host) ?? Profile.Host,
+                Profile.Port, _logger, SessionId);
             var sftpClient = new SftpClient(client.ConnectionInfo);
             sftpClient.HostKeyReceived += gate.OnHostKeyReceived;
             if (Profile.Ssh.KeepAliveSeconds > 0)

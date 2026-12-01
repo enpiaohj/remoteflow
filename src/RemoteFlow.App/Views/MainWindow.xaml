@@ -49,6 +49,9 @@
         <DataTemplate DataType="{x:Type vm:CredentialsPageViewModel}">
             <pages:CredentialsPage />
         </DataTemplate>
+        <DataTemplate DataType="{x:Type vm:TunnelsPageViewModel}">
+            <pages:TunnelsPage />
+        </DataTemplate>
         <DataTemplate DataType="{x:Type vm:VmwarePageViewModel}">
             <pages:VmwarePage />
         </DataTemplate>
@@ -112,6 +115,8 @@
                       Tag="{x:Static vm:NavigationPage.Vmware}" Click="OnLogoMenuNavigate" />
             <MenuItem Header="凭据" InputGestureText="Ctrl+4" views:MenuItemAssist.IconKey="Ui.Credential"
                       Tag="{x:Static vm:NavigationPage.Credentials}" Click="OnLogoMenuNavigate" />
+            <MenuItem Header="反向隧道" views:MenuItemAssist.IconKey="Ui.Connect"
+                      Tag="{x:Static vm:NavigationPage.Tunnels}" Click="OnLogoMenuNavigate" />
             <Separator />
             <MenuItem Header="设置" InputGestureText="Ctrl+," views:MenuItemAssist.IconKey="Ui.Settings"
                       Tag="{x:Static vm:NavigationPage.Settings}" Click="OnLogoMenuNavigate" />

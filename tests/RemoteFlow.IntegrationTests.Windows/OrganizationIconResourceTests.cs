@@ -74,7 +74,7 @@ public sealed class OrganizationIconResourceTests
         var code = File.ReadAllText(FindProjectFile(
             "src", "RemoteFlow.App", "Views", "MainWindow.xaml.cs"));
 
-        // 页面入口在页面标签的下拉列表里：首页 / 连接工作台 / 虚拟化 / 凭据 / 设置；
+        // 页面入口在页面标签的下拉列表里：首页 / 连接工作台 / 虚拟化 / 凭据 / 反向隧道 / 设置；
         // Logo 菜单只留使用指南、版本与检查更新。合起来仍覆盖全部页面，一个不少。
         // 「关于」（含软件更新）已并入 设置 → 关于，不单独占一个入口。
         string[] MenuPages(string key)
@@ -88,7 +88,7 @@ public sealed class OrganizationIconResourceTests
                 .Select(m => m.Groups[1].Value).ToArray();
         }
 
-        Assert.Equal(["Home", "Connections", "Vmware", "Credentials", "Settings"], MenuPages("PageMenu"));
+        Assert.Equal(["Home", "Connections", "Vmware", "Credentials", "Tunnels", "Settings"], MenuPages("PageMenu"));
         Assert.Equal(["Help"], MenuPages("LogoMenu"));
 
         // 页面标签与它的小箭头都能打开页面列表。

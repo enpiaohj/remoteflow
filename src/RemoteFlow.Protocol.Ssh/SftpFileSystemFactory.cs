@@ -36,7 +36,8 @@ public sealed class SftpFileSystemFactory : IRemoteFileSystemFactory
         var port = ResolvePort(profile);
         var attemptId = Guid.NewGuid();
         // 主机密钥按真实目标记录与校验，与实际连接的地址（经跳转主机时是本机回环）无关。
-        var gate = new SshHostKeyGate(request.HostKeyPolicy, host, port, _logger, attemptId);
+        var gate = new SshHostKeyGate(
+            request.HostKeyPolicy, request.Route?.TrustHost(host) ?? host, port, _logger, attemptId);
         var endpoint = request.Route is null
             ? new RouteEndpoint(host, port)
             : await request.Route.OpenAsync(host, port, cancellationToken).ConfigureAwait(false);

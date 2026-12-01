@@ -46,6 +46,9 @@ public sealed class AppPaths
     /// <summary>应用设置文件。</summary>
     public string SettingsPath => Path.Combine(DataDirectory, "settings.json");
 
+    /// <summary>反向隧道定义（不含秘密）。</summary>
+    public string TunnelsPath => Path.Combine(DataDirectory, "tunnels.json");
+
     /// <summary>日志目录。</summary>
     public string LogDirectory => Path.Combine(DataDirectory, "logs");
 

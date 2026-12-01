@@ -7,6 +7,7 @@ using RemoteFlow.Application.FileTransfer;
 using RemoteFlow.Application.Services;
 using RemoteFlow.Core.Abstractions;
 using RemoteFlow.Core.Models;
+using RemoteFlow.Core.Tunnels;
 using RemoteFlow.Core.Sessions;
 using RemoteFlow.Presentation.Services;
 
@@ -23,7 +24,7 @@ public sealed class DialogService(
     CredentialService credentialService,
     AppSettings settings,
     ILoggerFactory loggerFactory,
-    RemoteFlow.Core.Models.IMacAddressResolver? macResolver = null) : IDialogService, IConnectionEditorDialogService, IConnectionSeedDialogService
+    RemoteFlow.Core.Models.IMacAddressResolver? macResolver = null) : IDialogService, IConnectionEditorDialogService, IConnectionSeedDialogService, ITunnelDialogService
 {
     /// <summary>
     /// 连接编辑器里「新建凭据」：弹出凭据编辑框，确认后立即落库并返回。
@@ -50,6 +51,12 @@ public sealed class DialogService(
     }
 
     /// <summary>取当前活动窗口作为对话框宿主，保证居中显示且正确模态。</summary>
+    public Task<TunnelDefinition?> EditTunnelAsync(TunnelEditorViewModel editor)
+    {
+        var dialog = new TunnelEditorDialog(editor) { Owner = Owner };
+        return Task.FromResult(dialog.ShowDialog() == true ? dialog.Result : null);
+    }
+
     private static Window? Owner =>
         System.Windows.Application.Current?.Windows.OfType<Window>().FirstOrDefault(w => w.IsActive)
         ?? System.Windows.Application.Current?.MainWindow;

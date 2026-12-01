@@ -33,6 +33,9 @@ public enum NavigationPage
     /// <summary>虚拟化（VMware ESXi / vCenter 来源与虚拟机）。Windows 独有入口；macOS 侧栏无此按钮，
     /// 其 NavigateTo switch 的 default 分支兜底。放在枚举末尾以保持既有取值不变。</summary>
     Vmware,
+
+    /// <summary>反向隧道。Windows 独有入口。放在枚举末尾以保持既有取值不变。</summary>
+    Tunnels,
 }
 
 /// <summary>
@@ -92,6 +95,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         ILoggerFactory? loggerFactory = null,
         UpdateViewModel? update = null,
         VmwarePageViewModel? vmwarePage = null,
+        TunnelsPageViewModel? tunnelsPage = null,
         JsonSettingsStore? settingsStore = null,
         RememberedCredentialService? rememberedCredentials = null,
         IRemotingEnabler? remotingEnabler = null)
@@ -191,6 +195,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         // 虚拟化页：打开虚拟机控制台同样走统一的「开会话」漏斗（去重聚焦、失败提示）。
         VmwarePage = vmwarePage;
+        TunnelsPage = tunnelsPage;
         if (VmwarePage is not null)
         {
             VmwarePage.OpenConsoleRequested += async (_, profile) => await OpenSessionAsync(profile);
@@ -442,6 +447,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     /// <summary>虚拟化页（可能为 null：未注册 VMware 能力的平台 / 测试）。</summary>
     public VmwarePageViewModel? VmwarePage { get; }
+
+    /// <summary>反向隧道页（可能为 null：不支持反向隧道的平台 / 测试）。</summary>
+    public TunnelsPageViewModel? TunnelsPage { get; }
 
     /// <summary>凭据页（工作台左栏、首页数字栏显示凭据条数时读取）。</summary>
     public CredentialsPageViewModel CredentialsPage => _credentialsPage;
@@ -782,6 +790,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 WorkspaceTab.IconKey = "Ui.Server";
                 break;
 
+            case NavigationPage.Tunnels when TunnelsPage is not null:
+                WorkspaceTab.Page = TunnelsPage;
+                WorkspaceTab.Title = "反向隧道";
+                WorkspaceTab.Icon = ""; // Icon.Server
+                WorkspaceTab.IconKey = "Ui.Connect";
+                break;
+
             case NavigationPage.Settings:
                 // 托盘可经 SettingsPageViewModel.SetLaunchOnStartup 改开机启动，
                 // 进入设置页时把 AppSettings 最新值同步回开关，保证双向一致。
@@ -902,6 +917,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
                 case NavigationPage.Vmware when VmwarePage is not null:
                     await VmwarePage.LoadAsync(ct);
+                    break;
+
+                case NavigationPage.Tunnels when TunnelsPage is not null:
+                    await TunnelsPage.LoadAsync(ct);
                     break;
 
                 case NavigationPage.Settings:

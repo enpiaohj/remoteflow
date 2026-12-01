@@ -45,6 +45,7 @@ public sealed class LocalBackupService(
             paths.DatabasePath + "-shm",
             paths.VaultPath,
             paths.SettingsPath,
+            paths.TunnelsPath,
         };
 
         var written = new List<string>();

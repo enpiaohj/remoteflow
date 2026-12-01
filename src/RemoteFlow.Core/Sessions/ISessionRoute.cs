@@ -12,6 +12,12 @@ public interface ISessionRoute : IAsyncDisposable
     string JumpName { get; }
 
     /// <summary>
+    /// 记录目标身份（主机密钥、证书决定）时应使用的主机名。通常就是目标地址本身；目标是回环地址时，
+    /// 它指的是跳转主机自己，必须连同跳转主机一起区分，否则不同跳转主机上相同端口的目标会撞到同一条记录。
+    /// </summary>
+    string TrustHost(string targetHost) => targetHost;
+
+    /// <summary>
     /// 建立到目标的转发，返回本机应当连接的地址。同一路由重复调用同一目标返回已有转发。
     /// 失败抛 <see cref="ConnectionException"/>，消息里说明是跳转主机这一段出的问题。
     /// </summary>

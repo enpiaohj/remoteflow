@@ -1420,6 +1420,11 @@ public partial class MainWindow : Window
                 item.ClearValue(ForegroundProperty);
             }
 
+            if (item.Tag is NavigationPage.Tunnels)
+            {
+                item.Visibility = _viewModel.TunnelsPage is null ? Visibility.Collapsed : Visibility.Visible;
+            }
+
             if (item.Tag is NavigationPage.Vmware)
             {
                 item.Visibility = _viewModel.VmwarePage is null ? Visibility.Collapsed : Visibility.Visible;
