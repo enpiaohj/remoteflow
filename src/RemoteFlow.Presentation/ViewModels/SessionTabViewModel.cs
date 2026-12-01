@@ -320,6 +320,12 @@ public sealed partial class SessionTabViewModel : WorkspaceTabViewModel, IDispos
     /// <summary>连接路径说明；直接连接为 null。</summary>
     public string? RouteDescription { get; }
 
+    public bool HasRoute => RouteDescription is not null;
+
+    /// <summary>标签上的短标记，与连接列表一致。</summary>
+    public string RouteBadge => !HasRoute ? string.Empty
+        : Profile.Network.JumpConnectionId is not null ? "跳转" : "网关";
+
     public string TabToolTip => $"名称：{Title}\n协议：{ProtocolName}\n主机：{HostPortLine}"
         + (RouteDescription is null ? string.Empty : $"\n连接路径：{RouteDescription}")
         + $"\n账号：{AccountDisplay}\n状态：{StateText}";

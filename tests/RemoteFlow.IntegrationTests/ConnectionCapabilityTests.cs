@@ -402,7 +402,7 @@ public sealed class ConnectionCapabilityTests : IDisposable
     // ── 连接路径的显示与在线探测目标 ──────────────────────────────
 
     [Fact]
-    public void 经跳转主机的连接探测跳转主机并写明状态属于跳转主机()
+    public void 经跳转主机的连接探测跳转主机_悬停说明状态属于跳转主机()
     {
         var jump = new ConnectionProfile { Name = "bastion", Host = "bastion.example.com", Port = 2222, Protocol = ProtocolType.Ssh };
         var target = new ConnectionProfile { Name = "web", Host = "web.internal.example", Port = 22, Protocol = ProtocolType.Ssh };
@@ -416,13 +416,13 @@ public sealed class ConnectionCapabilityTests : IDisposable
         Assert.False(item.IsRouteBroken);
         Assert.Equal(("bastion.example.com", 2222), item.ProbeTarget);
         Assert.Equal("跳转", item.RouteBadge);
-        Assert.Equal("跳转主机在线", item.ConnectionStatusDisplay);
+        Assert.Equal("在线", item.ConnectionStatusDisplay);
         Assert.Contains("bastion", item.RouteSummary, StringComparison.Ordinal);
         Assert.Contains("web.internal.example:22", item.RouteToolTip, StringComparison.Ordinal);
         Assert.Contains("无法从本机直接检测", item.ConnectionStatusTooltip, StringComparison.Ordinal);
 
         item.SetProbeResult(false);
-        Assert.Equal("跳转主机离线", item.ConnectionStatusDisplay);
+        Assert.Equal("离线", item.ConnectionStatusDisplay);
     }
 
     [Fact]

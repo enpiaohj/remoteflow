@@ -594,6 +594,11 @@
                                                                    VerticalAlignment="Center"
                                                                    FontSize="13" />
 
+                                                        <ContentControl Content="{Binding}"
+                                                                        ContentTemplate="{StaticResource SessionRouteBadge.Template}"
+                                                                        Visibility="{Binding HasRoute, Converter={StaticResource BoolToVisibility}}"
+                                                                        Margin="6,0,0,0" VerticalAlignment="Center" Focusable="False" />
+
                                                         <Ellipse Width="7" Height="7" Margin="8,0,0,0" VerticalAlignment="Center"
                                                                  Fill="{Binding StateBrushKey, Converter={StaticResource KeyToBrush}}">
                                                             <Ellipse.Style>

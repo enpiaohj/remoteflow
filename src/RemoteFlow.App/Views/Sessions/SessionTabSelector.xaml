@@ -79,9 +79,16 @@
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
+                    <ContentControl x:Name="HeaderRouteBadge"
+                                    Grid.Column="1"
+                                    ContentTemplate="{StaticResource SessionRouteBadge.Template}"
+                                    Margin="6,0,0,0" VerticalAlignment="Center"
+                                    Focusable="False" IsHitTestVisible="False"
+                                    Visibility="Collapsed" />
                     <Border x:Name="HeaderCountBadge"
-                            Grid.Column="1"
+                            Grid.Column="2"
                             Style="{StaticResource SessionCountBadge}"
                             Margin="4,0,0,0"
                             Visibility="Collapsed"
@@ -221,6 +228,10 @@
                                         <ContentControl DockPanel.Dock="Left" Content="{Binding}"
                                                         ContentTemplate="{StaticResource SessionKindBadge.Template}"
                                                         Margin="0,0,6,0" VerticalAlignment="Center" Focusable="False" />
+                                        <ContentControl DockPanel.Dock="Right" Content="{Binding}"
+                                                        ContentTemplate="{StaticResource SessionRouteBadge.Template}"
+                                                        Visibility="{Binding HasRoute, Converter={StaticResource BoolToVisibility}}"
+                                                        Margin="6,0,0,0" VerticalAlignment="Center" Focusable="False" />
                                         <TextBlock Text="{Binding TabTitle}"
                                                    FontSize="13"
                                                    TextTrimming="CharacterEllipsis"

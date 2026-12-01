@@ -139,6 +139,16 @@
         </Border>
     </DataTemplate>
 
+    <!-- 会话标签上的连接路径小标记（跳转 / 网关）。DataContext = SessionTabViewModel。 -->
+    <DataTemplate x:Key="SessionRouteBadge.Template">
+        <Border CornerRadius="4" Padding="3,0,3,1" BorderThickness="1" Background="Transparent"
+                BorderBrush="{DynamicResource Brand.Default}" ToolTip="{Binding RouteDescription}">
+            <TextBlock Text="{Binding RouteBadge}" FontSize="9.5"
+                       Foreground="{DynamicResource Brand.Default}"
+                       AutomationProperties.HelpText="{Binding RouteDescription}" />
+        </Border>
+    </DataTemplate>
+
     <!-- 协议徽章：协议色小方块内放白色独立矢量图标，右侧保留协议缩写。 -->
     <DataTemplate x:Key="ProtocolBadge.Template">
         <Border CornerRadius="8" BorderBrush="{DynamicResource Stroke.Subtle}" BorderThickness="1"

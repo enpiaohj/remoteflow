@@ -182,9 +182,8 @@ public sealed partial class ConnectionItemViewModel(ConnectionProfile profile) :
     public string PresenceDisplay => Presence switch
     {
         PresenceState.Probing => "探测中",
-        // 经跳转主机时探测的是跳转主机，文字里写明，避免被当成目标计算机在线。
-        PresenceState.Online => UsesJump ? "跳转主机在线" : "在线",
-        PresenceState.Offline => UsesJump ? "跳转主机离线" : "离线",
+        PresenceState.Online => "在线",
+        PresenceState.Offline => "离线",
         _ => "—"
     };
 

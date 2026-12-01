@@ -41,6 +41,9 @@ public sealed class SessionTabSelectorHeaderLayoutTests
                 // 让 × 与角标都出现，测量「最坏排布」而不是默认的收起态。
                 close.Visibility = Visibility.Visible;
                 badge.IsHitTestVisible = false;
+                // 路径标记也算进最坏排布。
+                ((FrameworkElement)selector.FindName("HeaderRouteBadge")).Visibility = Visibility.Visible;
+
                 if (count is not null)
                 {
                     ((TextBlock)selector.FindName("HeaderCountText")).Text = count;

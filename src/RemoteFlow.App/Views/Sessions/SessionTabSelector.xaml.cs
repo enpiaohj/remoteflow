@@ -271,6 +271,8 @@ public sealed partial class SessionTabSelector : UserControl
         HeaderKindBadge.Margin = new Thickness(0);
         HeaderKindBadge.Content = session;
         HeaderKindBadge.Visibility = Visibility.Visible;
+        HeaderRouteBadge.Content = session;
+        HeaderRouteBadge.Visibility = session.HasRoute ? Visibility.Visible : Visibility.Collapsed;
         HeaderTitle.Text = session.TabTitle;
         SelectorToggle.ToolTip = session.TabToolTip;
         if (TryFindResource(session.StateBrushKey) is Brush brush)
@@ -304,6 +306,8 @@ public sealed partial class SessionTabSelector : UserControl
     {
         HeaderKindBadge.Visibility = Visibility.Collapsed;
         HeaderKindBadge.Content = null;
+        HeaderRouteBadge.Visibility = Visibility.Collapsed;
+        HeaderRouteBadge.Content = null;
     }
 
     private void ShowWorkspaceHeader()
