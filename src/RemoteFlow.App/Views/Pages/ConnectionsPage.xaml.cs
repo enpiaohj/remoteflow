@@ -27,12 +27,45 @@ public partial class ConnectionsPage : UserControl
     public ConnectionsPage()
     {
         InitializeComponent();
+        DeferSidePanesOnFirstShow();
 
         // 多选模式下行单击 = 切换勾选（不进详情）。
         ConnectionList.PreviewMouseLeftButtonDown += OnListMouseDown;
 
         // VM 经 DataTemplate 注入、可整体切换；跟随其变化重建分组查看并把列表绑回。
         DataContextChanged += OnDataContextChanged;
+    }
+
+    /// <summary>本进程是否已经推迟过一次两侧面板（只在第一次打开连接工作台时推迟）。</summary>
+    private static bool s_sidePanesDeferred;
+
+    /// <summary>
+    /// 程序启动后第一次显示本页时，左侧分组树、连接列表与右侧详情面板先不显示，首帧画出后再显示：
+    /// 页面框架（标题、筛选条、列头）先出现，内容紧接着在下一帧填入。各列宽度固定，版面不跳动。
+    /// </summary>
+    private void DeferSidePanesOnFirstShow()
+    {
+        if (s_sidePanesDeferred)
+        {
+            return;
+        }
+
+        s_sidePanesDeferred = true;
+        ResourceTree.Visibility = Visibility.Collapsed;
+        DetailPanel.Visibility = Visibility.Collapsed;
+        ListHost.Visibility = Visibility.Collapsed;
+        Loaded += RevealSidePanes;
+    }
+
+    private void RevealSidePanes(object sender, RoutedEventArgs e)
+    {
+        Loaded -= RevealSidePanes;
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, () =>
+        {
+            ResourceTree.Visibility = Visibility.Visible;
+            DetailPanel.Visibility = Visibility.Visible;
+            ListHost.Visibility = Visibility.Visible;
+        });
     }
 
     private void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)

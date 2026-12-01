@@ -47,6 +47,9 @@ public partial class App : System.Windows.Application
     private TrayService? _tray;
     private ResourceMonitor? _resourceMonitor;
 
+    /// <summary>主窗口第一次画到屏幕上的时刻（距进程启动，毫秒），只用于启动日志；随系统启动驻留托盘时为 0。</summary>
+    private long _firstFrameMs;
+
     /// <summary>
     /// 会话退出标记（session-state.json）。启动时读上次状态并武装 cleanExit:false，
     /// OnExit 正常收尾后再写 cleanExit:true；进程崩溃 / 被杀时 OnExit 不执行，供下次启动识别异常退出。
@@ -152,10 +155,11 @@ public partial class App : System.Windows.Application
             // 排在界面队列末尾：此时首帧已经处理完，窗口可以响应输入。
             Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, () => _logger?.LogInformation(
                 "启动耗时：进程启动到应用入口 {Runtime} ms，服务装配 {Services} ms，数据库 {Database} ms，主窗口 {Window} ms"
-                + "（视图模型 {ViewModel}，窗口构造 {Construct}，托盘 {Tray}，显示 {Show}），首帧到可交互 {Idle} ms，可交互合计 {Total} ms",
+                + "（视图模型 {ViewModel}，窗口构造 {Construct}，托盘 {Tray}，显示 {Show}），首帧到可交互 {Idle} ms，"
+                + "首帧画出 {FirstFrame} ms，可交互合计 {Total} ms",
                 beforeStartup, servicesReady, databaseReady - servicesReady, windowShown - databaseReady,
                 window.ViewModel, window.Construct, window.Tray, window.Show,
-                startup.ElapsedMilliseconds - windowShown, SinceProcessStart()));
+                startup.ElapsedMilliseconds - windowShown, _firstFrameMs, SinceProcessStart()));
             _resourceMonitor = new ResourceMonitor(
                 _services.GetRequiredService<AppServices.SessionManager>(),
                 _services.GetRequiredService<ILogger<ResourceMonitor>>());
@@ -571,6 +575,13 @@ public partial class App : System.Windows.Application
         theme.StartListeningToSystemTheme();
     }
 
+    // 首帧早于「可交互」：后者还要等推迟到首帧之后的内容处理完。
+    private void OnFirstContentRendered(object? sender, EventArgs e)
+    {
+        ((Window)sender!).ContentRendered -= OnFirstContentRendered;
+        _firstFrameMs = SinceProcessStart();
+    }
+
     /// <summary>主窗口启动各段耗时（毫秒），只用于启动日志。</summary>
     private readonly record struct MainWindowTiming(long ViewModel, long Construct, long Tray, long Show);
 
@@ -584,6 +595,7 @@ public partial class App : System.Windows.Application
         var window = Services.GetRequiredService<MainWindow>();
         var windowConstructed = watch.ElapsedMilliseconds;
         MainWindow = window;
+        window.ContentRendered += OnFirstContentRendered;
         if (Environment.GetCommandLineArgs().Contains("--vmware-console-spike"))
         {
             window.Loaded += (_, _) => new RemoteFlow.App.Views.Dialogs.VmwareConsoleSpikeWindow
