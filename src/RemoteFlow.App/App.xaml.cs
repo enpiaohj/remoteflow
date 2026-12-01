@@ -45,6 +45,7 @@ public partial class App : System.Windows.Application
     private ServiceProvider? _services;
     private ILogger<App>? _logger;
     private TrayService? _tray;
+    private ResourceMonitor? _resourceMonitor;
 
     /// <summary>
     /// 会话退出标记（session-state.json）。启动时读上次状态并武装 cleanExit:false，
@@ -146,13 +147,18 @@ public partial class App : System.Windows.Application
             // 让全项目统一日期时间格式跟随用户设置（保存设置后会再次刷新）。
             DateTimeDisplay.Configure(_services.GetRequiredService<AppSettings>());
 
-            ShowMainWindow(startHidden);
+            var window = ShowMainWindow(startHidden);
             var windowShown = startup.ElapsedMilliseconds;
             // 排在界面队列末尾：此时首帧已经处理完，窗口可以响应输入。
             Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, () => _logger?.LogInformation(
-                "启动耗时：进程启动到应用入口 {Runtime} ms，服务装配 {Services} ms，数据库 {Database} ms，主窗口 {Window} ms，"
-                + "可交互合计 {Total} ms",
-                beforeStartup, servicesReady, databaseReady - servicesReady, windowShown - databaseReady, SinceProcessStart()));
+                "启动耗时：进程启动到应用入口 {Runtime} ms，服务装配 {Services} ms，数据库 {Database} ms，主窗口 {Window} ms"
+                + "（视图模型 {ViewModel}，窗口构造 {Construct}，托盘 {Tray}，显示 {Show}），首帧到可交互 {Idle} ms，可交互合计 {Total} ms",
+                beforeStartup, servicesReady, databaseReady - servicesReady, windowShown - databaseReady,
+                window.ViewModel, window.Construct, window.Tray, window.Show,
+                startup.ElapsedMilliseconds - windowShown, SinceProcessStart()));
+            _resourceMonitor = new ResourceMonitor(
+                _services.GetRequiredService<AppServices.SessionManager>(),
+                _services.GetRequiredService<ILogger<ResourceMonitor>>());
             // 失败标记只读取一次；随系统启动（驻留托盘）时不弹窗打扰，留到下次手动打开再提示。
             var updateFailed = !startHidden && WpfUpdateInstaller.ConsumeFailureMarker();
             InitializeUpdates(afterUpdate, updateFailed);
@@ -565,10 +571,18 @@ public partial class App : System.Windows.Application
         theme.StartListeningToSystemTheme();
     }
 
+    /// <summary>主窗口启动各段耗时（毫秒），只用于启动日志。</summary>
+    private readonly record struct MainWindowTiming(long ViewModel, long Construct, long Tray, long Show);
+
     /// <param name="startHidden">随系统启动时为 true：只建托盘图标，不显示主窗口。</param>
-    private void ShowMainWindow(bool startHidden)
+    private MainWindowTiming ShowMainWindow(bool startHidden)
     {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        // 先单独解析视图模型（主窗口依赖它，解析结果是同一个单例），以便分开计时。
+        Services.GetRequiredService<MainViewModel>();
+        var viewModelReady = watch.ElapsedMilliseconds;
         var window = Services.GetRequiredService<MainWindow>();
+        var windowConstructed = watch.ElapsedMilliseconds;
         MainWindow = window;
         if (Environment.GetCommandLineArgs().Contains("--vmware-console-spike"))
         {
@@ -589,6 +603,7 @@ public partial class App : System.Windows.Application
             Services.GetRequiredService<SettingsPageViewModel>(),
             Services.GetRequiredService<ILogger<TrayService>>());
         _tray.Initialize();
+        var trayReady = watch.ElapsedMilliseconds;
 
         // 旧版本写入的开机启动项不带启动参数：升级一次，之后随系统启动才能被识别出来。
         try
@@ -609,8 +624,11 @@ public partial class App : System.Windows.Application
             window.Show();
         }
 
+        var shown = watch.ElapsedMilliseconds;
+
         // 云同步：恢复会话并按周期后台同步（未启用云同步时内部直接空转）。
         Services.GetRequiredService<CloudSyncAutoRunner>().Start(TimeSpan.FromMinutes(3));
+        return new MainWindowTiming(viewModelReady, windowConstructed - viewModelReady, trayReady - windowConstructed, shown - trayReady);
     }
 
     /// <summary>
@@ -654,6 +672,8 @@ public partial class App : System.Windows.Application
             // 1) Graceful Close All：逐会话走统一关闭模板（各有界等待）。整体放到后台线程并设 5s 上限，
             //    极端情况下（例如 RDP 控件正卡在自身的模态证书对话框上）Disconnect 会长时间占住 UI 线程，
             //    此时超时后交由进程退出兜底（force 已由会话关闭模板内含），不让整个应用卡死在关闭流程里。
+            // 退出时的批量关闭不需要资源采样。
+            _resourceMonitor?.Dispose();
             var sessions = _services?.GetService<AppServices.SessionManager>();
             if (sessions is not null)
             {
