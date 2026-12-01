@@ -109,6 +109,18 @@ internal sealed class TerminalOutputQueue(Func<long>? milliseconds = null)
         }
     }
 
+    /// <summary>丢弃积压与在途计数（终端页面重建时用）。</summary>
+    public void Reset()
+    {
+        lock (_lock)
+        {
+            _chunks.Clear();
+            _headOffset = 0;
+            _inFlight = 0;
+            _awake = false;
+        }
+    }
+
     /// <summary>页面已渲染完指定字节数。</summary>
     public void Acknowledge(int bytes)
     {

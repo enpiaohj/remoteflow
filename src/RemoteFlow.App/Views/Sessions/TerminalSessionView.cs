@@ -46,7 +46,12 @@ public sealed class TerminalSessionView : ContentControl, IDisposable
     private readonly ILogger _logger;
     private readonly JsonSettingsStore? _settingsStore;
 
-    private readonly WebView2 _webView;
+    /// <summary>组件进程崩溃后会换一个新的实例。</summary>
+    private WebView2 _webView;
+
+    private readonly TerminalReplayBuffer _replay = new();
+    private readonly RecoveryThrottle _recovery = new();
+    private bool _recovering;
     private readonly DispatcherTimer _flushTimer;
 
     /// <summary>待写入终端的输出。由协议线程写入，UI 线程按帧分批取走，页面确认后继续。</summary>
@@ -78,13 +83,7 @@ public sealed class TerminalSessionView : ContentControl, IDisposable
         _dialogs = dialogs;
         _logger = logger;
 
-        _webView = new WebView2
-        {
-            // 页面加载完成前显示的底色与终端一致，避免闪一下别的颜色。
-            DefaultBackgroundColor = UsesWindowsTerminalLook
-                ? System.Drawing.Color.FromArgb(12, 12, 12)
-                : System.Drawing.Color.FromArgb(30, 30, 30)
-        };
+        _webView = CreateWebView();
         Content = session.Kind == SessionKind.PowerShell && !settings.PowerShellInteractiveHintDismissed
             ? WithInteractiveHint(_webView)
             : _webView;
@@ -105,6 +104,14 @@ public sealed class TerminalSessionView : ContentControl, IDisposable
 
         Loaded += OnLoaded;
     }
+
+    private WebView2 CreateWebView() => new()
+    {
+        // 页面加载完成前显示的底色与终端一致，避免闪一下别的颜色。
+        DefaultBackgroundColor = UsesWindowsTerminalLook
+            ? System.Drawing.Color.FromArgb(12, 12, 12)
+            : System.Drawing.Color.FromArgb(30, 30, 30)
+    };
 
     /// <summary>
     /// 在终端上方放一条说明。放在终端之外而不是写进终端画面：本地写入会让画面与远端的光标位置脱节。
@@ -167,9 +174,14 @@ public sealed class TerminalSessionView : ContentControl, IDisposable
     {
         // WebView2 需要可写的用户数据目录；程序目录可能只读，因此放到本地应用数据。
         // 用户数据目录与共享环境的创建统一由 SharedWebView2Environment 负责。
-        var userDataFolder = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "RemoteFlow", "WebView2");
+        // 同一用户数据目录的实例会共用浏览器进程：隔离运行（REMOTEFLOW_DATA_DIR）的实例用自己的目录，
+        // 否则它的组件崩溃或测试操作会波及正在使用的实例。
+        var isolated = Environment.GetEnvironmentVariable(App.IsolatedDataDirectoryVariable);
+        var userDataFolder = string.IsNullOrWhiteSpace(isolated)
+            ? Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "RemoteFlow", "WebView2")
+            : Path.Combine(isolated, "WebView2");
 
         // 进程内所有 SSH 终端共享同一个 WebView2 环境：运行时按环境复用浏览器子进程，
         // 多个会话不再各自拉起一套 msedgewebview2 进程（见 SharedWebView2Environment）。
@@ -200,6 +212,7 @@ public sealed class TerminalSessionView : ContentControl, IDisposable
             VirtualHost, assetFolder, CoreWebView2HostResourceAccessKind.Allow);
 
         core.WebMessageReceived += OnWebMessageReceived;
+        core.ProcessFailed += OnProcessFailed;
 
         _webView.Source = new Uri($"https://{VirtualHost}/terminal.html");
     }
@@ -279,6 +292,11 @@ public sealed class TerminalSessionView : ContentControl, IDisposable
     private async Task OnTerminalReadyAsync(JsonElement message)
     {
         _terminalReady = true;
+        if (_recovering)
+        {
+            await RestoreAfterRecoveryAsync(message);
+            return;
+        }
 
         // 必须在套用外观之前记下就绪时的尺寸：套用字体 / 字号会改变行列数，页面随即上报新值，
         // 之后任何重发都只能用最新值（见 TerminalSizeSync）。
@@ -306,6 +324,101 @@ public sealed class TerminalSessionView : ContentControl, IDisposable
             // 失败原因同时写进终端，用户在会话里就能看到发生了什么。
             await InvokeTerminalAsync("writeLine", $"[31m{error}[0m");
         }
+    }
+
+    // ── 终端组件崩溃后的恢复 ──────────────────────────────────────
+
+    /// <summary>
+    /// WebView2 的渲染进程或浏览器进程退出时，页面变为空白而会话仍显示已连接。远端连接并没有断，
+    /// 因此只重建终端页面并回填最近的输出，不重新连接。
+    /// </summary>
+    private void OnProcessFailed(object? sender, CoreWebView2ProcessFailedEventArgs e)
+    {
+        var kind = e.ProcessFailedKind;
+        _logger.LogWarning("终端组件进程异常：{Kind} / {Reason}（会话 {SessionId}）", kind, e.Reason, _session.SessionId);
+
+        // 其余类型（GPU、辅助进程等）由 WebView2 运行时自行重启，页面不受影响。
+        var browserExited = kind == CoreWebView2ProcessFailedKind.BrowserProcessExited;
+        if (!browserExited && kind != CoreWebView2ProcessFailedKind.RenderProcessExited)
+        {
+            return;
+        }
+
+        // 事件回调里不能直接销毁控件，排到下一轮处理。
+        Dispatcher.BeginInvoke(() => RecoverTerminal(browserExited));
+    }
+
+    private async void RecoverTerminal(bool browserExited)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _terminalReady = false;
+        _recovering = true;
+        _flushTimer.Stop();
+
+        if (!_recovery.TryAcquire())
+        {
+            _viewModel.InterruptionMessage = "终端组件多次异常退出，已停止自动恢复。请关闭此会话后重新连接。";
+            _viewModel.IsInterrupted = true;
+            return;
+        }
+
+        try
+        {
+            if (!browserExited && _webView.CoreWebView2 is { } alive)
+            {
+                alive.Reload();
+                return;
+            }
+
+            // 浏览器进程退出后控件与环境都已失效：丢弃缓存的环境，换一个新控件。
+            SharedWebView2Environment.Instance.Invalidate();
+            ReleaseSharedEnvironment();
+            var old = _webView;
+            _webView = CreateWebView();
+            if (Content is DockPanel panel)
+            {
+                var index = panel.Children.IndexOf(old);
+                panel.Children.RemoveAt(index);
+                panel.Children.Insert(index, _webView);
+            }
+            else
+            {
+                Content = _webView;
+            }
+
+            old.Dispose();
+            await InitializeWebViewAsync();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "恢复终端组件失败（会话 {SessionId}）", _session.SessionId);
+            _viewModel.InterruptionMessage = "终端组件恢复失败。请关闭此会话后重新连接。";
+            _viewModel.IsInterrupted = true;
+        }
+    }
+
+    private async Task RestoreAfterRecoveryAsync(JsonElement message)
+    {
+        _recovering = false;
+        var columns = message.GetProperty("cols").GetInt32();
+        var rows = message.GetProperty("rows").GetInt32();
+
+        await ApplyTerminalOptionsAsync();
+
+        // 页面上尚未确认的数据已随旧页面丢失：清空队列，整体用回填内容重发。
+        _output.Reset();
+        _output.Enqueue(_replay.Snapshot());
+        StartFlushing();
+
+        // 先报一个小一行的尺寸再改回来，让全屏程序（vim、top 等）重绘当前画面。
+        _size.Report(columns, Math.Max(rows - 1, 1), (int)ActualWidth, (int)ActualHeight);
+        _size.Report(columns, rows, (int)ActualWidth, (int)ActualHeight);
+        await InvokeTerminalAsync("focus");
+        _logger.LogInformation("终端组件已恢复（会话 {SessionId}）", _session.SessionId);
     }
 
     /// <summary>
@@ -362,6 +475,7 @@ public sealed class TerminalSessionView : ContentControl, IDisposable
     // 刷新定时器只在有数据时运行：空闲终端不应每秒几十次地唤醒界面线程。
     private void OnSessionDataReceived(object? sender, byte[] data)
     {
+        _replay.Append(data);
         if (_output.Enqueue(data))
         {
             Dispatcher.BeginInvoke(StartFlushing);
@@ -628,6 +742,7 @@ public sealed class TerminalSessionView : ContentControl, IDisposable
         if (_webView.CoreWebView2 is not null)
         {
             _webView.CoreWebView2.WebMessageReceived -= OnWebMessageReceived;
+            _webView.CoreWebView2.ProcessFailed -= OnProcessFailed;
         }
 
         // 先释放本会话持有的 WebView2/Controller，再归还共享环境引用——

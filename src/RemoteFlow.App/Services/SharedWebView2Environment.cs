@@ -101,6 +101,18 @@ public sealed class SharedWebView2Environment
         }
     }
 
+    /// <summary>
+    /// 浏览器进程退出后丢弃缓存的环境，下一次获取会重新创建。已发出的引用计数照常由持有者归还。
+    /// </summary>
+    public void Invalidate()
+    {
+        lock (_gate)
+        {
+            _environmentTask = null;
+            _environmentUserDataFolder = null;
+        }
+    }
+
     /// <summary>归还一次共享环境引用，引用计数 -1。幂等，计数不会降到 0 以下。</summary>
     public void Release()
     {
