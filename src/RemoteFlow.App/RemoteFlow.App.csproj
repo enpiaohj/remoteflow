@@ -59,6 +59,15 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!--
+      VNC Tight 编码的 JPEG 解码库：libjpeg-turbo 官方二进制，来源与校验值见 native/turbojpeg/README.md。
+      VNC 库按名称 turbojpeg 加载；单文件发布时随其他原生库打包，启动时自解压。
+    -->
+    <None Include="..\..\native\turbojpeg\win-x64\turbojpeg.dll" Link="turbojpeg.dll"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\RemoteFlow.Core\RemoteFlow.Core.csproj" />
     <ProjectReference Include="..\RemoteFlow.Application\RemoteFlow.Application.csproj" />
     <ProjectReference Include="..\RemoteFlow.Presentation\RemoteFlow.Presentation.csproj" />
