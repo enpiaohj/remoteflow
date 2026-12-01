@@ -26,6 +26,13 @@ public sealed partial class SessionTabViewModel
 
     public bool HasAutoReconnectMessage => AutoReconnectMessage.Length > 0;
 
+    /// <summary>
+    /// 在后台建出、还没开始连接。会话视图加载后才发起连接，而内容区对未选中的标签用 Collapsed，
+    /// 界面根本不会生成；这段时间需要让它参与布局（但不显示）。连接一开始就复位。
+    /// </summary>
+    [ObservableProperty]
+    private bool _isStartingInBackground;
+
     internal void ScheduleAutoReconnect(
         IUiTimerFactory timers, int attempt, int maxAttempts, TimeSpan delay, Func<Task> reconnect)
     {

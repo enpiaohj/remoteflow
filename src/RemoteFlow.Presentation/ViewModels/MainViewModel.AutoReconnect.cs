@@ -137,6 +137,7 @@ public sealed partial class MainViewModel
         }
 
         var wasSelected = ReferenceEquals(SelectedTab, placement.Old);
+        tab.IsStartingInBackground = !wasSelected;
         Tabs.Insert(index, tab);
         if (wasSelected)
         {

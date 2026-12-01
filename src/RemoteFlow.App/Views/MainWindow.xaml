@@ -854,6 +854,10 @@
                                     <Setter Property="VerticalAlignment" Value="Stretch" />
                                     <Setter Property="Visibility" Value="Collapsed" />
                                     <Style.Triggers>
+                                        <!-- 后台自动重连出来的标签：参与布局让会话视图生成并开始连接，但不显示 -->
+                                        <DataTrigger Binding="{Binding IsStartingInBackground, FallbackValue=False}" Value="True">
+                                            <Setter Property="Visibility" Value="Hidden" />
+                                        </DataTrigger>
                                         <DataTrigger Binding="{Binding IsActive}" Value="True">
                                             <Setter Property="Visibility" Value="Visible" />
                                         </DataTrigger>

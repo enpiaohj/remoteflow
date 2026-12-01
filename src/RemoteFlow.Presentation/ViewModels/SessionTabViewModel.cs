@@ -523,6 +523,11 @@ public sealed partial class SessionTabViewModel : WorkspaceTabViewModel, IDispos
             return;
         }
 
+        if (e.NewState != ConnectionState.Idle)
+        {
+            IsStartingInBackground = false;
+        }
+
         UpdateStateDisplay(e.NewState, e.ErrorCode, e.ErrorMessage);
         TrackSessionStats(e.NewState);
         FileTransfer?.OnHostStateChanged(e.NewState);

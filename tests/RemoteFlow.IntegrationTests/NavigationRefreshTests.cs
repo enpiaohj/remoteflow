@@ -1568,6 +1568,11 @@ public sealed class NavigationRefreshTests : IDisposable
         Assert.Equal(1, replacement.AutoReconnectAttempt);
         Assert.Same(secondTab, _main.SelectedTab);
         Assert.Equal(2, _main.Tabs.OfType<SessionTabViewModel>().Count());
+
+        // 后台建出的标签要先让视图生成，连接一开始就复位。
+        Assert.True(replacement.IsStartingInBackground);
+        await ((DroppableSession)replacement.Session).ConnectAsync();
+        Assert.False(replacement.IsStartingInBackground);
     }
 
     [Theory]
