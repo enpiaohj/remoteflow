@@ -16,6 +16,10 @@ public sealed class WindowsTerminalLookTests : IDisposable
         var start = page.IndexOf("useWindowsTerminalLook()", StringComparison.Ordinal);
         Assert.True(start > 0);
         var look = page[start..page.IndexOf("setFont(family, size)", start, StringComparison.Ordinal)];
+        Assert.Contains("THEMES.campbell", look, StringComparison.Ordinal);
+        var palette = page.IndexOf("      campbell: {", StringComparison.Ordinal);
+        Assert.True(palette > 0);
+        look += page[palette..page.IndexOf('}', palette)];
 
         // Campbell 配色（背景 / 前景 / 黄 / 亮红）、Cascadia Mono 12pt = 16px、8px 内边距、竖线光标。
         foreach (var expected in new[] { "'#0C0C0C'", "'#CCCCCC'", "'#C19C00'", "'#E74856'", "Cascadia Mono", "fontSize = 16", "padding = '8px'", "cursorStyle = 'bar'" })

@@ -1,5 +1,6 @@
 using System.Windows;
 using Microsoft.Extensions.Logging;
+using RemoteFlow.Infrastructure.Settings;
 using RemoteFlow.Presentation.ViewModels;
 using RemoteFlow.App.Views.Sessions;
 using RemoteFlow.Core.Models;
@@ -27,7 +28,8 @@ public sealed class SessionViewFactory(
     AppSettings settings,
     ThemeService theme,
     IDialogService dialogs,
-    ILoggerFactory loggerFactory) : ISessionViewFactory
+    ILoggerFactory loggerFactory,
+    JsonSettingsStore settingsStore) : ISessionViewFactory
 {
     public FrameworkElement Create(SessionTabViewModel tab) => tab.Session switch
     {
@@ -35,7 +37,7 @@ public sealed class SessionViewFactory(
 
         // SSH 与 PowerShell 远程都是字节流终端，共用一个视图。
         ITerminalSession terminal => new TerminalSessionView(
-            terminal, tab, settings, theme, dialogs, loggerFactory.CreateLogger<TerminalSessionView>()),
+            terminal, tab, settings, theme, dialogs, loggerFactory.CreateLogger<TerminalSessionView>(), settingsStore),
 
         VncSession vnc => new VncSessionView(vnc, tab, loggerFactory.CreateLogger<VncSessionView>()),
 

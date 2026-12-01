@@ -231,6 +231,8 @@
                             <TextBlock Style="{StaticResource Help.Body}" Margin="0">
                                 <Run Text="PowerShell 会话" Style="{StaticResource Help.Strong}" />
                                 <Run Text="：在 Windows 主机的右键菜单或「连接 ▾」里打开，走 WinRM（5985）。首次用 IP 连接某台电脑时，会经 Windows 管理员确认把它加入本机信任列表；已加入的主机可在 设置 →「安全」中查看和移除。" />
+                                <LineBreak />
+                                <Run Text="Windows 远程管理（WinRM）不提供交互式终端，因此 PowerShell 远程会话不支持需要交互式终端的应用程序（例如 Claude、Codex 和 Vim）。若要使用这些应用程序，请为该计算机另外创建一个 SSH 连接。" />
                             </TextBlock>
                         </StackPanel>
                     </Grid>

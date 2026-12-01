@@ -73,33 +73,38 @@ public sealed partial class SettingsPageViewModel : ObservableObject
         {
             ["dark"] = new("#1E1E1E", "#CCCCCC", new[]
             {
-                "#000000", "#CD3131", "#0DBC79", "#E5E510", "#2472C8", "#BC3FBC", "#11A8CD", "#E5E5E5",
-                "#666666", "#F14C4C", "#23D18B", "#F5F543", "#3B8EEA", "#D670D6", "#29B8DB", "#FFFFFF"
+                "#000000", "#D85E5E", "#0DBC79", "#E5E510", "#3C88DC", "#C85AC8", "#11A8CD", "#E5E5E5",
+                "#858585", "#F14C4C", "#23D18B", "#F5F543", "#3B8EEA", "#D670D6", "#29B8DB", "#FFFFFF"
             }),
             ["light"] = new("#FFFFFF", "#333333", new[]
             {
-                "#000000", "#CD3131", "#00BC00", "#949800", "#0451A5", "#BC05BC", "#0598BC", "#555555",
-                "#666666", "#CD3131", "#14CE14", "#B5BA00", "#0451A5", "#BC05BC", "#0598BC", "#A5A5A5"
+                "#000000", "#CD3131", "#008900", "#767900", "#0451A5", "#BC05BC", "#04809E", "#555555",
+                "#666666", "#CD3131", "#0D880D", "#777A00", "#0451A5", "#BC05BC", "#04809E", "#767676"
             }),
             ["darkGray"] = new("#1E1E1E", "#D4D4D4", new[]
             {
-                "#000000", "#CD3131", "#0DBC79", "#E5E510", "#2472C8", "#BC3FBC", "#11A8CD", "#E5E5E5",
-                "#666666", "#F14C4C", "#23D18B", "#F5F543", "#3B8EEA", "#D670D6", "#29B8DB", "#FFFFFF"
+                "#000000", "#D85E5E", "#0DBC79", "#E5E510", "#3C88DC", "#C85AC8", "#11A8CD", "#E5E5E5",
+                "#858585", "#F14C4C", "#23D18B", "#F5F543", "#3B8EEA", "#D670D6", "#29B8DB", "#FFFFFF"
             }),
             ["black"] = new("#000000", "#D7D7D7", new[]
             {
-                "#000000", "#CC0000", "#4E9A06", "#C4A000", "#3465A4", "#75507B", "#06989A", "#D3D7CF",
-                "#555753", "#EF2929", "#8AE234", "#FCE94F", "#729FCF", "#AD7FA8", "#34E2E2", "#EEEEEC"
+                "#000000", "#EB0000", "#4E9A06", "#C4A000", "#3D76BF", "#92649A", "#06989A", "#D3D7CF",
+                "#747671", "#EF2929", "#8AE234", "#FCE94F", "#729FCF", "#AD7FA8", "#34E2E2", "#EEEEEC"
             }),
             ["navy"] = new("#0B1B33", "#CFD8E3", new[]
             {
                 "#14283F", "#E06C75", "#98C379", "#E5C07B", "#61AFEF", "#C678DD", "#56B6C2", "#D5DAE3",
-                "#5C7080", "#FF7A85", "#A6E3A1", "#FFD580", "#79B8FF", "#D79BE0", "#6CD6DD", "#FFFFFF"
+                "#6F8698", "#FF7A85", "#A6E3A1", "#FFD580", "#79B8FF", "#D79BE0", "#6CD6DD", "#FFFFFF"
             }),
             ["solarizedDark"] = new("#002B36", "#839496", new[]
             {
-                "#073642", "#DC322F", "#859900", "#B58900", "#268BD2", "#D33682", "#2AA198", "#EEE8D5",
-                "#586E75", "#CB4B16", "#859900", "#B58900", "#268BD2", "#D33682", "#2AA198", "#FDF6E3"
+                "#073642", "#E56663", "#859900", "#B58900", "#3094DA", "#DD629D", "#2AA198", "#EEE8D5",
+                "#78929A", "#E8652E", "#859900", "#B58900", "#3094DA", "#DD629D", "#2AA198", "#FDF6E3"
+            }),
+            ["campbell"] = new("#0C0C0C", "#CCCCCC", new[]
+            {
+                "#0C0C0C", "#C50F1F", "#13A10E", "#C19C00", "#0037DA", "#881798", "#3A96DD", "#CCCCCC",
+                "#767676", "#E74856", "#16C60C", "#F9F1A5", "#3B78FF", "#B4009E", "#61D6D6", "#F2F2F2"
             }),
         };
 
@@ -330,6 +335,7 @@ public sealed partial class SettingsPageViewModel : ObservableObject
         new(SshTerminalTheme.Navy, "Navy"),
         new(SshTerminalTheme.SolarizedDark, "Solarized Dark"),
         new(SshTerminalTheme.Light, "Light"),
+        new(SshTerminalTheme.Campbell, "Campbell（Windows 终端）"),
     ];
 
     public IReadOnlyList<int> FontSizeOptions { get; } = [11, 12, 13, 14, 15, 16, 18, 20];
@@ -705,6 +711,7 @@ public sealed partial class SettingsPageViewModel : ObservableObject
             SshTerminalTheme.Navy => "navy",
             SshTerminalTheme.SolarizedDark => "solarizedDark",
             SshTerminalTheme.Light => "light",
+            SshTerminalTheme.Campbell => "campbell",
             _ => "darkGray",
         };
 

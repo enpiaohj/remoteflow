@@ -1,0 +1,34 @@
+<UserControl x:Class="RemoteFlow.App.Views.Sessions.PowerShellHintBar"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             FontFamily="{StaticResource UiFont}"
+             TextElement.Foreground="#E6E8EE">
+
+    <!--
+      PowerShell 终端固定为黑底（Windows 11 终端外观），不跟随应用深浅主题；提示条紧贴其上，
+      因此同样用固定的深色。连接过程中本条与终端一起被会话的「正在连接」遮罩盖住，连接成功后可见。
+    -->
+    <Border Background="#1F2430" BorderBrush="#353C4D" BorderThickness="0,0,0,1" Padding="14,6,10,6">
+        <DockPanel>
+            <Button x:Name="DismissButton" DockPanel.Dock="Right" Content="不再显示此消息"
+                    Margin="12,0,0,0" VerticalAlignment="Center" Focusable="False" Cursor="Hand"
+                    Foreground="#E6E8EE" FontSize="12" Click="OnDismissClick">
+                <Button.Template>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Root" CornerRadius="6" Padding="12,4" Background="#2D3446"
+                                BorderBrush="#4A536A" BorderThickness="1">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Root" Property="Background" Value="#3A4258" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Button.Template>
+            </Button>
+            <TextBlock x:Name="HintText" Foreground="#E6E8EE" FontSize="12.5" TextWrapping="Wrap" VerticalAlignment="Center"
+                       Text="PowerShell 远程处理（WinRM）不支持需要交互式终端的应用程序（例如 Claude、Codex 和 Vim）。若要使用这些应用程序，请通过 SSH 连接到此计算机。" />
+        </DockPanel>
+    </Border>
+</UserControl>

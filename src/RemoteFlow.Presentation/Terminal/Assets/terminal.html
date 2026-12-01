@@ -188,9 +188,9 @@
       dark: {
         background: '#1E1E1E', foreground: '#CCCCCC', cursor: '#FFFFFF',
         cursorAccent: '#1E1E1E', selectionBackground: '#264F78',
-        black: '#000000', red: '#CD3131', green: '#0DBC79', yellow: '#E5E510',
-        blue: '#2472C8', magenta: '#BC3FBC', cyan: '#11A8CD', white: '#E5E5E5',
-        brightBlack: '#666666', brightRed: '#F14C4C', brightGreen: '#23D18B',
+        black: '#000000', red: '#D85E5E', green: '#0DBC79', yellow: '#E5E510',
+        blue: '#3C88DC', magenta: '#C85AC8', cyan: '#11A8CD', white: '#E5E5E5',
+        brightBlack: '#858585', brightRed: '#F14C4C', brightGreen: '#23D18B',
         brightYellow: '#F5F543', brightBlue: '#3B8EEA', brightMagenta: '#D670D6',
         brightCyan: '#29B8DB', brightWhite: '#FFFFFF'
       },
@@ -199,20 +199,20 @@
       light: {
         background: '#FFFFFF', foreground: '#333333', cursor: '#333333',
         cursorAccent: '#FFFFFF', selectionBackground: '#ADD6FF',
-        black: '#000000', red: '#CD3131', green: '#00BC00', yellow: '#949800',
-        blue: '#0451A5', magenta: '#BC05BC', cyan: '#0598BC', white: '#555555',
-        brightBlack: '#666666', brightRed: '#CD3131', brightGreen: '#14CE14',
-        brightYellow: '#B5BA00', brightBlue: '#0451A5', brightMagenta: '#BC05BC',
-        brightCyan: '#0598BC', brightWhite: '#A5A5A5'
+        black: '#000000', red: '#CD3131', green: '#008900', yellow: '#767900',
+        blue: '#0451A5', magenta: '#BC05BC', cyan: '#04809E', white: '#555555',
+        brightBlack: '#666666', brightRed: '#CD3131', brightGreen: '#0D880D',
+        brightYellow: '#777A00', brightBlue: '#0451A5', brightMagenta: '#BC05BC',
+        brightCyan: '#04809E', brightWhite: '#767676'
       },
 
       // Dark Gray（默认预设，VS Code Dark+ 观感）
       darkGray: {
         background: '#1E1E1E', foreground: '#D4D4D4', cursor: '#FFFFFF',
         cursorAccent: '#1E1E1E', selectionBackground: '#264F78',
-        black: '#000000', red: '#CD3131', green: '#0DBC79', yellow: '#E5E510',
-        blue: '#2472C8', magenta: '#BC3FBC', cyan: '#11A8CD', white: '#E5E5E5',
-        brightBlack: '#666666', brightRed: '#F14C4C', brightGreen: '#23D18B',
+        black: '#000000', red: '#D85E5E', green: '#0DBC79', yellow: '#E5E510',
+        blue: '#3C88DC', magenta: '#C85AC8', cyan: '#11A8CD', white: '#E5E5E5',
+        brightBlack: '#858585', brightRed: '#F14C4C', brightGreen: '#23D18B',
         brightYellow: '#F5F543', brightBlue: '#3B8EEA', brightMagenta: '#D670D6',
         brightCyan: '#29B8DB', brightWhite: '#FFFFFF'
       },
@@ -221,9 +221,9 @@
       black: {
         background: '#000000', foreground: '#D7D7D7', cursor: '#D7D7D7',
         cursorAccent: '#000000', selectionBackground: '#404040',
-        black: '#000000', red: '#CC0000', green: '#4E9A06', yellow: '#C4A000',
-        blue: '#3465A4', magenta: '#75507B', cyan: '#06989A', white: '#D3D7CF',
-        brightBlack: '#555753', brightRed: '#EF2929', brightGreen: '#8AE234',
+        black: '#000000', red: '#EB0000', green: '#4E9A06', yellow: '#C4A000',
+        blue: '#3D76BF', magenta: '#92649A', cyan: '#06989A', white: '#D3D7CF',
+        brightBlack: '#747671', brightRed: '#EF2929', brightGreen: '#8AE234',
         brightYellow: '#FCE94F', brightBlue: '#729FCF', brightMagenta: '#AD7FA8',
         brightCyan: '#34E2E2', brightWhite: '#EEEEEC'
       },
@@ -234,7 +234,7 @@
         cursorAccent: '#0B1B33', selectionBackground: '#23406B',
         black: '#14283F', red: '#E06C75', green: '#98C379', yellow: '#E5C07B',
         blue: '#61AFEF', magenta: '#C678DD', cyan: '#56B6C2', white: '#D5DAE3',
-        brightBlack: '#5C7080', brightRed: '#FF7A85', brightGreen: '#A6E3A1',
+        brightBlack: '#6F8698', brightRed: '#FF7A85', brightGreen: '#A6E3A1',
         brightYellow: '#FFD580', brightBlue: '#79B8FF', brightMagenta: '#D79BE0',
         brightCyan: '#6CD6DD', brightWhite: '#FFFFFF'
       },
@@ -243,11 +243,22 @@
       solarizedDark: {
         background: '#002B36', foreground: '#839496', cursor: '#839496',
         cursorAccent: '#002B36', selectionBackground: '#073642',
-        black: '#073642', red: '#DC322F', green: '#859900', yellow: '#B58900',
-        blue: '#268BD2', magenta: '#D33682', cyan: '#2AA198', white: '#EEE8D5',
-        brightBlack: '#586E75', brightRed: '#CB4B16', brightGreen: '#859900',
-        brightYellow: '#B58900', brightBlue: '#268BD2', brightMagenta: '#D33682',
+        black: '#073642', red: '#E56663', green: '#859900', yellow: '#B58900',
+        blue: '#3094DA', magenta: '#DD629D', cyan: '#2AA198', white: '#EEE8D5',
+        brightBlack: '#78929A', brightRed: '#E8652E', brightGreen: '#859900',
+        brightYellow: '#B58900', brightBlue: '#3094DA', brightMagenta: '#DD629D',
         brightCyan: '#2AA198', brightWhite: '#FDF6E3'
+      },
+
+      // PowerShell 同款（Windows 11 终端的 Campbell 默认配色，原样使用，不做对比度调整）
+      campbell: {
+        background: '#0C0C0C', foreground: '#CCCCCC', cursor: '#FFFFFF',
+        cursorAccent: '#0C0C0C', selectionBackground: 'rgba(255, 255, 255, 0.30)',
+        black: '#0C0C0C', red: '#C50F1F', green: '#13A10E', yellow: '#C19C00',
+        blue: '#0037DA', magenta: '#881798', cyan: '#3A96DD', white: '#CCCCCC',
+        brightBlack: '#767676', brightRed: '#E74856', brightGreen: '#16C60C',
+        brightYellow: '#F9F1A5', brightBlue: '#3B78FF', brightMagenta: '#B4009E',
+        brightCyan: '#61D6D6', brightWhite: '#F2F2F2'
       }
     };
 
@@ -751,15 +762,7 @@
        * Cascadia Mono 不含中文字形，中文回退到雅黑。
        */
       useWindowsTerminalLook() {
-        const campbell = {
-          background: '#0C0C0C', foreground: '#CCCCCC', cursor: '#FFFFFF',
-          cursorAccent: '#0C0C0C', selectionBackground: 'rgba(255, 255, 255, 0.30)',
-          black: '#0C0C0C', red: '#C50F1F', green: '#13A10E', yellow: '#C19C00',
-          blue: '#0037DA', magenta: '#881798', cyan: '#3A96DD', white: '#CCCCCC',
-          brightBlack: '#767676', brightRed: '#E74856', brightGreen: '#16C60C',
-          brightYellow: '#F9F1A5', brightBlue: '#3B78FF', brightMagenta: '#B4009E',
-          brightCyan: '#61D6D6', brightWhite: '#F2F2F2'
-        };
+        const campbell = THEMES.campbell;
         terminal.options.theme = campbell;
         terminal.options.fontFamily = '"Cascadia Mono", Consolas, "Microsoft YaHei", monospace';
         terminal.options.fontSize = 16;

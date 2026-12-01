@@ -223,7 +223,29 @@ public sealed class AppSettings
     public string SshDefaultTerminalType { get; set; } = "xterm-256color";
 
     /// <summary>SSH 终端配色主题。默认 Dark Gray（深灰）。</summary>
-    public SshTerminalTheme SshTerminalTheme { get; set; } = SshTerminalTheme.DarkGray;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public SshTerminalTheme SshTerminalTheme
+    {
+        get => SshUsePowerShellColors ? SshTerminalTheme.Campbell : StoredSshTerminalTheme;
+        set
+        {
+            SshUsePowerShellColors = value == SshTerminalTheme.Campbell;
+            StoredSshTerminalTheme = SshUsePowerShellColors ? SshTerminalTheme.DarkGray : value;
+        }
+    }
+
+    /// <summary>
+    /// <see cref="SshTerminalTheme"/> 落盘用的值，只会是旧版本认识的主题名。旧版本读到不认识的名字会解析失败、
+    /// 整份设置回退为默认值，因此后加的主题另用开关记录（旧版本忽略未知字段，回退后看到的是 Dark Gray）。
+    /// </summary>
+    [System.Text.Json.Serialization.JsonPropertyName("SshTerminalTheme")]
+    public SshTerminalTheme StoredSshTerminalTheme { get; set; } = SshTerminalTheme.DarkGray;
+
+    /// <summary>SSH 终端使用 PowerShell 同款配色。</summary>
+    public bool SshUsePowerShellColors { get; set; }
+
+    /// <summary>已在 PowerShell 会话里关掉「不支持交互式程序」的提示条。</summary>
+    public bool PowerShellInteractiveHintDismissed { get; set; }
 
     /// <summary>多行粘贴时先确认，避免误把多行命令直接执行。</summary>
     public bool SshConfirmMultilinePaste { get; set; } = true;

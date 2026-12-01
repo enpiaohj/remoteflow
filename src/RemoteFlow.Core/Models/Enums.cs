@@ -246,5 +246,8 @@ public enum SshTerminalTheme
     SolarizedDark = 4,
 
     /// <summary>浅色。</summary>
-    Light = 5
+    Light = 5,
+
+    /// <summary>PowerShell 同款：Windows 11 终端的 Campbell 配色。不会按此名字写入设置文件，见 <c>AppSettings</c>。</summary>
+    Campbell = 6
 }

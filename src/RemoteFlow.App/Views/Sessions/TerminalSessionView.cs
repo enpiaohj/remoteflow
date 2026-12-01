@@ -9,6 +9,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 using RemoteFlow.App.Services;
+using RemoteFlow.Infrastructure.Settings;
 using RemoteFlow.Presentation.Terminal;
 using RemoteFlow.Presentation.ViewModels;
 using RemoteFlow.Core.Models;
@@ -43,6 +44,7 @@ public sealed class TerminalSessionView : ContentControl, IDisposable
     private readonly ThemeService _theme;
     private readonly IDialogService _dialogs;
     private readonly ILogger _logger;
+    private readonly JsonSettingsStore? _settingsStore;
 
     private readonly WebView2 _webView;
     private readonly DispatcherTimer _flushTimer;
@@ -64,8 +66,10 @@ public sealed class TerminalSessionView : ContentControl, IDisposable
         AppSettings settings,
         ThemeService theme,
         IDialogService dialogs,
-        ILogger logger)
+        ILogger logger,
+        JsonSettingsStore? settingsStore = null)
     {
+        _settingsStore = settingsStore;
         _session = session;
         _size = new TerminalSizeSync(session.Resize);
         _viewModel = viewModel;
@@ -81,7 +85,9 @@ public sealed class TerminalSessionView : ContentControl, IDisposable
                 ? System.Drawing.Color.FromArgb(12, 12, 12)
                 : System.Drawing.Color.FromArgb(30, 30, 30)
         };
-        Content = _webView;
+        Content = session.Kind == SessionKind.PowerShell && !settings.PowerShellInteractiveHintDismissed
+            ? WithInteractiveHint(_webView)
+            : _webView;
 
         // 视图与终端一并铺满容器，全屏时终端跟随扩展。
         HorizontalAlignment = HorizontalAlignment.Stretch;
@@ -98,6 +104,40 @@ public sealed class TerminalSessionView : ContentControl, IDisposable
         SettingsPageViewModel.SettingsSaved += OnSettingsSaved;
 
         Loaded += OnLoaded;
+    }
+
+    /// <summary>
+    /// 在终端上方放一条说明。放在终端之外而不是写进终端画面：本地写入会让画面与远端的光标位置脱节。
+    /// 与终端上下排列、互不遮挡（WebView2 无法被 WPF 元素覆盖）。
+    /// </summary>
+    private DockPanel WithInteractiveHint(UIElement terminal)
+    {
+        var bar = new PowerShellHintBar();
+        bar.Dismissed += async (_, _) =>
+        {
+            bar.Visibility = Visibility.Collapsed;
+            FocusTerminal();
+            _settings.PowerShellInteractiveHintDismissed = true;
+            if (_settingsStore is null)
+            {
+                return;
+            }
+
+            try
+            {
+                await _settingsStore.SaveAsync(_settings);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "保存「不再提示」设置失败");
+            }
+        };
+
+        var panel = new DockPanel();
+        DockPanel.SetDock(bar, Dock.Top);
+        panel.Children.Add(bar);
+        panel.Children.Add(terminal);
+        return panel;
     }
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
@@ -311,6 +351,7 @@ public sealed class TerminalSessionView : ContentControl, IDisposable
         SshTerminalTheme.Navy => "navy",
         SshTerminalTheme.SolarizedDark => "solarizedDark",
         SshTerminalTheme.Light => "light",
+        SshTerminalTheme.Campbell => "campbell",
         _ => "darkGray",
     };
 
