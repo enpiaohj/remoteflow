@@ -270,8 +270,8 @@ public sealed class ConnectionCapabilityTests : IDisposable
         Assert.All(packet.Take(6), b => Assert.Equal(0xFF, b));
         Assert.Equal([0x3C, 0x52, 0x82, 0x1A, 0x2B, 0x3C], packet.Skip(96));
         Assert.Equal(
-            IPAddress.Parse("172.16.31.255"),
-            WakeOnLanSender.DirectedBroadcast(IPAddress.Parse("172.16.20.7"), IPAddress.Parse("255.255.240.0")));
+            IPAddress.Parse("203.0.127.255"),
+            WakeOnLanSender.DirectedBroadcast(IPAddress.Parse("203.0.113.7"), IPAddress.Parse("255.255.240.0")));
     }
 
     // ── 导入 ───────────────────────────────────────────────────
