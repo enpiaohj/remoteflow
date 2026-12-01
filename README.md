@@ -386,6 +386,21 @@ macOS 数据目录：`~/Library/Application Support/RemoteFlow/`（Secret 存于
 多见于域控制器、带「登录消息」对话框等登录较慢的服务器。到 **设置 → RDP → 连接 →「连接超时（秒）」** 调大（默认 120，与 mstsc 一致，范围 10–600）。
 仍有问题时，把 **设置 → 数据与备份 →「日志级别」** 切到「调试」后再连一次，日志在数据目录的 `logs` 文件夹（不含密码），反馈时附上。
 
+**程序突然退出，想留下现场以便排查**
+
+程序自身代码出错时会自动把转储写到数据目录的 `crash-dumps` 文件夹（保留最近 3 份）。
+远程桌面控件、终端组件等原生代码直接结束进程时程序来不及处理，需要借助 Windows 错误报告。以管理员身份在 PowerShell 中运行：
+
+```powershell
+$key = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps'
+New-Item $key -Force | Out-Null
+Set-ItemProperty $key DumpFolder "$env:LOCALAPPDATA\CrashDumps" -Type ExpandString
+Set-ItemProperty $key DumpCount 3 -Type DWord
+Set-ItemProperty $key DumpType 1 -Type DWord   # 1 = 小型转储
+```
+
+此设置对本机所有应用程序生效。问题复现并取得 `%LOCALAPPDATA%\CrashDumps` 中的转储后，若该注册表项是这次新建的，可用 `Remove-Item $key` 删除；原本就有的，只恢复改动过的值。
+
 **在 Windows Server 2012 R2 等较老系统上启动报「丢失 `api-ms-win-crt-*.dll`」**
 
 系统缺少通用 C 运行库，见 [系统要求](#系统要求) 中「在较老的 Windows 上运行」一节。
