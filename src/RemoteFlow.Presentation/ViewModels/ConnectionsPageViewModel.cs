@@ -2046,12 +2046,8 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
                 await gate.WaitAsync(ct);
                 acquired = true;
 
-                // 再包一层硬超时：ProbeAsync 内部虽然也有超时，但 DNS 解析阶段未必吃得下
-                // 取消令牌（系统解析器可能一直阻塞到它自己的超时），不兜底的话这一项会
-                // 长时间停在「探测中」不动（真实反馈：超时的主机一直显示探测中）。
-                var state = await _probe
-                    .ProbeAsync(item.Host, item.Profile.Port, PresenceProbeService.DefaultTimeout, ct)
-                    .WaitAsync(PresenceProbeService.DefaultTimeout + TimeSpan.FromSeconds(1), ct);
+                var state = await _probe.ProbeAsync(
+                    item.Host, item.Profile.Port, PresenceProbeService.DefaultTimeout, ct);
 
                 // 结果 marshal 回 UI 线程；批次已取消时丢弃，保留原状态。
                 _ui.Post(() =>
@@ -2061,7 +2057,7 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
                         return;
                     }
                     item.SetProbeResult(state == PresenceState.Online);
-                    RefreshPresenceCounts();
+                    ScheduleCountRefresh();
                 });
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -2084,7 +2080,7 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
                         return;
                     }
                     item.SetProbeResult(false);
-                    RefreshPresenceCounts();
+                    ScheduleCountRefresh();
                 });
             }
             finally
@@ -2143,6 +2139,27 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
                 }
             });
         }
+    }
+
+    private bool _countRefreshPending;
+
+    /// <summary>
+    /// 批量探测时合并计数刷新：每次刷新都要遍历全部设备，逐个结果刷新的开销与设备数的平方相关。
+    /// 刷新排到界面队列末尾，期间到达的结果并入同一次。只在界面线程调用。
+    /// </summary>
+    private void ScheduleCountRefresh()
+    {
+        if (_countRefreshPending)
+        {
+            return;
+        }
+
+        _countRefreshPending = true;
+        _ui.Post(() =>
+        {
+            _countRefreshPending = false;
+            RefreshPresenceCounts();
+        });
     }
 
     /// <summary>探测完成 / 会话状态变化后同步状态栏与树计数。</summary>

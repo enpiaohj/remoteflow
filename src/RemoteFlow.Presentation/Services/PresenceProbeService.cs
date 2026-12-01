@@ -33,11 +33,23 @@ public sealed class PresenceProbeService
     /// <summary>单次探测的默认超时。</summary>
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromMilliseconds(1500);
 
+    /// <summary>超时后再宽限这么久仍未返回就强制按离线处理。</summary>
+    private static readonly TimeSpan HardTimeoutGrace = TimeSpan.FromSeconds(1);
+
     private readonly ILogger<PresenceProbeService>? _logger;
+    private readonly Func<string, int, CancellationToken, Task>? _connect;
 
     public PresenceProbeService(ILogger<PresenceProbeService>? logger = null)
+        : this(logger, null)
+    {
+    }
+
+    /// <summary>测试用：替换实际的连接动作。</summary>
+    internal PresenceProbeService(
+        ILogger<PresenceProbeService>? logger, Func<string, int, CancellationToken, Task>? connect)
     {
         _logger = logger;
+        _connect = connect;
     }
 
     /// <summary>
@@ -52,7 +64,13 @@ public sealed class PresenceProbeService
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeoutCts.CancelAfter(timeout);
 
-            await client.ConnectAsync(host, port, timeoutCts.Token);
+            var connecting = _connect is null
+                ? client.ConnectAsync(host, port, timeoutCts.Token).AsTask()
+                : _connect(host, port, timeoutCts.Token);
+
+            // 名字解析阶段未必响应取消令牌（系统解析器可能阻塞到它自己的超时），再加一层硬超时，
+            // 否则这一项会长时间停在「探测中」并占着批量探测的并发名额。
+            await connecting.WaitAsync(timeout + HardTimeoutGrace, ct);
             return PresenceState.Online;
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)

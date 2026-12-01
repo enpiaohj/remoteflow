@@ -39,7 +39,9 @@ public sealed class RemoteFlowDatabase
         {
             DataSource = databasePath,
             Mode = SqliteOpenMode.ReadWriteCreate,
-            Cache = SqliteCacheMode.Shared,
+            // 不用共享缓存：它与 WAL 混用时会产生不受 busy_timeout 控制的「表已锁定」，
+            // 并让读取被写事务挡住；独立缓存下 WAL 的读取不受写入影响。
+            Cache = SqliteCacheMode.Private,
             Pooling = true
         }.ToString();
     }
@@ -53,7 +55,8 @@ public sealed class RemoteFlowDatabase
         using var pragma = connection.CreateCommand();
         // WAL：提升并发读写能力，并让非正常退出后的数据库保持可恢复。
         // foreign_keys：确保 connection_tags 等关联表的级联约束真正生效。
-        pragma.CommandText = "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;";
+        // busy_timeout 放最前：后面的 journal_mode 在数据库被占用时也能按它等待。
+        pragma.CommandText = "PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;";
         pragma.ExecuteNonQuery();
 
         return connection;
@@ -133,15 +136,19 @@ public sealed class RemoteFlowDatabase
     {
         using var check = connection.CreateCommand();
         check.CommandText = "SELECT COUNT(*) FROM pragma_table_info('connection_history') WHERE name = 'session_kind';";
-        if (Convert.ToInt32(check.ExecuteScalar()) > 0)
+        if (Convert.ToInt32(check.ExecuteScalar()) == 0)
         {
-            return;
+            using var alter = connection.CreateCommand();
+            alter.CommandText = "ALTER TABLE connection_history ADD COLUMN session_kind INTEGER NOT NULL DEFAULT 0;";
+            alter.ExecuteNonQuery();
+            _logger.LogInformation("已为连接历史补充会话种类列");
         }
 
-        using var alter = connection.CreateCommand();
-        alter.CommandText = "ALTER TABLE connection_history ADD COLUMN session_kind INTEGER NOT NULL DEFAULT 0;";
-        alter.ExecuteNonQuery();
-        _logger.LogInformation("已为连接历史补充会话种类列");
+        // 按连接查询 / 计数历史用。索引对旧版本透明，同样不提升 user_version。
+        using var index = connection.CreateCommand();
+        index.CommandText =
+            "CREATE INDEX IF NOT EXISTS idx_history_connection ON connection_history(connection_id, started_at DESC);";
+        index.ExecuteNonQuery();
     }
 
     /// <summary>

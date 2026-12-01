@@ -185,7 +185,12 @@ public sealed class SqliteHistoryRepository(RemoteFlowDatabase database) : IHist
         return entries;
     }
 
-    public async Task AddAsync(ConnectionHistoryEntry entry, CancellationToken ct = default)
+    // 历史写入发生在会话状态变化时（常在界面线程上触发）。Microsoft.Data.Sqlite 的异步方法实为同步执行，
+    // 另一处正在写库时这里要排队等锁，因此放到后台线程。
+    public Task AddAsync(ConnectionHistoryEntry entry, CancellationToken ct = default)
+        => Task.Run(() => AddCoreAsync(entry, ct), ct);
+
+    private async Task AddCoreAsync(ConnectionHistoryEntry entry, CancellationToken ct)
     {
         await using var connection = database.OpenConnection();
         await using var command = connection.CreateCommand();
@@ -208,8 +213,12 @@ public sealed class SqliteHistoryRepository(RemoteFlowDatabase database) : IHist
         await command.ExecuteNonQueryAsync(ct);
     }
 
-    public async Task CompleteAsync(
+    public Task CompleteAsync(
         Guid entryId, DateTimeOffset endedAt, ConnectionResult result, ConnectionErrorCode errorCode, CancellationToken ct = default)
+        => Task.Run(() => CompleteCoreAsync(entryId, endedAt, result, errorCode, ct), ct);
+
+    private async Task CompleteCoreAsync(
+        Guid entryId, DateTimeOffset endedAt, ConnectionResult result, ConnectionErrorCode errorCode, CancellationToken ct)
     {
         await using var connection = database.OpenConnection();
         await using var command = connection.CreateCommand();
