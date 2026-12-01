@@ -170,11 +170,17 @@ public sealed partial class TerminalSessionView : ContentControl, IDisposable
         {
             _logger.LogError(ex, "初始化终端失败：{ConnectionName}", _session.Profile.Name);
 
-            _viewModel.InterruptionMessage =
-                "终端组件初始化失败。请确认本机已安装 Microsoft Edge WebView2 运行时。";
+            _viewModel.InterruptionMessage = DescribeInitializationFailure(ex);
             _viewModel.IsInterrupted = true;
         }
     }
+
+    /// <summary>只有确实缺少运行时才让用户去安装；其他失败给出实际原因，避免引向错误的方向。</summary>
+    internal static string DescribeInitializationFailure(Exception ex)
+        => ex is WebView2RuntimeNotFoundException
+            ? "此计算机未安装 Microsoft Edge WebView2 运行时，SSH 终端无法显示。"
+              + "请安装“常青版独立安装程序（x64）”后重新连接：https://developer.microsoft.com/microsoft-edge/webview2/"
+            : $"终端组件初始化失败：{ex.Message.Trim()}（错误 0x{ex.HResult:X8}）。详细信息见日志。";
 
     private async Task InitializeWebViewAsync()
     {

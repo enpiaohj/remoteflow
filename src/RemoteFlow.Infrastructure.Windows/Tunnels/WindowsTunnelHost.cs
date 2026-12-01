@@ -16,9 +16,28 @@ public sealed class WindowsTunnelHost(ILogger<WindowsTunnelHost> logger) : ILoca
 
     private static string System32 => Environment.GetFolderPath(Environment.SpecialFolder.System);
 
-    internal static string SshPath => Path.Combine(System32, @"OpenSSH\ssh.exe");
+    /// <summary>
+    /// 依次查找系统自带的 OpenSSH 客户端和手动安装在 <c>Program Files\OpenSSH</c> 的版本
+    /// （Windows Server 2016 等系统不自带）。只认这两个普通用户改写不了的目录，不按 PATH 查找：
+    /// 找到的程序会被注册为开机运行的服务。
+    /// </summary>
+    internal static string ResolveOpenSshDirectory(IEnumerable<string> candidates, Func<string, bool> fileExists)
+    {
+        var list = candidates.ToList();
+        return list.FirstOrDefault(d => fileExists(Path.Combine(d, "ssh.exe")) && fileExists(Path.Combine(d, "ssh-keygen.exe")))
+               ?? list[0];
+    }
 
-    private static string KeyGenPath => Path.Combine(System32, @"OpenSSH\ssh-keygen.exe");
+    private static string OpenSshDirectory => ResolveOpenSshDirectory(
+        [
+            Path.Combine(System32, "OpenSSH"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "OpenSSH"),
+        ],
+        File.Exists);
+
+    internal static string SshPath => Path.Combine(OpenSshDirectory, "ssh.exe");
+
+    private static string KeyGenPath => Path.Combine(OpenSshDirectory, "ssh-keygen.exe");
 
     private static string PowerShellPath => Path.Combine(System32, @"WindowsPowerShell\v1.0\powershell.exe");
 
@@ -28,7 +47,8 @@ public sealed class WindowsTunnelHost(ILogger<WindowsTunnelHost> logger) : ILoca
     public string? CheckAvailability()
         => File.Exists(SshPath) && File.Exists(KeyGenPath)
             ? null
-            : "本机没有 OpenSSH 客户端。请在 Windows“设置 → 系统 → 可选功能”中添加“OpenSSH 客户端”。";
+            : "本机没有找到 OpenSSH 客户端。Windows 10 1809、Windows Server 2019 及更高版本：在“设置”的“可选功能”中添加“OpenSSH 客户端”。"
+              + "Windows Server 2016 等更早的系统：从微软 Win32-OpenSSH 项目的发布页下载，解压到 Program Files 下的 OpenSSH 文件夹，然后重新打开本页。";
 
     public async Task<ITunnelKey> CreateKeyAsync(CancellationToken cancellationToken)
     {

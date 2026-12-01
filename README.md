@@ -103,6 +103,8 @@ ViewModel（`RemoteFlow.Core` + `RemoteFlow.Presentation`），各自用平台�
   [Visual C++ 2015–2022 可再发行组件（x64）](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)；
   Windows Server 2012 R2 上这些更新另有前置更新，以微软官方说明为准。
 - .NET 10 对 Windows Server 2012 R2 是否仍在官方支持范围内未能确认，补完运行库后若仍无法启动，请以微软 .NET 10 系统要求为准。
+- **Windows Server 2016**：不自带 WebView2 运行时，使用 SSH 终端前需安装[常青版独立安装程序（x64）](https://developer.microsoft.com/microsoft-edge/webview2/)。
+  它也不自带 OpenSSH 客户端；使用“反向隧道”前需从微软 [Win32-OpenSSH](https://github.com/PowerShell/Win32-OpenSSH/releases) 下载并解压到 `C:\Program Files\OpenSSH`。
 - WebView2 常青版运行时已不再支持 Windows Server 2012 R2 等较老系统，在这类系统上 **SSH 终端可能无法使用**；
   RDP / VNC 不依赖 WebView2。
 - 界面图标自 v0.27.9 起全部是内置矢量图标，不再依赖 Windows 10/11 自带的 Segoe 图标字体（此前在 2012 R2 上会显示成方块）。

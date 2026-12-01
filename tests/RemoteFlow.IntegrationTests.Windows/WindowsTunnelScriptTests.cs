@@ -157,6 +157,28 @@ public sealed class WindowsTunnelScriptTests
     }
 
     [Theory]
+    [InlineData(new[] { @"C:\sys", @"C:\pf" }, @"C:\sys")]
+    [InlineData(new[] { @"C:\pf" }, @"C:\pf")]
+    [InlineData(new string[0], @"C:\sys")]
+    public void 优先用系统自带OpenSSH_其次用ProgramFiles里的(string[] installed, string expected)
+        => Assert.Equal(expected, WindowsTunnelHost.ResolveOpenSshDirectory(
+            [@"C:\sys", @"C:\pf"], file => installed.Contains(Path.GetDirectoryName(file))));
+
+    [Fact]
+    public void 终端初始化失败只在缺少运行时时让用户安装运行时()
+    {
+        var missing = RemoteFlow.App.Views.Sessions.TerminalSessionView.DescribeInitializationFailure(
+            new Microsoft.Web.WebView2.Core.WebView2RuntimeNotFoundException());
+        var other = RemoteFlow.App.Views.Sessions.TerminalSessionView.DescribeInitializationFailure(
+            new UnauthorizedAccessException("拒绝访问。"));
+
+        Assert.Contains("未安装", missing, StringComparison.Ordinal);
+        Assert.DoesNotContain("未安装", other, StringComparison.Ordinal);
+        Assert.Contains("拒绝访问。", other, StringComparison.Ordinal);
+        Assert.Contains("0x80070005", other, StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData("missing", LocalTunnelState.NotInstalled)]
     [InlineData("1", LocalTunnelState.Stopped)]
     [InlineData("3\r\n", LocalTunnelState.Waiting)]
