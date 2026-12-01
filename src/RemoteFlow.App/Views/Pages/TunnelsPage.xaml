@@ -14,6 +14,20 @@
     <UserControl.Resources>
         <conv:BoolToVisibilityConverter x:Key="BoolToVisibility" />
         <conv:ResourceKeyToBrushConverter x:Key="KeyToBrush" />
+
+
+        <Style x:Key="Tunnel.NodeTile" TargetType="Border">
+            <Setter Property="Width" Value="68" />
+            <Setter Property="Height" Value="68" />
+            <Setter Property="CornerRadius" Value="18" />
+            <Setter Property="HorizontalAlignment" Value="Center" />
+            <Setter Property="Background" Value="{DynamicResource Bg.Subtle}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Stroke.Subtle}" />
+            <Setter Property="BorderThickness" Value="1" />
+        </Style>
+        <Style x:Key="Tunnel.StepCard" TargetType="Border" BasedOn="{StaticResource Surface.Card}">
+            <Setter Property="Padding" Value="16,14" />
+        </Style>
     </UserControl.Resources>
 
     <Grid Margin="16,10,16,0" UseLayoutRounding="True">
@@ -42,6 +56,7 @@
         <!-- 说明与进行中提示 -->
         <StackPanel Grid.Row="1">
             <TextBlock Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,0,0,10"
+                       Visibility="{Binding HasItems, Converter={StaticResource BoolToVisibility}}"
                        Text="让这台内网计算机主动连到一台你能从外部访问的 SSH 服务器，把内网服务发布到服务器的本机端口（只监听 127.0.0.1）。访问时，在外部计算机上新建连接：主机填 127.0.0.1，端口填中转端口，在“网络”页签把该服务器选为跳转主机。中转服务器须为 Linux（OpenSSH 7.8 或更高版本）。请先确认你所在网络的管理规定允许这样做。" />
             <Border Background="{DynamicResource Bg.Subtle}" CornerRadius="6" Padding="12,10" Margin="0,0,0,10"
                     Visibility="{Binding HasUnavailableReason, Converter={StaticResource BoolToVisibility}}">
@@ -56,13 +71,126 @@
             </Border>
         </StackPanel>
 
-        <!-- 空状态 -->
-        <StackPanel Grid.Row="2" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="460"
-                    Visibility="{Binding IsEmpty, Converter={StaticResource BoolToVisibility}}">
-            <TextBlock Text="还没有反向隧道" Style="{StaticResource Text.SectionTitle}" HorizontalAlignment="Center" />
-            <TextBlock Style="{StaticResource Text.Caption}" TextWrapping="Wrap" TextAlignment="Center" Margin="0,10,0,0"
-                       Text="先在连接工作台中建立中转服务器的 SSH 连接并保存凭据，再点右上角的“新建隧道”。" />
-        </StackPanel>
+        <!-- 空状态：链路示意（两个箭头都指向中转服务器，说明连接由谁发起）+ 三步上手。
+             开始操作只用页头的“新建隧道”，这里不再放第二个同样的按钮。 -->
+        <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                      Visibility="{Binding IsEmpty, Converter={StaticResource BoolToVisibility}}">
+            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="780" Margin="12,24">
+                <TextBlock Text="在外面访问内网服务" FontSize="22" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                <TextBlock Style="{StaticResource Text.Caption}" FontSize="13" TextWrapping="Wrap" TextAlignment="Center"
+                           HorizontalAlignment="Center" Margin="0,8,0,0"
+                           Text="内网计算机主动连到中转服务器并发布服务；内网不需要开放任何入站端口。" />
+
+                <Border Style="{StaticResource Surface.Card}" Padding="24,24,24,20" Margin="0,24,0,0">
+                    <Viewbox StretchDirection="DownOnly">
+                        <Grid Width="700">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="150" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="150" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="150" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" HorizontalAlignment="Center">
+                                <Border Style="{StaticResource Tunnel.NodeTile}">
+                                    <Image Style="{StaticResource DeviceIcon.Image}" Width="40" Height="40" Source="{StaticResource DeviceIcon.WindowsPc}" />
+                                </Border>
+                                <TextBlock Text="内网计算机" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,10,0,0" />
+                                <TextBlock Text="在这里安装隧道服务" Style="{StaticResource Text.Caption}" HorizontalAlignment="Center"
+                                           TextAlignment="Center" TextWrapping="Wrap" Margin="0,3,0,0" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" VerticalAlignment="Top" Margin="0,9,0,0">
+                                <TextBlock Text="主动连出" FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Center"
+                                           Foreground="{DynamicResource Brand.Default}" />
+                                <Grid Width="112" Height="18" Margin="0,5,0,5">
+                                    <Path Data="M2,9 H104" Stroke="{DynamicResource Brand.Default}" StrokeThickness="1.6"
+                                          StrokeDashArray="3,3" Opacity="0.7" />
+                                    <Path Data="M98,2 L110,9 L98,16" Stroke="{DynamicResource Brand.Default}" StrokeThickness="2"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+                                </Grid>
+                                <TextBlock Text="反向隧道" Style="{StaticResource Text.Caption}" HorizontalAlignment="Center" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="2" HorizontalAlignment="Center">
+                                <Border Style="{StaticResource Tunnel.NodeTile}">
+                                    <Image Style="{StaticResource DeviceIcon.Image}" Width="40" Height="40" Source="{StaticResource DeviceIcon.Linux}" />
+                                </Border>
+                                <TextBlock Text="中转服务器" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,10,0,0" />
+                                <TextBlock Text="服务只监听 127.0.0.1" Style="{StaticResource Text.Caption}" HorizontalAlignment="Center"
+                                           TextAlignment="Center" TextWrapping="Wrap" Margin="0,3,0,0" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="3" VerticalAlignment="Top" Margin="0,9,0,0">
+                                <TextBlock Text="跳转主机" FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Center"
+                                           Foreground="{DynamicResource Brand.Default}" />
+                                <Grid Width="112" Height="18" Margin="0,5,0,5">
+                                    <Path Data="M8,9 H110" Stroke="{DynamicResource Brand.Default}" StrokeThickness="1.6"
+                                          StrokeDashArray="3,3" Opacity="0.7" />
+                                    <Path Data="M14,2 L2,9 L14,16" Stroke="{DynamicResource Brand.Default}" StrokeThickness="2"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+                                </Grid>
+                                <TextBlock Text="登录后访问" Style="{StaticResource Text.Caption}" HorizontalAlignment="Center" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="4" HorizontalAlignment="Center">
+                                <Border Style="{StaticResource Tunnel.NodeTile}">
+                                    <Image Style="{StaticResource DeviceIcon.Image}" Width="40" Height="40" Source="{StaticResource DeviceIcon.Display}" />
+                                </Border>
+                                <TextBlock Text="外部计算机" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,10,0,0" />
+                                <TextBlock Text="主机填 127.0.0.1" Style="{StaticResource Text.Caption}" HorizontalAlignment="Center"
+                                           TextAlignment="Center" TextWrapping="Wrap" Margin="0,3,0,0" />
+                            </StackPanel>
+                        </Grid>
+                    </Viewbox>
+                </Border>
+
+                <Grid Margin="0,14,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="12" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="12" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                        <Border Grid.Column="0" Style="{StaticResource Tunnel.StepCard}">
+                            <StackPanel>
+                                <Border Width="22" Height="22" CornerRadius="11" HorizontalAlignment="Left"
+                                        Background="{DynamicResource Brand.Default}">
+                                    <TextBlock Text="1" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center"
+                                               VerticalAlignment="Center" Foreground="{DynamicResource Text.OnAccent}" />
+                                </Border>
+                                <TextBlock Text="准备中转服务器" FontSize="13" FontWeight="SemiBold" Margin="0,10,0,0" TextWrapping="Wrap" />
+                                <TextBlock Text="在连接工作台为它新建 SSH 连接并保存凭据。" Style="{StaticResource Text.Caption}" Margin="0,5,0,0"
+                                           TextWrapping="Wrap" LineHeight="18" />
+                            </StackPanel>
+                        </Border>
+                        <Border Grid.Column="2" Style="{StaticResource Tunnel.StepCard}">
+                            <StackPanel>
+                                <Border Width="22" Height="22" CornerRadius="11" HorizontalAlignment="Left"
+                                        Background="{DynamicResource Brand.Default}">
+                                    <TextBlock Text="2" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center"
+                                               VerticalAlignment="Center" Foreground="{DynamicResource Text.OnAccent}" />
+                                </Border>
+                                <TextBlock Text="新建隧道" FontSize="13" FontWeight="SemiBold" Margin="0,10,0,0" TextWrapping="Wrap" />
+                                <TextBlock Text="点右上角“新建隧道”，选择要发布的服务，例如远程桌面。" Style="{StaticResource Text.Caption}" Margin="0,5,0,0"
+                                           TextWrapping="Wrap" LineHeight="18" />
+                            </StackPanel>
+                        </Border>
+                        <Border Grid.Column="4" Style="{StaticResource Tunnel.StepCard}">
+                            <StackPanel>
+                                <Border Width="22" Height="22" CornerRadius="11" HorizontalAlignment="Left"
+                                        Background="{DynamicResource Brand.Default}">
+                                    <TextBlock Text="3" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center"
+                                               VerticalAlignment="Center" Foreground="{DynamicResource Text.OnAccent}" />
+                                </Border>
+                                <TextBlock Text="安装服务" FontSize="13" FontWeight="SemiBold" Margin="0,10,0,0" TextWrapping="Wrap" />
+                                <TextBlock Text="安装为系统服务，开机自动运行，断开后自动重连。" Style="{StaticResource Text.Caption}" Margin="0,5,0,0"
+                                           TextWrapping="Wrap" LineHeight="18" />
+                            </StackPanel>
+                        </Border>
+                </Grid>
+
+                <TextBlock Style="{StaticResource Text.Caption}" TextWrapping="Wrap" TextAlignment="Center" Margin="0,18,0,0"
+                           Text="中转服务器须为 Linux（OpenSSH 7.8 或更高版本）。请先确认你所在网络的管理规定允许这样做。" />
+            </StackPanel>
+        </ScrollViewer>
 
         <!-- 没有隧道时整个列表区域收起，不盖在空状态提示上 -->
         <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto"
