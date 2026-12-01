@@ -86,7 +86,7 @@ ViewModel（`RemoteFlow.Core` + `RemoteFlow.Presentation`），各自用平台�
 | | Windows | macOS |
 | --- | --- | --- |
 | 系统 | **Windows 11，x64**（开发与验证环境）；Windows 10 / Windows Server 未做系统验证，见下方说明 | macOS 13+ |
-| 运行时 | 无需另装 .NET（单文件、自包含）；体积约 75 MB | 见 [macOS 构建说明](#构建与运行macos) |
+| 运行时 | 无需另装 .NET（单文件、自包含）；EXE 约 197 MB（zip 约 84 MB） | 见 [macOS 构建说明](#构建与运行macos) |
 | SSH 终端 | 需要 [Microsoft Edge WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/)（Windows 11 通常已内置） | 系统自带 WKWebView |
 | RDP | 使用系统自带的 `mstscax.dll`（远程桌面客户端组件） | 内嵌 FreeRDP |
 | 玻璃外观 | 亚克力 / 云母需要 Windows 11 22H2+；不满足或系统关闭透明效果时显示为纯色，不影响功能 | — |
