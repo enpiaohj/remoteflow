@@ -45,6 +45,8 @@
 
   <!-- 发布配置：win-x64 Self-contained 单文件 -->
   <PropertyGroup>
+    <!-- 自定义入口：隧道服务模式要在创建任何界面之前分流（见 Program.cs） -->
+    <StartupObject>RemoteFlow.App.Program</StartupObject>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>true</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>

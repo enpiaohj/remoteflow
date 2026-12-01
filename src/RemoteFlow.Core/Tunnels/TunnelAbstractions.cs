@@ -88,6 +88,9 @@ public enum LocalTunnelState
     /// <summary>已安装但被停止。</summary>
     Stopped,
 
+    /// <summary>早期开发版用计划任务安装的，需要重新安装为系统服务。</summary>
+    LegacyTask,
+
     Unknown
 }
 

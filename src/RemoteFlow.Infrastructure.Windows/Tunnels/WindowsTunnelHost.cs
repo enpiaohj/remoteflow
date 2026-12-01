@@ -1,7 +1,9 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Security.AccessControl;
+using System.Security.Cryptography;
 using System.Security.Principal;
+using System.ServiceProcess;
 using System.Text;
 using Microsoft.Extensions.Logging;
 using RemoteFlow.Core.Tunnels;
@@ -41,8 +43,11 @@ public sealed class WindowsTunnelHost(ILogger<WindowsTunnelHost> logger) : ILoca
 
     private static string PowerShellPath => Path.Combine(System32, @"WindowsPowerShell\v1.0\powershell.exe");
 
-    private static string Root => Path.Combine(
+    internal static string Root => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "RemoteFlow", "Tunnels");
+
+    private static string BinariesDirectory => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "RemoteFlow", "TunnelService");
 
     public string? CheckAvailability()
         => File.Exists(SshPath) && File.Exists(KeyGenPath)
@@ -129,14 +134,31 @@ public sealed class WindowsTunnelHost(ILogger<WindowsTunnelHost> logger) : ILoca
         }
     }
 
-    public Task<LocalTunnelResult> InstallAsync(LocalTunnelSpec spec, ITunnelKey key, CancellationToken cancellationToken)
-        => RunElevatedAsync(
-            WindowsTunnelScripts.BuildInstallScript(spec, Root, SshPath, key.PrivateKeyPath),
-            "安装", spec.ShortId, cancellationToken);
+    public async Task<LocalTunnelResult> InstallAsync(
+        LocalTunnelSpec spec, ITunnelKey key, CancellationToken cancellationToken)
+    {
+        // 服务运行的是本程序的副本，只有单文件发布版复制过去就能运行。
+        var executable = Environment.ProcessPath;
+        if (executable is null || File.Exists(Path.ChangeExtension(executable, ".dll")))
+        {
+            return new LocalTunnelResult(LocalTunnelOutcome.Failed, "当前不是单文件发布版，无法安装为系统服务。请使用发布的 EXE。");
+        }
+
+        string hash;
+        await using (var stream = new FileStream(executable, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        {
+            hash = Convert.ToHexString(await SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false));
+        }
+
+        return await RunElevatedAsync(
+            WindowsTunnelScripts.BuildInstallScript(
+                spec, Root, BinariesDirectory, SshPath, key.PrivateKeyPath, executable, hash),
+            "安装", spec.ShortId, cancellationToken).ConfigureAwait(false);
+    }
 
     public Task<LocalTunnelResult> UninstallAsync(string shortId, CancellationToken cancellationToken)
         => RunElevatedAsync(
-            WindowsTunnelScripts.BuildUninstallScript(shortId, Root), "卸载", shortId, cancellationToken);
+            WindowsTunnelScripts.BuildUninstallScript(shortId, Root, BinariesDirectory), "卸载", shortId, cancellationToken);
 
     public Task<LocalTunnelResult> SetRunningAsync(string shortId, bool running, CancellationToken cancellationToken)
         => RunElevatedAsync(
@@ -197,57 +219,64 @@ public sealed class WindowsTunnelHost(ILogger<WindowsTunnelHost> logger) : ILoca
 
     public async Task<LocalTunnelStatus> GetStatusAsync(string shortId, CancellationToken cancellationToken)
     {
-        var name = WindowsTunnelScripts.TaskName(shortId);
-        var script =
-            "$ErrorActionPreference = 'Stop'\n" +
-            "$service = New-Object -ComObject Schedule.Service; $service.Connect()\n" +
-            $"try {{ $task = $service.GetFolder('\\{WindowsTunnelScripts.TaskFolder}').GetTask('{name}') }} " +
-            "catch [System.IO.FileNotFoundException] { 'missing'; exit 0 } " +
-            "catch { if ($_.Exception.HResult -eq -2147024894 -or \"$($_.Exception.InnerException.HResult)\" -eq '-2147024894') { 'missing'; exit 0 } 'unknown'; exit 0 }\n" +
-            "[int]$task.State";
-        var start = new ProcessStartInfo(PowerShellPath)
+        var name = WindowsTunnelScripts.ServiceName(shortId);
+        var state = QueryService(name)
+                    ?? (await HasLegacyTaskAsync(name, cancellationToken).ConfigureAwait(false)
+                        ? LocalTunnelState.LegacyTask
+                        : LocalTunnelState.NotInstalled);
+        return new LocalTunnelStatus(
+            state, state == LocalTunnelState.NotInstalled ? string.Empty : ReadLogTail(shortId));
+    }
+
+    /// <summary>普通用户即可查询服务状态；服务不存在返回 null。</summary>
+    private static LocalTunnelState? QueryService(string name)
+    {
+        try
+        {
+            using var service = new ServiceController(name);
+            return MapState(service.Status, service.StartType);
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    internal static LocalTunnelState MapState(ServiceControllerStatus status, ServiceStartMode startType) => status switch
+    {
+        ServiceControllerStatus.Running => LocalTunnelState.Running,
+        ServiceControllerStatus.StartPending or ServiceControllerStatus.ContinuePending => LocalTunnelState.Waiting,
+        // 停着但仍是自动启动：服务异常退出，等系统按恢复策略拉起。
+        _ when startType == ServiceStartMode.Disabled || status == ServiceControllerStatus.StopPending => LocalTunnelState.Stopped,
+        ServiceControllerStatus.Stopped => LocalTunnelState.Stopped,
+        _ => LocalTunnelState.Unknown
+    };
+
+    private static async Task<bool> HasLegacyTaskAsync(string name, CancellationToken ct)
+    {
+        var start = new ProcessStartInfo(Path.Combine(System32, "schtasks.exe"))
         {
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true
         };
-        foreach (var argument in new[]
-        {
-            "-NoProfile", "-NonInteractive", "-EncodedCommand",
-            Convert.ToBase64String(Encoding.Unicode.GetBytes(script))
-        })
+        foreach (var argument in new[] { "/Query", "/TN", $@"\{WindowsTunnelScripts.TaskFolder}\{name}" })
         {
             start.ArgumentList.Add(argument);
         }
 
-        var (code, output, _) = await RunAsync(start, cancellationToken).ConfigureAwait(false);
-        var state = code == 0 ? ParseState(output) : LocalTunnelState.Unknown;
-        return new LocalTunnelStatus(
-            state, state == LocalTunnelState.NotInstalled ? string.Empty : ReadLogTail(shortId));
+        var (code, _, _) = await RunAsync(start, ct).ConfigureAwait(false);
+        return code == 0;
     }
 
-    /// <summary>计划任务状态值：1 已禁用，2 排队，3 就绪（当前没在运行），4 正在运行。</summary>
-    internal static LocalTunnelState ParseState(string output) => output.Trim() switch
-    {
-        "missing" => LocalTunnelState.NotInstalled,
-        "1" => LocalTunnelState.Stopped,
-        "2" or "3" => LocalTunnelState.Waiting,
-        "4" => LocalTunnelState.Running,
-        _ => LocalTunnelState.Unknown
-    };
-
-    /// <summary>
-    /// Windows 版 <c>ssh.exe</c> 运行期间独占 <c>-E</c> 指定的日志文件，此时读不到、返回空；
-    /// 需要看日志的情形是连接失败，进程那时已经退出。
-    /// </summary>
     private static string ReadLogTail(string shortId)
     {
-        var path = Path.Combine(Root, WindowsTunnelScripts.RequireShortId(shortId), "logs", "ssh.log");
+        var path = Path.Combine(Root, WindowsTunnelScripts.RequireShortId(shortId), "logs", "service.log");
         try
         {
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            // 只读末尾一段：服务长期连不上时日志会一直增长。
+            // 只读末尾一段。
             stream.Seek(-Math.Min(stream.Length, 8192), SeekOrigin.End);
             using var reader = new StreamReader(stream);
             var lines = reader.ReadToEnd().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);

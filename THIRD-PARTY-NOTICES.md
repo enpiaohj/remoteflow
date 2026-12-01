@@ -19,6 +19,7 @@ RemoteFlow 按GPL-3.0 许可证发布。本文件列出随源码分发 / 运行�
 | Community.MarcusW.VncClient | 2.0.7 | MIT | VNC 协议 |
 | Microsoft.Web.WebView2 | 1.0.4191.47 | MIT | SSH 终端宿主（xterm.js） |
 | System.Security.Cryptography.ProtectedData | 10.0.11 | MIT | Windows DPAPI 凭据保护 |
+| System.ServiceProcess.ServiceController | 10.0.11 | MIT | 反向隧道的 Windows 系统服务与状态查询 |
 
 ## Windows 平台
 

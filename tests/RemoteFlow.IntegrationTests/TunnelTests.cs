@@ -320,7 +320,7 @@ public sealed class TunnelTests : IDisposable
         Assert.Contains("remoteflow-tunnel:" + tunnel.ShortId, removed.Message, StringComparison.Ordinal);
     }
 
-    // ── 编辑器与访问连接 ───────────────────────────────────────
+    // ── 编辑器 ─────────────────────────────────────────────────
 
     [Fact]
     public void 编辑器只列直接连接的SSH_建议端口不重复()
@@ -347,23 +347,6 @@ public sealed class TunnelTests : IDisposable
         var built = editor.Build();
         Assert.Equal("办公室", built!.Name);
         Assert.Equal("pc01", built.Forwards[0].TargetHost);
-    }
-
-    [Fact]
-    public void 访问连接按默认端口推断协议_经中转服务器跳转_已有的跳过()
-    {
-        var tunnel = Sample();
-        tunnel.Forwards.Add(new TunnelForward { ListenPort = 10443, TargetHost = "web", TargetPort = 443 });
-        var existing = new ConnectionProfile { Host = "127.0.0.1", Port = 10022, Protocol = ProtocolType.Ssh };
-        existing.Network.JumpConnectionId = tunnel.RelayConnectionId;
-
-        var (created, skipped) = TunnelsPageViewModel.BuildAccessConnections(tunnel, [existing]);
-
-        var profile = Assert.Single(created);
-        Assert.Equal((ProtocolType.Rdp, "127.0.0.1", 13389), (profile.Protocol, profile.Host, profile.Port));
-        Assert.Equal(tunnel.RelayConnectionId, profile.Network.JumpConnectionId);
-        Assert.Equal("pc01.corp.example:3389", profile.Name);
-        Assert.Equal(2, skipped.Count);
     }
 
     // ── 替身 ───────────────────────────────────────────────────

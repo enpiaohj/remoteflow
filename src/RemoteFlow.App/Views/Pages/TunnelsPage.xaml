@@ -42,7 +42,7 @@
         <!-- 说明与进行中提示 -->
         <StackPanel Grid.Row="1">
             <TextBlock Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,0,0,10"
-                       Text="让这台内网计算机主动连到一台你能从外部访问的 SSH 服务器，把内网服务发布到服务器的本机端口（只监听 127.0.0.1）。在外部计算机上，把该服务器设为跳转主机即可访问。中转服务器须为 Linux（OpenSSH 7.8 或更高版本）。请先确认你所在网络的管理规定允许这样做。" />
+                       Text="让这台内网计算机主动连到一台你能从外部访问的 SSH 服务器，把内网服务发布到服务器的本机端口（只监听 127.0.0.1）。访问时，在外部计算机上新建连接：主机填 127.0.0.1，端口填中转端口，在“网络”页签把该服务器选为跳转主机。中转服务器须为 Linux（OpenSSH 7.8 或更高版本）。请先确认你所在网络的管理规定允许这样做。" />
             <Border Background="{DynamicResource Bg.Subtle}" CornerRadius="6" Padding="12,10" Margin="0,0,0,10"
                     Visibility="{Binding HasUnavailableReason, Converter={StaticResource BoolToVisibility}}">
                 <TextBlock Text="{Binding UnavailableReason}" TextWrapping="Wrap" Foreground="{DynamicResource Status.Warning}" />
@@ -61,12 +61,12 @@
                     Visibility="{Binding IsEmpty, Converter={StaticResource BoolToVisibility}}">
             <TextBlock Text="还没有反向隧道" Style="{StaticResource Text.SectionTitle}" HorizontalAlignment="Center" />
             <TextBlock Style="{StaticResource Text.Caption}" TextWrapping="Wrap" TextAlignment="Center" Margin="0,10,0,0"
-                       Text="先在连接工作台中建立中转服务器的 SSH 连接并保存凭据，再回到这里新建隧道。" />
-            <Button Style="{StaticResource Button.Primary}" Content="新建隧道" HorizontalAlignment="Center"
-                    Margin="0,18,0,0" Padding="18,0" Command="{Binding NewCommand}" />
+                       Text="先在连接工作台中建立中转服务器的 SSH 连接并保存凭据，再点右上角的“新建隧道”。" />
         </StackPanel>
 
-        <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+        <!-- 没有隧道时整个列表区域收起，不盖在空状态提示上 -->
+        <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto"
+                      Visibility="{Binding HasItems, Converter={StaticResource BoolToVisibility}}">
             <ItemsControl ItemsSource="{Binding Items}" IsEnabled="{Binding IsIdle}" MaxWidth="980" HorizontalAlignment="Left">
                 <ItemsControl.ItemTemplate>
                     <DataTemplate DataType="{x:Type vm:TunnelItemViewModel}">
@@ -105,8 +105,6 @@
                                     <Button Style="{StaticResource Button.Secondary}" Content="停止" Margin="0,0,8,0"
                                             Visibility="{Binding CanStop, Converter={StaticResource BoolToVisibility}}"
                                             Command="{Binding DataContext.StopCommand, ElementName=PageRoot}" CommandParameter="{Binding}" />
-                                    <Button Style="{StaticResource Button.Secondary}" Content="生成访问连接" Margin="0,0,8,0"
-                                            Command="{Binding DataContext.CreateAccessConnectionsCommand, ElementName=PageRoot}" CommandParameter="{Binding}" />
                                     <Button Style="{StaticResource Button.Secondary}" Content="编辑" Margin="0,0,8,0"
                                             Command="{Binding DataContext.EditCommand, ElementName=PageRoot}" CommandParameter="{Binding}" />
                                     <Button Style="{StaticResource Button.Secondary}" Content="卸载服务" Margin="0,0,8,0"

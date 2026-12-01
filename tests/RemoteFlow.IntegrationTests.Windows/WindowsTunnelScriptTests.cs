@@ -1,18 +1,20 @@
 using System.Diagnostics;
+using System.ServiceProcess;
 using System.Text;
-using System.Xml.Linq;
 using RemoteFlow.Core.Tunnels;
 using RemoteFlow.Infrastructure.Tunnels;
 using Xunit;
 
 namespace RemoteFlow.IntegrationTests;
 
-/// <summary>本机隧道服务的 ssh 参数、计划任务定义与提权脚本。</summary>
+/// <summary>本机隧道服务的 ssh 参数、提权脚本与监护程序。</summary>
 public sealed class WindowsTunnelScriptTests
 {
     private const string Root = @"C:\ProgramData\RemoteFlow\Tunnels";
     private const string Ssh = @"C:\Windows\System32\OpenSSH\ssh.exe";
     private const string ShortId = "0123456789ab";
+    private const string Binaries = @"C:\Program Files\RemoteFlow\TunnelService";
+    private static readonly string Hash = new('A', 64);
 
     private static LocalTunnelSpec Spec(
         string name = "办公室", string relay = "relay.example.com", int port = 22, IReadOnlyList<TunnelForward>? forwards = null)
@@ -67,25 +69,53 @@ public sealed class WindowsTunnelScriptTests
         Assert.Throws<ArgumentException>(() => WindowsTunnelScripts.BuildSshArguments(Spec(relay: "a -oProxyCommand=x"), Directory_));
         Assert.Throws<ArgumentException>(() => WindowsTunnelScripts.BuildSshArguments(
             Spec(forwards: [new TunnelForward { ListenPort = 13389, TargetHost = "a\"b", TargetPort = 1 }]), Directory_));
-        Assert.Throws<ArgumentException>(() => WindowsTunnelScripts.BuildUninstallScript("..\\..\\x", Root));
+        Assert.Throws<ArgumentException>(() => WindowsTunnelScripts.BuildUninstallScript("..\\..\\x", Root, Binaries));
     }
 
     [Fact]
-    public void 计划任务以LocalService开机运行_不限时长_每分钟拉起()
-    {
-        var xml = XElement.Parse(WindowsTunnelScripts.BuildTaskXml(Spec(name: "a<b>&'\"c"), Ssh, Directory_));
-        XNamespace ns = xml.Name.Namespace;
-        string Value(string name) => xml.Descendants(ns + name).First().Value;
+    public void 服务命令行带引号_只传隧道标识()
+        => Assert.Equal(
+            "\"C:\\Program Files\\RemoteFlow\\TunnelService\\x.exe\" --tunnel-service 0123456789ab",
+            WindowsTunnelScripts.BuildServiceCommandLine(Binaries + @"\x.exe", ShortId));
 
-        Assert.Equal("S-1-5-19", Value("UserId"));
-        Assert.Equal("LeastPrivilege", Value("RunLevel"));
-        Assert.Equal("PT0S", Value("ExecutionTimeLimit"));
-        Assert.Equal("IgnoreNew", Value("MultipleInstancesPolicy"));
-        Assert.Equal("false", Value("StopIfGoingOnBatteries"));
-        Assert.Single(xml.Descendants(ns + "BootTrigger"));
-        Assert.Equal(2, xml.Descendants(ns + "Interval").Count(e => e.Value == "PT1M"));
-        Assert.Equal(Ssh, Value("Command"));
-        Assert.Contains("a<b>&'\"c", Value("Description"), StringComparison.Ordinal);
+    [Theory]
+    [InlineData(new[] { "--tunnel-service", "0123456789ab" }, true)]
+    [InlineData(new[] { "--startup" }, false)]
+    [InlineData(new string[0], false)]
+    public void 只有服务参数进入服务模式(string[] args, bool expected)
+        => Assert.Equal(expected, TunnelServiceEntry.IsServiceCommand(args));
+
+    [Theory]
+    [InlineData("..\\..\\x")]
+    [InlineData("0123456789AB")]
+    public void 服务入口拒绝非隧道标识的参数(string argument)
+        => Assert.Equal(2, TunnelServiceEntry.Run([TunnelServiceEntry.Argument, argument]));
+
+    [Fact]
+    public void 安装脚本以LocalService建系统服务_核对程序摘要_清理旧版任务()
+    {
+        var script = Script("install", Spec());
+
+        foreach (var expected in new[]
+        {
+            "-ClassName Win32_Service -MethodName Create", "'NT AUTHORITY\\LocalService'", "StartMode = 'Automatic'",
+            "Get-FileHash", Hash, "Copy-Item", "Remove-LegacyTask $name", "sc.exe\" failure $name",
+            "RemoteFlow.TunnelService-aaaaaaaaaaaa.exe", "--tunnel-service " + ShortId, "service.json",
+        })
+        {
+            Assert.Contains(expected, script, StringComparison.Ordinal);
+        }
+
+        // 摘要核对必须在创建服务之前
+        Assert.True(script.IndexOf("Get-FileHash", StringComparison.Ordinal)
+                    < script.IndexOf("-MethodName Create", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void 停止后重启电脑仍保持停止()
+    {
+        Assert.Contains("-StartupType Disabled", Script("stop", Spec()), StringComparison.Ordinal);
+        Assert.Contains("-StartupType Automatic", Script("start", Spec()), StringComparison.Ordinal);
     }
 
     [Theory]
@@ -124,8 +154,9 @@ public sealed class WindowsTunnelScriptTests
 
     private static string Script(string kind, LocalTunnelSpec spec) => kind switch
     {
-        "install" => WindowsTunnelScripts.BuildInstallScript(spec, Root, Ssh, @"C:\Users\o'brien\AppData\Local\x\id_ed25519"),
-        "uninstall" => WindowsTunnelScripts.BuildUninstallScript(ShortId, Root),
+        "install" => WindowsTunnelScripts.BuildInstallScript(
+            spec, Root, Binaries, Ssh, @"C:\Users\o'brien\AppData\Local\x\id_ed25519", @"D:\apps\o'brien\RemoteFlow.exe", Hash),
+        "uninstall" => WindowsTunnelScripts.BuildUninstallScript(ShortId, Root, Binaries),
         _ => WindowsTunnelScripts.BuildSetRunningScript(ShortId, Root, kind == "start"),
     };
 
@@ -144,46 +175,136 @@ public sealed class WindowsTunnelScriptTests
     }
 
     [Fact]
-    public void 安装脚本先防链接并收紧权限_here字符串结束标记顶格()
+    public void 安装脚本先防链接并收紧权限_脚本里没有私钥内容()
     {
-        var script = Script("install", Spec()).Replace("\r\n", "\n");
+        var script = Script("install", Spec());
 
         Assert.Contains("ReparsePoint", script, StringComparison.Ordinal);
         Assert.Contains("/inheritance:r", script, StringComparison.Ordinal);
-        Assert.Contains("\n'@\n", script, StringComparison.Ordinal);
-        Assert.Contains("'S-1-5-19', $null, 5", script, StringComparison.Ordinal);
         // 私钥只从暂存文件读取，不出现在脚本里
         Assert.DoesNotContain("PRIVATE KEY", script, StringComparison.Ordinal);
     }
 
     [Theory]
-    [InlineData(new[] { @"C:\sys", @"C:\pf" }, @"C:\sys")]
-    [InlineData(new[] { @"C:\pf" }, @"C:\pf")]
-    [InlineData(new string[0], @"C:\sys")]
-    public void 优先用系统自带OpenSSH_其次用ProgramFiles里的(string[] installed, string expected)
-        => Assert.Equal(expected, WindowsTunnelHost.ResolveOpenSshDirectory(
-            [@"C:\sys", @"C:\pf"], file => installed.Contains(Path.GetDirectoryName(file))));
+    [InlineData(ServiceControllerStatus.Running, ServiceStartMode.Automatic, LocalTunnelState.Running)]
+    [InlineData(ServiceControllerStatus.StartPending, ServiceStartMode.Automatic, LocalTunnelState.Waiting)]
+    [InlineData(ServiceControllerStatus.Stopped, ServiceStartMode.Disabled, LocalTunnelState.Stopped)]
+    [InlineData(ServiceControllerStatus.Stopped, ServiceStartMode.Automatic, LocalTunnelState.Stopped)]
+    public void 系统服务状态的含义(ServiceControllerStatus status, ServiceStartMode start, LocalTunnelState expected)
+        => Assert.Equal(expected, WindowsTunnelHost.MapState(status, start));
+
+    // ── 监护程序（用 cmd / ping 代替 ssh） ───────────────────────
+
+    private static string Cmd => Path.Combine(Environment.SystemDirectory, "cmd.exe");
+
+    private static string ReadShared(string path)
+    {
+        if (!File.Exists(path))
+        {
+            return string.Empty;
+        }
+
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd();
+    }
+
+    private static async Task<bool> WaitFor(Func<bool> condition, int seconds = 15)
+    {
+        for (var i = 0; i < seconds * 20; i++)
+        {
+            if (condition())
+            {
+                return true;
+            }
+
+            await Task.Delay(50);
+        }
+
+        return condition();
+    }
 
     [Fact]
-    public void 终端初始化失败只在缺少运行时时让用户安装运行时()
+    public async Task 监护程序在子进程退出后重新启动_运行中日志可读()
     {
-        var missing = RemoteFlow.App.Views.Sessions.TerminalSessionView.DescribeInitializationFailure(
-            new Microsoft.Web.WebView2.Core.WebView2RuntimeNotFoundException());
-        var other = RemoteFlow.App.Views.Sessions.TerminalSessionView.DescribeInitializationFailure(
-            new UnauthorizedAccessException("拒绝访问。"));
+        var log = Path.Combine(Path.GetTempPath(), $"rf-supervisor-{Guid.NewGuid():N}.log");
+        var supervisor = new TunnelSupervisor(new TunnelServiceConfig(Cmd, "/c echo remote-forwarding-failed 1>&2 & exit 3"), log)
+        {
+            MinRetryDelay = TimeSpan.FromMilliseconds(50), MaxRetryDelay = TimeSpan.FromMilliseconds(100),
+        };
+        using var stopping = new CancellationTokenSource();
+        try
+        {
+            var running = supervisor.RunAsync(stopping.Token);
 
-        Assert.Contains("未安装", missing, StringComparison.Ordinal);
-        Assert.DoesNotContain("未安装", other, StringComparison.Ordinal);
-        Assert.Contains("拒绝访问。", other, StringComparison.Ordinal);
-        Assert.Contains("0x80070005", other, StringComparison.Ordinal);
+            // 监护程序仍在运行时就能读到子进程的错误输出和重试记录
+            Assert.True(
+                await WaitFor(() => ReadShared(log).Split("退出码 3").Length > 3), ReadShared(log));
+            Assert.Contains("ssh: remote-forwarding-failed", ReadShared(log), StringComparison.Ordinal);
+            Assert.False(running.IsCompleted);
+
+            await stopping.CancelAsync();
+            await running.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Contains("服务已停止", ReadShared(log), StringComparison.Ordinal);
+        }
+        finally
+        {
+            File.Delete(log);
+        }
+    }
+
+    [Fact]
+    public async Task 停止监护程序时结束正在运行的子进程()
+    {
+        var log = Path.Combine(Path.GetTempPath(), $"rf-supervisor-{Guid.NewGuid():N}.log");
+        var marker = Path.Combine(Path.GetTempPath(), $"rf-marker-{Guid.NewGuid():N}.txt");
+        var ping = Path.Combine(Environment.SystemDirectory, "PING.EXE");
+        // 子进程运行约 4 秒后才会写标记文件；提前停止则标记永远不出现
+        var supervisor = new TunnelSupervisor(
+            new TunnelServiceConfig(Cmd, $"/c echo started 1>&2 & \"{ping}\" -n 5 127.0.0.1 >nul & echo x > \"{marker}\""), log);
+        using var stopping = new CancellationTokenSource();
+        try
+        {
+            var running = supervisor.RunAsync(stopping.Token);
+            Assert.True(await WaitFor(() => ReadShared(log).Contains("ssh: started", StringComparison.Ordinal)), ReadShared(log));
+
+            await stopping.CancelAsync();
+            await running.WaitAsync(TimeSpan.FromSeconds(10));
+            await Task.Delay(TimeSpan.FromSeconds(6));
+
+            Assert.False(File.Exists(marker));
+        }
+        finally
+        {
+            File.Delete(log);
+            File.Delete(marker);
+        }
+    }
+
+    [Fact]
+    public void 作业对象关闭时结束其中的进程()
+    {
+        using var process = Process.Start(new ProcessStartInfo(
+            Path.Combine(Environment.SystemDirectory, "PING.EXE"), "-n 30 127.0.0.1")
+        { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })!;
+        using (var job = KillOnCloseJob.Create())
+        {
+            job.Add(process);
+            Assert.False(process.HasExited);
+        }
+
+        Assert.True(process.WaitForExit(5000));
     }
 
     [Theory]
-    [InlineData("missing", LocalTunnelState.NotInstalled)]
-    [InlineData("1", LocalTunnelState.Stopped)]
-    [InlineData("3\r\n", LocalTunnelState.Waiting)]
-    [InlineData("4", LocalTunnelState.Running)]
-    [InlineData("", LocalTunnelState.Unknown)]
-    public void 计划任务状态值的含义(string output, LocalTunnelState expected)
-        => Assert.Equal(expected, WindowsTunnelHost.ParseState(output));
+    [InlineData(0, 1, 3)]
+    [InlineData(3, 1, 6)]
+    [InlineData(48, 1, 60)]
+    [InlineData(60, 120, 3)]
+    public void 重试间隔递增到上限_稳定运行过后回到最短(int current, int ranFor, int expected)
+        => Assert.Equal(
+            TimeSpan.FromSeconds(expected),
+            TunnelSupervisor.NextDelay(
+                TimeSpan.FromSeconds(current), TimeSpan.FromSeconds(ranFor),
+                TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(60)));
 }

@@ -23,6 +23,8 @@ public sealed partial class TunnelsPageViewModel(
 
     public bool IsEmpty => Items.Count == 0;
 
+    public bool HasItems => !IsEmpty;
+
     /// <summary>本机不具备条件时的说明（例如没有 OpenSSH 客户端）。</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasUnavailableReason))]
@@ -51,6 +53,7 @@ public sealed partial class TunnelsPageViewModel(
         }
 
         OnPropertyChanged(nameof(IsEmpty));
+        OnPropertyChanged(nameof(HasItems));
         await RefreshLocalStatusAsync(ct);
     }
 
@@ -242,92 +245,6 @@ public sealed partial class TunnelsPageViewModel(
         await store.DeleteAsync(item.Tunnel.Id);
         await LoadAsync();
     }
-
-    /// <summary>
-    /// 为发布的服务建立访问连接：主机是中转服务器上的回环地址，跳转主机是中转服务器。
-    /// 在外部计算机上使用（经云同步或导入带过去）。
-    /// </summary>
-    [RelayCommand]
-    private async Task CreateAccessConnectionsAsync(TunnelItemViewModel? item)
-    {
-        if (item is null || IsBusy)
-        {
-            return;
-        }
-
-        var tunnel = item.Tunnel;
-        var existing = await connections.GetAllAsync();
-        if (existing.All(c => c.Id != tunnel.RelayConnectionId))
-        {
-            await dialogs.ShowMessageAsync("无法创建", "作为中转服务器的连接已不存在。", DialogKind.Error);
-            return;
-        }
-
-        var (created, skipped) = BuildAccessConnections(tunnel, existing);
-        foreach (var profile in created)
-        {
-            await connections.AddAsync(profile);
-        }
-
-        var lines = new List<string>
-        {
-            created.Count > 0
-                ? $"已创建 {created.Count} 个连接：{string.Join("、", created.Select(c => c.Name))}。请在连接中指定登录目标计算机的凭据。"
-                : "没有需要新建的连接。",
-        };
-        lines.AddRange(skipped);
-        if (created.Count > 0)
-        {
-            lines.Add("这些连接用于在外部计算机上访问：开启云同步，或导出后在那台计算机上导入。");
-        }
-
-        await dialogs.ShowMessageAsync("访问连接", string.Join("\n\n", lines));
-    }
-
-    internal static (IReadOnlyList<ConnectionProfile> Created, IReadOnlyList<string> Skipped) BuildAccessConnections(
-        TunnelDefinition tunnel, IReadOnlyList<ConnectionProfile> existing)
-    {
-        var created = new List<ConnectionProfile>();
-        var skipped = new List<string>();
-        foreach (var forward in tunnel.Forwards)
-        {
-            var label = string.IsNullOrWhiteSpace(forward.Description)
-                ? $"{forward.TargetHost}:{forward.TargetPort}"
-                : forward.Description.Trim();
-            ProtocolType? protocol = forward.TargetPort switch
-            {
-                3389 => ProtocolType.Rdp,
-                22 => ProtocolType.Ssh,
-                >= 5900 and <= 5909 => ProtocolType.Vnc,
-                _ => null,
-            };
-            if (protocol is not { } known)
-            {
-                skipped.Add($"“{label}”不是远程桌面、SSH 或 VNC 的默认端口，未创建。需要时请手工新建连接。");
-                continue;
-            }
-
-            if (existing.Any(c => c.Network.JumpConnectionId == tunnel.RelayConnectionId
-                                  && c.Port == forward.ListenPort && c.Host == "127.0.0.1"))
-            {
-                skipped.Add($"“{label}”已有对应的连接。");
-                continue;
-            }
-
-            var profile = new ConnectionProfile
-            {
-                Name = label,
-                Protocol = known,
-                Host = "127.0.0.1",
-                Port = forward.ListenPort,
-                Notes = $"经反向隧道“{tunnel.Name}”访问 {forward.TargetHost}:{forward.TargetPort}。",
-            };
-            profile.Network.JumpConnectionId = tunnel.RelayConnectionId;
-            created.Add(profile);
-        }
-
-        return (created, skipped);
-    }
 }
 
 /// <summary>隧道列表中的一项。</summary>
@@ -361,7 +278,7 @@ public sealed partial class TunnelItemViewModel(TunnelDefinition tunnel, Connect
     public string StateBrushKey => State switch
     {
         LocalTunnelState.Running => "Status.Success",
-        LocalTunnelState.Waiting => "Status.Warning",
+        LocalTunnelState.Waiting or LocalTunnelState.LegacyTask => "Status.Warning",
         _ => "Status.Idle",
     };
 
@@ -378,6 +295,7 @@ public sealed partial class TunnelItemViewModel(TunnelDefinition tunnel, Connect
         LocalTunnelState.Running => "正在运行",
         LocalTunnelState.Waiting => "等待重试",
         LocalTunnelState.Stopped => "已停止",
+        LocalTunnelState.LegacyTask => "旧版任务，请重新安装",
         _ => "状态未知",
     };
 }
