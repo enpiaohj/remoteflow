@@ -122,6 +122,8 @@ public partial class App : System.Windows.Application
 
         try
         {
+            var startup = System.Diagnostics.Stopwatch.StartNew();
+            var beforeStartup = SinceProcessStart();
             var paths = ResolvePaths();
             var loggerFactory = LoggingSetup.Create(paths.LogFileTemplate);
             _dumpDirectory = System.IO.Path.Combine(paths.DataDirectory, "crash-dumps");
@@ -136,13 +138,21 @@ public partial class App : System.Windows.Application
             InitializeSessionState(paths, loggerFactory);
 
             ApplyLanguage();
+            var servicesReady = startup.ElapsedMilliseconds;
             InitializeDatabase();
+            var databaseReady = startup.ElapsedMilliseconds;
             ApplyTheme();
 
             // 让全项目统一日期时间格式跟随用户设置（保存设置后会再次刷新）。
             DateTimeDisplay.Configure(_services.GetRequiredService<AppSettings>());
 
             ShowMainWindow(startHidden);
+            var windowShown = startup.ElapsedMilliseconds;
+            // 排在界面队列末尾：此时首帧已经处理完，窗口可以响应输入。
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, () => _logger?.LogInformation(
+                "启动耗时：进程启动到应用入口 {Runtime} ms，服务装配 {Services} ms，数据库 {Database} ms，主窗口 {Window} ms，"
+                + "可交互合计 {Total} ms",
+                beforeStartup, servicesReady, databaseReady - servicesReady, windowShown - databaseReady, SinceProcessStart()));
             // 失败标记只读取一次；随系统启动（驻留托盘）时不弹窗打扰，留到下次手动打开再提示。
             var updateFailed = !startHidden && WpfUpdateInstaller.ConsumeFailureMarker();
             InitializeUpdates(afterUpdate, updateFailed);
@@ -163,6 +173,12 @@ public partial class App : System.Windows.Application
 
             Shutdown(1);
         }
+    }
+
+    private static long SinceProcessStart()
+    {
+        using var process = System.Diagnostics.Process.GetCurrentProcess();
+        return (long)(DateTime.Now - process.StartTime).TotalMilliseconds;
     }
 
     // ── 单实例 ────────────────────────────────────────────────────
@@ -370,7 +386,8 @@ public partial class App : System.Windows.Application
         // ── 应用内更新：发布源为公开仓库的 GitHub Releases，默认不自动检查 ──
         services.AddSingleton<IUpdateService>(_ => new GitHubUpdateService(
             GitHubUpdateService.CreateHttpClient(typeof(App).Assembly.GetName().Version?.ToString(3) ?? "0.0.0"),
-            "win-x64.exe"));
+            "win-x64.exe",
+            archiveSuffix: "win-x64.zip"));
         services.AddSingleton<RemoteFlow.Presentation.Host.IUpdateInstaller, WpfUpdateInstaller>();
         services.AddSingleton<UpdateViewModel>();
 

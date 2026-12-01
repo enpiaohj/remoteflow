@@ -74,6 +74,86 @@ public sealed class UpdateTests
         Assert.Null(GitHubReleaseParser.SelectLatest(json, "win-x64.exe")!.Sha256);
     }
 
+    // ── 压缩包更新 ──
+
+    private static string AssetsJson(string zipDigest) => $$"""
+        [{"tag_name":"v1.2.3","html_url":"p","body":"",
+          "assets":[
+            {"name":"RemoteFlow-v1.2.3-win-x64.exe","browser_download_url":"https://github.com/x/a.exe","size":9,"digest":"sha256:{{HashA}}"},
+            {"name":"RemoteFlow-v1.2.3-win-x64.zip","browser_download_url":"https://github.com/x/a.zip","size":5,"digest":"{{zipDigest}}"}]}]
+        """;
+
+    [Fact]
+    public void 有带校验值的压缩包时优先下载压缩包()
+    {
+        var release = GitHubReleaseParser.SelectLatest(AssetsJson("sha256:" + HashA), "win-x64.exe", "win-x64.zip")!;
+
+        Assert.Equal("RemoteFlow-v1.2.3-win-x64.zip", release.AssetName);
+        Assert.Equal(5, release.Size);
+    }
+
+    [Fact]
+    public void 压缩包没有校验值时退回下载EXE()
+    {
+        var release = GitHubReleaseParser.SelectLatest(AssetsJson(""), "win-x64.exe", "win-x64.zip")!;
+
+        Assert.Equal("RemoteFlow-v1.2.3-win-x64.exe", release.AssetName);
+    }
+
+    private static byte[] Zip(params (string Name, byte[] Content)[] entries)
+    {
+        using var buffer = new MemoryStream();
+        using (var archive = new System.IO.Compression.ZipArchive(buffer, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+        {
+            foreach (var (name, content) in entries)
+            {
+                using var stream = archive.CreateEntry(name).Open();
+                stream.Write(content);
+            }
+        }
+
+        return buffer.ToArray();
+    }
+
+    [Fact]
+    public async Task 下载压缩包后取出同名可执行文件_其余内容忽略()
+    {
+        var program = RandomNumberGenerator.GetBytes(120_000);
+        var payload = Zip(("../evil.exe", [1, 2, 3]), ("RemoteFlow-v9.9.6-win-x64.exe", program));
+        var service = new GitHubUpdateService(new HttpClient(new StaticHandler(payload)), "win-x64.exe", archiveSuffix: "win-x64.zip");
+
+        var path = await service.DownloadAsync(
+            Release(payload.Length, Sha(payload), "RemoteFlow-v9.9.6-win-x64.zip"), null, CancellationToken.None);
+
+        try
+        {
+            Assert.Equal("RemoteFlow-v9.9.6-win-x64.exe.download", Path.GetFileName(path));
+            Assert.Equal(program, await File.ReadAllBytesAsync(path));
+            var directory = Path.GetDirectoryName(path)!;
+            Assert.False(File.Exists(Path.Combine(directory, "RemoteFlow-v9.9.6-win-x64.zip.download")));
+            Assert.False(File.Exists(Path.Combine(Path.GetDirectoryName(directory)!, "evil.exe")));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Theory]
+    [InlineData("sub/RemoteFlow-v9.9.7-win-x64.exe")]
+    [InlineData("other.exe")]
+    public async Task 压缩包里没有预期文件时拒绝并清理(string entryName)
+    {
+        var payload = Zip((entryName, [1, 2, 3]));
+        var service = new GitHubUpdateService(new HttpClient(new StaticHandler(payload)), "win-x64.exe", archiveSuffix: "win-x64.zip");
+
+        await Assert.ThrowsAsync<UpdateVerificationException>(() => service.DownloadAsync(
+            Release(payload.Length, Sha(payload), "RemoteFlow-v9.9.7-win-x64.zip"), null, CancellationToken.None));
+
+        var directory = Path.Combine(Path.GetTempPath(), "RemoteFlow-update");
+        Assert.Empty(Directory.GetFiles(directory, "RemoteFlow-v9.9.7-*"));
+    }
+
     // ── 下载与校验 ──
 
     [Fact]

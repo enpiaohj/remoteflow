@@ -49,8 +49,13 @@
     <SelfContained>true</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
-    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
-    <PublishReadyToRun>false</PublishReadyToRun>
+    <!--
+      不压缩单文件、启用 ReadyToRun（2026-12-01 实测，相对原配置）：冷启动约快 30%，空闲工作集约少 46%、
+      私有内存约少 57%。代价是 EXE 由约 72 MB 增到约 197 MB（zip 约 84 MB），因此应用内更新改为下载 zip。
+      发布时仍须同时附带 EXE：v0.35.2 及更早版本只认 EXE。
+    -->
+    <EnableCompressionInSingleFile>false</EnableCompressionInSingleFile>
+    <PublishReadyToRun>true</PublishReadyToRun>
   </PropertyGroup>
 
   <ItemGroup>

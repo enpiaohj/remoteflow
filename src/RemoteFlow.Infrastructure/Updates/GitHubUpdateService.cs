@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
 
@@ -7,8 +8,12 @@ namespace RemoteFlow.Infrastructure.Updates;
 /// 从公开仓库的 GitHub Releases 检查与下载更新。无需登录；只在用户主动检查或开启了自动检查时才会访问。
 /// 下载的产物必须与 Release 上登记的大小、SHA-256 逐位一致，否则丢弃。
 /// </summary>
-public sealed class GitHubUpdateService(HttpClient http, string assetSuffix, TimeSpan? stallTimeout = null) : IUpdateService
+public sealed class GitHubUpdateService(
+    HttpClient http, string assetSuffix, TimeSpan? stallTimeout = null, string? archiveSuffix = null) : IUpdateService
 {
+    /// <summary>压缩包内可执行文件解压后的大小上限，远大于实际产物，只用来拦住异常内容。</summary>
+    private const long MaxExtractedBytes = 600L * 1024 * 1024;
+
     private const string ReleasesUrl = "https://api.github.com/repos/enpiaohj/remoteflow/releases?per_page=30";
     private static readonly TimeSpan CheckTimeout = TimeSpan.FromSeconds(20);
 
@@ -32,7 +37,7 @@ public sealed class GitHubUpdateService(HttpClient http, string assetSuffix, Tim
         using var response = await http.GetAsync(ReleasesUrl, timeout.Token).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
         var json = await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
-        return GitHubReleaseParser.SelectLatest(json, assetSuffix);
+        return GitHubReleaseParser.SelectLatest(json, assetSuffix, archiveSuffix);
     }
 
     public async Task<string> DownloadAsync(
@@ -99,7 +104,9 @@ public sealed class GitHubUpdateService(HttpClient http, string assetSuffix, Tim
                 throw new UpdateVerificationException("下载的更新包未通过 SHA-256 校验，已丢弃。");
             }
 
-            return path;
+            return release.AssetName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)
+                ? await ExtractExecutableAsync(path, directory, release.AssetName, cancellationToken).ConfigureAwait(false)
+                : path;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -111,6 +118,47 @@ public sealed class GitHubUpdateService(HttpClient http, string assetSuffix, Tim
         {
             TryDelete(path);
             throw;
+        }
+    }
+
+    /// <summary>
+    /// 从已校验的压缩包里取出可执行文件。只读取名字与产物<b>完全一致</b>的那一项并写到本类指定的路径，
+    /// 不按压缩包里记录的路径落盘（避免路径穿越），其余内容一律忽略。返回与直接下载 EXE 时同样形式的路径。
+    /// </summary>
+    private static async Task<string> ExtractExecutableAsync(
+        string archivePath, string directory, string archiveName, CancellationToken cancellationToken)
+    {
+        var executableName = Path.ChangeExtension(Path.GetFileName(archiveName), ".exe");
+        var target = Path.Combine(directory, executableName + ".download");
+        try
+        {
+            using var archive = ZipFile.OpenRead(archivePath);
+            var matches = archive.Entries
+                .Where(e => string.Equals(e.FullName, executableName, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            if (matches.Count != 1 || matches[0].Length is <= 0 or > MaxExtractedBytes)
+            {
+                throw new UpdateVerificationException("更新压缩包的内容与预期不符，已丢弃。");
+            }
+
+            await using var source = matches[0].Open();
+            await using var output = new FileStream(target, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true);
+            await source.CopyToAsync(output, cancellationToken).ConfigureAwait(false);
+            return target;
+        }
+        catch (InvalidDataException)
+        {
+            TryDelete(target);
+            throw new UpdateVerificationException("更新压缩包已损坏，已丢弃。");
+        }
+        catch
+        {
+            TryDelete(target);
+            throw;
+        }
+        finally
+        {
+            TryDelete(archivePath);
         }
     }
 
