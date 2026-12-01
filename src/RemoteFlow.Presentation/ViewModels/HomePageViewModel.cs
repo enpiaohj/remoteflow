@@ -290,6 +290,7 @@ public sealed partial class HomePageViewModel : ObservableObject
         }
 
         var targets = PresenceItems
+            .Where(item => item.Profile.IsDirectlyReachable)
             .GroupBy(item => item.Id)
             .Select(group => group.First())
             .ToArray();
@@ -302,7 +303,7 @@ public sealed partial class HomePageViewModel : ObservableObject
         _probeCts = batchCts;
         var ct = batchCts.Token;
 
-        foreach (var item in PresenceItems)
+        foreach (var item in PresenceItems.Where(i => i.Profile.IsDirectlyReachable))
         {
             item.MarkProbing();
             _probingIds.Add(item.Id);

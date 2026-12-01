@@ -40,6 +40,10 @@ public sealed class RdpSession : IRemoteSession, IMsTscAxEvents
     private int _adviseCookie;
 
     private ResolvedCredential? _credential;
+    private ResolvedCredential? _gatewayCredential;
+
+    /// <summary>实际交给控件的服务器地址：直接连接时即目标本身，经跳板机时是本机的转发端口。</summary>
+    private RouteEndpoint? _endpoint;
     private volatile bool _disposed;
     private RdpDisplaySettings? _displaySettings;
 
@@ -62,6 +66,7 @@ public sealed class RdpSession : IRemoteSession, IMsTscAxEvents
             connectionTimeoutSeconds, AppSettings.RdpConnectionTimeoutMin, AppSettings.RdpConnectionTimeoutMax);
         _request = request;
         _credential = request.Credential;
+        _gatewayCredential = request.GatewayCredential;
         _logger = logger;
 
         _host = new RdpAxHost(clsid)
@@ -128,7 +133,16 @@ public sealed class RdpSession : IRemoteSession, IMsTscAxEvents
                     ConnectionErrorCode.ComponentUnavailable,
                     "远程桌面控件未能初始化，请确认本机的远程桌面客户端组件完整。");
 
-            await PreflightAsync(linkedCts.Token);
+            // 经跳板机：连本机转发端口。经 RD 网关：本机到目标未必直接可达，由控件经网关连接。
+            // 两种情况下直接探测目标都没有意义。
+            if (_request.Route is { } route)
+            {
+                _endpoint = await route.OpenAsync(Profile.Host, Profile.Port, linkedCts.Token);
+            }
+            else if (!Profile.Rdp.UsesGateway)
+            {
+                await PreflightAsync(linkedCts.Token);
+            }
 
             Configure(ocx);
             SubscribeEvents(ocx);
@@ -175,6 +189,8 @@ public sealed class RdpSession : IRemoteSession, IMsTscAxEvents
             // 密码已交给控件，托管侧不再保留。
             _credential?.Dispose();
             _credential = null;
+            _gatewayCredential?.Dispose();
+            _gatewayCredential = null;
         }
     }
 
@@ -201,11 +217,11 @@ public sealed class RdpSession : IRemoteSession, IMsTscAxEvents
         return Task.CompletedTask;
     }
 
-    public ValueTask DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         if (_disposed)
         {
-            return ValueTask.CompletedTask;
+            return;
         }
 
         _disposed = true;
@@ -245,8 +261,14 @@ public sealed class RdpSession : IRemoteSession, IMsTscAxEvents
 
         _credential?.Dispose();
         _credential = null;
+        _gatewayCredential?.Dispose();
+        _gatewayCredential = null;
 
-        return ValueTask.CompletedTask;
+        // 放在最后：上面的控件收尾必须同步完成在界面线程上。
+        if (_request.Route is { } route)
+        {
+            await route.DisposeAsync();
+        }
     }
 
     // ── 会话操作 ──────────────────────────────────────────────────
@@ -499,7 +521,8 @@ public sealed class RdpSession : IRemoteSession, IMsTscAxEvents
         dynamic client = ocx;
         var options = Profile.Rdp;
 
-        client.Server = Profile.Host;
+        client.Server = _endpoint?.Host ?? Profile.Host;
+        ConfigureGateway(client, options);
 
         var credential = _credential;
         if (credential is not null)
@@ -561,7 +584,20 @@ public sealed class RdpSession : IRemoteSession, IMsTscAxEvents
             return;
         }
 
-        TrySet("RDPPort", () => advanced.RDPPort = Profile.Port);
+        // 端口设不上时不能退回默认端口：经跳板机时会连到本机别的服务上。
+        if (_endpoint is { } routed)
+        {
+            advanced.RDPPort = routed.Port;
+        }
+        else
+        {
+            TrySet("RDPPort", () => advanced.RDPPort = Profile.Port);
+        }
+
+        if (options.AdminSession)
+        {
+            TrySet("ConnectToAdministerServer", () => advanced.ConnectToAdministerServer = true);
+        }
 
         // 明文密码只在此处交给控件，随后立即释放托管侧的凭据对象。
         // ClearTextPassword 是只写属性，无法被读回。
@@ -616,6 +652,59 @@ public sealed class RdpSession : IRemoteSession, IMsTscAxEvents
             // 多显示器属性只在较新控件上存在，属于增强项，失败不影响主流程。
             TrySet("UseMultimon", () => client.UseMultimon = true);
         }
+    }
+
+    /// <summary>
+    /// 配置 RD 网关。网关主机与使用方式设置失败时中止连接：跳过它等于改成直接连接。
+    /// </summary>
+    private void ConfigureGateway(dynamic client, RdpOptions options)
+    {
+        if (!options.UsesGateway || _endpoint is not null)
+        {
+            return;
+        }
+
+        try
+        {
+            dynamic transport = client.TransportSettings;
+            transport.GatewayHostname = options.GatewayHost.Trim();
+            // TSC_PROXY_MODE_DIRECT = 1（始终经网关）；TSC_PROXY_MODE_DETECT = 2（本地地址直连）。
+            transport.GatewayUsageMethod = options.GatewayUsage == RdGatewayUsage.Always ? 1u : 2u;
+            // 1 = 使用这里给出的设置，而不是系统里的网关配置。
+            transport.GatewayProfileUsageMethod = 1u;
+            // 0 = 密码验证。
+            transport.GatewayCredsSource = 0u;
+        }
+        catch (Exception ex)
+        {
+            throw new ConnectionException(
+                ConnectionErrorCode.ComponentUnavailable, "本机的远程桌面控件不支持设置 RD 网关。", ex);
+        }
+
+        TrySet("GatewayCredentials", () =>
+        {
+            dynamic extended = client.TransportSettings2;
+            if (_gatewayCredential is { } gateway)
+            {
+                gateway.ThrowIfDisposed();
+                extended.GatewayCredSharing = 0u;
+                extended.GatewayUsername = gateway.Username;
+                if (!string.IsNullOrEmpty(gateway.Domain))
+                {
+                    extended.GatewayDomain = gateway.Domain;
+                }
+
+                extended.GatewayPassword = gateway.Password;
+            }
+            else
+            {
+                extended.GatewayCredSharing = 1u;
+            }
+        });
+
+        _logger.LogInformation(
+            "RDP 会话 {SessionId} 经 RD 网关 {Gateway} 连接（{Usage}）",
+            SessionId, options.GatewayHost.Trim(), options.GatewayUsage);
     }
 
     /// <summary>容错设置单个 COM 属性。</summary>
@@ -917,7 +1006,8 @@ public sealed class RdpSession : IRemoteSession, IMsTscAxEvents
     private void Fail(ConnectionErrorCode code, Exception? ex)
     {
         ErrorCode = code;
-        ErrorMessage ??= ConnectionException.Describe(code);
+        ErrorMessage ??= ex is ConnectionException known ? known.Message : ConnectionException.Describe(code);
+        ErrorMessage = RouteHint.Append(ErrorMessage, ex, code, _request.Route, Profile.Host, Profile.Port);
 
         if (ex is not null)
         {

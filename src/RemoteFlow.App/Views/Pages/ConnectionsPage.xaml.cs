@@ -395,6 +395,10 @@ public partial class ConnectionsPage : UserControl
                 case "copyaddress":
                     item.IsEnabled = !string.IsNullOrEmpty(row?.Host);
                     break;
+                case "wake":
+                    item.Visibility = vm.SupportsWake ? Visibility.Visible : Visibility.Collapsed;
+                    item.Header = vm.IsWaitingForWake(row) ? "取消唤醒后连接" : "网络唤醒";
+                    break;
                 case "duplicate":
                 case "move":
                 case "credential":
@@ -564,6 +568,14 @@ public partial class ConnectionsPage : UserControl
     }
 
     /// <summary>行悬停浮出的「连接」按钮：DataContext 即该行 VM。</summary>
+    private async void OnWakeMenuClick(object sender, RoutedEventArgs e)
+    {
+        if (ResolveItem(sender) is { } item && ViewModel is { } viewModel)
+        {
+            await viewModel.WakeCommand.ExecuteAsync(item);
+        }
+    }
+
     private async void OnRowConnectClick(object sender, RoutedEventArgs e)
     {
         if ((sender as FrameworkElement)?.DataContext is ConnectionItemViewModel item

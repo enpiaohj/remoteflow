@@ -1511,6 +1511,73 @@
                                 </Grid>
                             </Button>
 
+                            <Button Style="{StaticResource Settings.LinkRow}"
+                                    AutomationProperties.Name="导入 SSH 配置"
+                                    Visibility="{Binding CanImportFromSources, Converter={StaticResource BoolToVisibility}}"
+                                    Command="{Binding ImportSshConfigCommand}"
+                                    IsEnabled="{Binding IsBusy, Converter={StaticResource InverseBool}}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <Border Grid.Column="0" Style="{StaticResource IconTile.Background}" Background="{DynamicResource Bg.Subtle}">
+                                        <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.Download}" Width="20" Height="20" Fill="{DynamicResource Brand.Default}" HorizontalAlignment="Center" />
+                                    </Border>
+                                    <StackPanel Grid.Column="1" Margin="14,0,0,0" VerticalAlignment="Center">
+                                        <TextBlock Text="导入 SSH 配置" Style="{StaticResource Text.Body}" FontWeight="SemiBold" />
+                                        <TextBlock Text="从 OpenSSH 的 config 文件导入主机和一级跳板机（ProxyJump）" Style="{StaticResource Text.Caption}" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                    <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.ChevronRight}" Width="15" Height="15" Grid.Column="2" Margin="8,0,4,0" VerticalAlignment="Center" Fill="{DynamicResource Text.Tertiary}" />
+                                </Grid>
+                            </Button>
+
+                            <Button Style="{StaticResource Settings.LinkRow}"
+                                    AutomationProperties.Name="导入 .rdp 文件"
+                                    Visibility="{Binding CanImportFromSources, Converter={StaticResource BoolToVisibility}}"
+                                    Command="{Binding ImportRdpFileCommand}"
+                                    IsEnabled="{Binding IsBusy, Converter={StaticResource InverseBool}}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <Border Grid.Column="0" Style="{StaticResource IconTile.Background}" Background="{DynamicResource Bg.Subtle}">
+                                        <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.Download}" Width="20" Height="20" Fill="{DynamicResource Brand.Default}" HorizontalAlignment="Center" />
+                                    </Border>
+                                    <StackPanel Grid.Column="1" Margin="14,0,0,0" VerticalAlignment="Center">
+                                        <TextBlock Text="导入 .rdp 文件" Style="{StaticResource Text.Body}" FontWeight="SemiBold" />
+                                        <TextBlock Text="导入远程桌面连接文件中的计算机、网关和常用选项，不读取密码" Style="{StaticResource Text.Caption}" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                    <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.ChevronRight}" Width="15" Height="15" Grid.Column="2" Margin="8,0,4,0" VerticalAlignment="Center" Fill="{DynamicResource Text.Tertiary}" />
+                                </Grid>
+                            </Button>
+
+                            <Button Style="{StaticResource Settings.LinkRow}"
+                                    AutomationProperties.Name="导入远程桌面连接记录"
+                                    Visibility="{Binding CanImportRdpHistory, Converter={StaticResource BoolToVisibility}}"
+                                    Command="{Binding ImportRdpHistoryCommand}"
+                                    IsEnabled="{Binding IsBusy, Converter={StaticResource InverseBool}}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <Border Grid.Column="0" Style="{StaticResource IconTile.Background}" Background="{DynamicResource Bg.Subtle}">
+                                        <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.Download}" Width="20" Height="20" Fill="{DynamicResource Brand.Default}" HorizontalAlignment="Center" />
+                                    </Border>
+                                    <StackPanel Grid.Column="1" Margin="14,0,0,0" VerticalAlignment="Center">
+                                        <TextBlock Text="导入远程桌面连接记录" Style="{StaticResource Text.Body}" FontWeight="SemiBold" />
+                                        <TextBlock Text="导入 Windows“远程桌面连接”记录过的计算机和账户名，不读取密码" Style="{StaticResource Text.Caption}" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                    <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.ChevronRight}" Width="15" Height="15" Grid.Column="2" Margin="8,0,4,0" VerticalAlignment="Center" Fill="{DynamicResource Text.Tertiary}" />
+                                </Grid>
+                            </Button>
+
+
                             <Border Style="{StaticResource Surface.Divider}" Margin="8,2" />
 
                             <Button Style="{StaticResource Settings.LinkRow}" Command="{Binding ExportConnectionsCsvCommand}">

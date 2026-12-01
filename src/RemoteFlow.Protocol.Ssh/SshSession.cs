@@ -42,6 +42,10 @@ public sealed partial class SshSession : ITerminalSession, IFileTransferSession,
 
     private ResolvedCredential? _credential;
 
+    /// <summary>实际连接的地址：直接连接时即目标本身，经跳板机时是本机的转发端口。
+    /// 主机密钥与界面显示始终以 <see cref="Profile"/> 的目标地址为准。</summary>
+    private RouteEndpoint? _endpoint;
+
     /// <summary>键盘交互认证应答。会话内打开 SFTP 时复用同一份连接信息，也复用它。</summary>
     private SshInteractiveAuth? _interactive;
 
@@ -124,6 +128,25 @@ public sealed partial class SshSession : ITerminalSession, IFileTransferSession,
             using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
                 cancellationToken, _lifecycleCts.Token);
             var connectCt = linkedCts.Token;
+
+            if (_request.Route is { } route)
+            {
+                try
+                {
+                    _endpoint = await route.OpenAsync(Profile.Host, Profile.Port, connectCt);
+                }
+                catch (Exception ex)
+                {
+                    if (!_closing && !_disposed)
+                    {
+                        Fail(ex is ConnectionException known ? known.ErrorCode
+                            : ex is OperationCanceledException ? ConnectionErrorCode.Cancelled : ConnectionErrorCode.Unknown,
+                            ex is ConnectionException ? ex : null);
+                    }
+
+                    return;
+                }
+            }
 
             // 最多两轮：首轮若因主机密钥未信任被我方中止握手，弹窗确认后再来一轮。
             for (var attempt = 0; attempt < 2; attempt++)
@@ -321,6 +344,12 @@ public sealed partial class SshSession : ITerminalSession, IFileTransferSession,
         CancelLifecycle();
         await CleanupAsync();
 
+        // 路由在两轮握手之间保留，只随会话释放。
+        if (_request.Route is { } route)
+        {
+            await route.DisposeAsync();
+        }
+
         // ConnectAsync 从未跑完（或根本没调用）时凭据还在，这里兜底释放。
         _credential?.Dispose();
         _credential = null;
@@ -419,8 +448,9 @@ public sealed partial class SshSession : ITerminalSession, IFileTransferSession,
         _interactive = SshConnectionInfoFactory.CreateInteractiveAuth(
             Profile.Host, Profile.Port, _credential, _request.AuthPrompt, _logger);
 
+        var endpoint = _endpoint ?? new RouteEndpoint(Profile.Host, Profile.Port);
         return SshConnectionInfoFactory.Build(
-            Profile.Host, Profile.Port, _credential, Profile.Ssh.ConnectTimeoutSeconds, Profile.Ssh.Encoding,
+            endpoint.Host, endpoint.Port, _credential, Profile.Ssh.ConnectTimeoutSeconds, Profile.Ssh.Encoding,
             _interactive);
     }
 
@@ -627,6 +657,7 @@ public sealed partial class SshSession : ITerminalSession, IFileTransferSession,
         ErrorMessage = ex is ConnectionException connectionException
             ? connectionException.Message
             : (ex is null ? null : SshErrorMapper.DescribeSpecific(ex, code)) ?? ConnectionException.Describe(code);
+        ErrorMessage = RouteHint.Append(ErrorMessage, ex, code, _request.Route, Profile.Host, Profile.Port);
 
         // 原始异常只进日志用于诊断，不会出现在面向用户的提示中。
         if (ex is not null)

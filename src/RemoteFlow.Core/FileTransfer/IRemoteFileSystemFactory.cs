@@ -12,11 +12,14 @@ namespace RemoteFlow.Core.FileTransfer;
 /// <param name="Credential">已解析的凭据。</param>
 /// <param name="HostKeyPolicy">SSH 主机密钥策略；SMB 通道不用。</param>
 /// <param name="AuthPrompt">SSH 键盘交互认证的用户提示；SMB 通道不用。</param>
+/// <param name="Route">经跳板机时的路由；直接连接为 null。打开成功后归返回的文件系统所有，随它释放；
+/// 打开失败时由调用方释放。</param>
 public sealed record FileSystemOpenRequest(
     ConnectionProfile Profile,
     ResolvedCredential Credential,
     ISshHostKeyPolicy? HostKeyPolicy,
-    ISshInteractiveAuthPrompt? AuthPrompt = null);
+    ISshInteractiveAuthPrompt? AuthPrompt = null,
+    ISessionRoute? Route = null);
 
 /// <summary>
 /// 某个传输通道的文件系统工厂，用于「不建立会话」的独立文件传输。

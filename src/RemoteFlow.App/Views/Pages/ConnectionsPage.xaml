@@ -108,6 +108,7 @@
             <MenuItem Tag="powershell" Header="PowerShell 会话" views:MenuItemAssist.IconKey="Ui.ProtocolSsh" Click="OnPowerShellMenuClick" />
             <Separator />
             <MenuItem Tag="test" Header="测试连接" views:MenuItemAssist.IconKey="Ui.Pending" Click="OnTestMenuClick" />
+            <MenuItem Tag="wake" Header="网络唤醒" views:MenuItemAssist.IconKey="Ui.Power" Click="OnWakeMenuClick" />
             <MenuItem Tag="filetransfer" Header="文件传输…" views:MenuItemAssist.IconKey="Ui.FileTransfer" Click="OnFileTransferMenuClick" />
             <MenuItem Tag="copyaddress" Header="复制地址" views:MenuItemAssist.IconKey="Ui.Copy" Click="OnCopyAddressMenuClick" />
             <Separator />

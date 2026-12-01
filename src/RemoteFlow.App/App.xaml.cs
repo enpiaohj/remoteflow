@@ -351,11 +351,17 @@ public partial class App : System.Windows.Application
         services.AddSingleton<AppServices.RememberedCredentialService>();
         services.AddSingleton<AppServices.ConnectionSearchService>();
         services.AddSingleton<PresenceProbeService>();
+        services.AddSingleton<IWakeOnLanSender, RemoteFlow.Infrastructure.Network.WakeOnLanSender>();
+        services.AddSingleton<IMacAddressResolver, RemoteFlow.Infrastructure.Network.ArpMacAddressResolver>();
+        services.AddSingleton<RemoteFlow.Core.Import.IRdpHistorySource, RemoteFlow.Infrastructure.Import.RdpHistoryReader>();
+        services.AddSingleton<RemoteFlow.Application.Import.ConnectionImportService>();
         services.AddSingleton<AppServices.ImportExportService>();
         services.AddSingleton<AppServices.CredentialBackupService>();
         services.AddSingleton<LocalBackupService>();
         services.AddSingleton<LocalDataWiper>();
         services.AddCloudSync();
+        services.AddSingleton<ISessionRouteFactory, SshJumpRouteFactory>();
+        services.AddSingleton<AppServices.SessionRouteResolver>();
         services.AddSingleton<AppServices.SessionManager>();
 
         // ── 协议 Provider：新增协议只需在此追加一行 ───────────────

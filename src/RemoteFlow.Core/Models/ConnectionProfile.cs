@@ -63,6 +63,14 @@ public sealed class ConnectionProfile
     /// <summary>VMware ESXi 虚拟机控制台参数。老连接缺该字段时取默认值（未启用）。</summary>
     public VmwareOptions Vmware { get; set; } = new();
 
+    /// <summary>网络参数（跳板机、网络唤醒）。老连接缺该字段时取默认值（直接连接）。</summary>
+    public NetworkOptions Network { get; set; } = new();
+
+    /// <summary>本机能否直接访问到目标。经跳板机或 RD 网关的连接，从本机直接探测只会得出「离线」。</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsDirectlyReachable
+        => Network.JumpConnectionId is null && !(Protocol == ProtocolType.Rdp && Rdp.UsesGateway);
+
     /// <summary>按协议返回标准默认端口。</summary>
     public static int GetDefaultPort(ProtocolType protocol) => protocol switch
     {
@@ -95,7 +103,8 @@ public sealed class ConnectionProfile
             Ssh = Ssh.Clone(),
             Vnc = Vnc.Clone(),
             FileTransfer = FileTransfer.Clone(),
-            Vmware = Vmware.Clone()
+            Vmware = Vmware.Clone(),
+            Network = Network.Clone()
         };
     }
 }

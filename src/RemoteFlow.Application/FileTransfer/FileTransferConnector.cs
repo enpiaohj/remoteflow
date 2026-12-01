@@ -36,14 +36,17 @@ public sealed class FileTransferConnector : IFileTransferConnector
     private readonly ISshHostKeyPolicy _hostKeyPolicy;
     private readonly ISshInteractiveAuthPrompt? _authPrompt;
     private readonly ILogger<FileTransferConnector> _logger;
+    private readonly SessionRouteResolver? _routes;
 
     public FileTransferConnector(
         IEnumerable<IRemoteFileSystemFactory> factories,
         CredentialService credentials,
         ISshHostKeyPolicy hostKeyPolicy,
         ILogger<FileTransferConnector> logger,
-        ISshInteractiveAuthPrompt? authPrompt = null)
+        ISshInteractiveAuthPrompt? authPrompt = null,
+        SessionRouteResolver? routes = null)
     {
+        _routes = routes;
         _authPrompt = authPrompt;
         _factories = factories.ToDictionary(f => f.Channel);
         _credentials = credentials;
@@ -57,6 +60,11 @@ public sealed class FileTransferConnector : IFileTransferConnector
         if (channel is null)
         {
             return new FileTransferSupport(false, null, "VNC 协议本身不支持文件传输。");
+        }
+
+        if (profile.Network.JumpConnectionId is not null && channel.Value != FileTransferChannel.Sftp)
+        {
+            return new FileTransferSupport(false, channel, "经跳板机的连接只支持 SFTP 文件传输，不支持 SMB。");
         }
 
         if (!_factories.TryGetValue(channel.Value, out var factory))
@@ -97,9 +105,32 @@ public sealed class FileTransferConnector : IFileTransferConnector
             }
 
             var factory = _factories[support.Channel!.Value];
-            var fileSystem = await factory
-                .OpenAsync(new FileSystemOpenRequest(profile, credential, _hostKeyPolicy, _authPrompt), cancellationToken)
-                .ConfigureAwait(false);
+            ISessionRoute? route = null;
+            if (profile.Network.JumpConnectionId is not null)
+            {
+                route = _routes is null
+                    ? throw new ConnectionException(ConnectionErrorCode.ComponentUnavailable, "本平台版本暂不支持经跳板机连接。")
+                    : await _routes.CreateAsync(profile, _hostKeyPolicy, _authPrompt, cancellationToken).ConfigureAwait(false);
+            }
+
+            IRemoteFileSystem fileSystem;
+            try
+            {
+                // 打开成功后路由归文件系统所有，随它一起释放。
+                fileSystem = await factory
+                    .OpenAsync(
+                        new FileSystemOpenRequest(profile, credential, _hostKeyPolicy, _authPrompt, route), cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch
+            {
+                if (route is not null)
+                {
+                    await route.DisposeAsync().ConfigureAwait(false);
+                }
+
+                throw;
+            }
 
             _logger.LogInformation(
                 "已打开文件传输通道 {Channel}（连接 {ConnectionId}）", support.Channel, profile.Id);

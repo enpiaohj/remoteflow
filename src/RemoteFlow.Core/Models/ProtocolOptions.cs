@@ -53,6 +53,21 @@ public sealed class RdpOptions
     /// </summary>
     public RdpConnectionQuality ConnectionQuality { get; set; } = RdpConnectionQuality.Auto;
 
+    /// <summary>连接到管理员会话（等同 <c>mstsc /admin</c>）。服务器会话数已满或需要控制台会话时使用。</summary>
+    public bool AdminSession { get; set; }
+
+    /// <summary>远程桌面网关（RD 网关）服务器；<see cref="GatewayUsage"/> 不为 None 时使用。</summary>
+    public string GatewayHost { get; set; } = string.Empty;
+
+    public RdGatewayUsage GatewayUsage { get; set; } = RdGatewayUsage.None;
+
+    /// <summary>网关单独使用的凭据；null 表示与远程计算机使用同一组凭据。</summary>
+    public Guid? GatewayCredentialId { get; set; }
+
+    /// <summary>本次连接是否经 RD 网关。</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool UsesGateway => GatewayUsage != RdGatewayUsage.None && !string.IsNullOrWhiteSpace(GatewayHost);
+
     public RdpOptions Clone() => (RdpOptions)MemberwiseClone();
 }
 

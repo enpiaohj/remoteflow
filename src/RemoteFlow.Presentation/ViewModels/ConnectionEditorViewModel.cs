@@ -33,7 +33,9 @@ public sealed partial class ConnectionEditorViewModel : ObservableObject
         Guid? defaultGroupId = null,
         ProtocolType? preselectedProtocol = null,
         Services.ConnectionEditorSeed? seed = null,
-        Func<Task<Credential?>>? createCredentialAsync = null)
+        Func<Task<Credential?>>? createCredentialAsync = null,
+        IReadOnlyList<ConnectionProfile>? jumpCandidates = null,
+        Func<string, Task<string?>>? resolveMac = null)
     {
         _createCredentialAsync = createCredentialAsync;
         _isNew = existing is null;
@@ -118,6 +120,8 @@ public sealed partial class ConnectionEditorViewModel : ObservableObject
         {
             IsSelected = _profile.TagIds.Contains(t.Id)
         })];
+
+        InitializeNetwork(credentials, jumpCandidates, resolveMac);
 
         _name = _profile.Name;
         _host = _profile.Host;
@@ -625,6 +629,11 @@ public sealed partial class ConnectionEditorViewModel : ObservableObject
         if (IsRdp && IsFileTransferSftp && FileTransfer.SftpPort is < 1 or > 65535)
         {
             ValidationMessage = "SFTP 端口必须在 1~65535 之间。";
+            return null;
+        }
+
+        if (!TryApplyNetwork())
+        {
             return null;
         }
 

@@ -1,0 +1,86 @@
+using RemoteFlow.Core.Abstractions;
+using RemoteFlow.Core.Models;
+using RemoteFlow.Core.Sessions;
+
+namespace RemoteFlow.Application.Services;
+
+/// <summary>
+/// 按连接的网络设置决定走哪条路径。终端会话与文件传输共用。
+/// <para>
+/// 设置了跳板机的连接<b>绝不退回直接连接</b>：任何一项条件不满足都抛异常说明原因——
+/// 悄悄直连可能把凭据发给网络上同名的另一台机器。
+/// </para>
+/// </summary>
+public sealed class SessionRouteResolver(
+    IConnectionRepository connections,
+    CredentialService credentials,
+    ISessionRouteFactory? factory = null)
+{
+    /// <returns>直接连接返回 null。返回的路由由调用方接管释放。</returns>
+    public async Task<ISessionRoute?> CreateAsync(
+        ConnectionProfile profile, ISshHostKeyPolicy? hostKeyPolicy, ISshInteractiveAuthPrompt? authPrompt,
+        CancellationToken cancellationToken)
+    {
+        if (profile.Network.JumpConnectionId is not { } jumpId)
+        {
+            return null;
+        }
+
+        if (factory is null)
+        {
+            throw Unavailable("本平台版本暂不支持经跳板机连接。");
+        }
+
+        if (profile.Vmware.Enabled)
+        {
+            throw Unavailable("虚拟机控制台暂不支持经跳板机连接。");
+        }
+
+        if (profile.Protocol == ProtocolType.Rdp && profile.Rdp.UsesGateway)
+        {
+            throw Unavailable("不能同时使用 RD 网关和 SSH 跳板机，请在连接编辑器中只保留一种。");
+        }
+
+        if (jumpId == profile.Id)
+        {
+            throw Unavailable("跳板机不能是这条连接自身。");
+        }
+
+        var jump = await connections.GetByIdAsync(jumpId, cancellationToken)
+            ?? throw Unavailable("作为跳板机的连接已不存在，请在连接编辑器中重新选择。");
+
+        if (jump.Protocol != ProtocolType.Ssh)
+        {
+            throw Unavailable($"跳板机连接「{jump.Name}」不是 SSH 连接。");
+        }
+
+        if (jump.Network.JumpConnectionId is not null)
+        {
+            throw Unavailable($"只支持一级跳板：跳板机连接「{jump.Name}」自身还设置了跳板机。");
+        }
+
+        if (jump.CredentialId is not { } credentialId)
+        {
+            throw new ConnectionException(
+                ConnectionErrorCode.CredentialMissing, $"请先为跳板机连接「{jump.Name}」指定已保存的凭据。");
+        }
+
+        var credential = await credentials.ResolveAsync(credentialId, cancellationToken)
+            ?? throw new ConnectionException(
+                ConnectionErrorCode.CredentialMissing, $"跳板机连接「{jump.Name}」引用的凭据已不存在。");
+
+        if (credential.SecretMissing
+            || (string.IsNullOrEmpty(credential.Password) && string.IsNullOrEmpty(credential.PrivateKey)))
+        {
+            credential.Dispose();
+            throw new ConnectionException(
+                ConnectionErrorCode.CredentialSecretMissing,
+                $"跳板机连接「{jump.Name}」的凭据没有保存密码或私钥。");
+        }
+
+        return factory.Create(jump, credential, hostKeyPolicy, authPrompt);
+    }
+
+    private static ConnectionException Unavailable(string message)
+        => new(ConnectionErrorCode.ComponentUnavailable, message);
+}

@@ -27,8 +27,12 @@ public sealed class SftpFileSystem : IRemoteFileSystem
 
     private int _disposed;
 
-    public SftpFileSystem(SftpClient client, ILogger logger)
+    /// <summary>这条 SFTP 连接独占的跳板路由（独立文件传输经跳板机时）；会话内打开的 SFTP 复用会话路由，此处为 null。</summary>
+    private readonly IAsyncDisposable? _ownedRoute;
+
+    public SftpFileSystem(SftpClient client, ILogger logger, IAsyncDisposable? ownedRoute = null)
     {
+        _ownedRoute = ownedRoute;
         _client = client;
         _logger = logger;
         InitialPath = InitialDirectory(client);

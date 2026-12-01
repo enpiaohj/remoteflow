@@ -22,7 +22,8 @@ public sealed class DialogService(
     ICredentialRepository credentials,
     CredentialService credentialService,
     AppSettings settings,
-    ILoggerFactory loggerFactory) : IDialogService, IConnectionEditorDialogService, IConnectionSeedDialogService
+    ILoggerFactory loggerFactory,
+    RemoteFlow.Core.Models.IMacAddressResolver? macResolver = null) : IDialogService, IConnectionEditorDialogService, IConnectionSeedDialogService
 {
     /// <summary>
     /// 连接编辑器里「新建凭据」：弹出凭据编辑框，确认后立即落库并返回。
@@ -99,6 +100,8 @@ public sealed class DialogService(
             ? defaultGroupId ?? await defaultGroup.ResolveDefaultAsync()
             : (Guid?)null;
 
+        var jumpCandidates = await connections.GetAllAsync();
+
         return await InvokeOnUiAsync<ConnectionEditorResult?>(() =>
         {
             var viewModel = new ConnectionEditorViewModel(
@@ -110,7 +113,9 @@ public sealed class DialogService(
                 resolvedGroupId,
                 preselectedProtocol,
                 seed,
-                CreateCredentialForEditorAsync);
+                CreateCredentialForEditorAsync,
+                jumpCandidates,
+                macResolver is null ? null : host => macResolver.ResolveAsync(host));
             var dialog = new ConnectionEditorDialog(viewModel, ManageTagsAsync) { Owner = Owner };
 
             return dialog.ShowDialog() == true && dialog.Result is { } profile

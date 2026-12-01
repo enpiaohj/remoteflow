@@ -149,12 +149,17 @@ public sealed partial class VncSession : IRemoteSession, IAuthenticationHandler,
                 ? new VncLibClient(_loggerFactory, vmwareImplementation)
                 : new VncLibClient(_loggerFactory);
 
+            // 经跳板机时连本机的转发端口；虚拟机控制台不经路由。
+            var endpoint = _request.Route is { } route
+                ? await route.OpenAsync(Profile.Host, Profile.Port, linkedCts.Token)
+                : new RouteEndpoint(Profile.Host, Profile.Port);
+
             var transport = Profile.Vmware.Enabled
                 ? await ResolveVmwareTransportAsync(linkedCts.Token)
                 : new TcpTransportParameters
                 {
-                    Host = Profile.Host,
-                    Port = Profile.Port
+                    Host = endpoint.Host,
+                    Port = endpoint.Port
                 };
 
             var parameters = new ConnectParameters
@@ -303,6 +308,11 @@ public sealed partial class VncSession : IRemoteSession, IAuthenticationHandler,
 
         // 先走同一套幂等断开：标记收尾 → 取消会话 CTS → 释放连接 → 置 Disconnected。
         await DisconnectAsync();
+
+        if (_request.Route is { } route)
+        {
+            await route.DisposeAsync();
+        }
 
         RenderTarget.Dispose();
 
@@ -911,6 +921,7 @@ public sealed partial class VncSession : IRemoteSession, IAuthenticationHandler,
         ErrorMessage = ex is ConnectionException connectionException
             ? connectionException.Message
             : ConnectionException.Describe(code);
+        ErrorMessage = RouteHint.Append(ErrorMessage, ex, code, _request.Route, Profile.Host, Profile.Port);
 
         if (ex is not null)
         {

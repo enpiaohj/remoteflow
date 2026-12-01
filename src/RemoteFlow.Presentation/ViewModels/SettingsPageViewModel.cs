@@ -141,8 +141,12 @@ public sealed partial class SettingsPageViewModel : ObservableObject
         LocalBackupService localBackup,
         CloudSyncViewModel cloudSync,
         ILogger<SettingsPageViewModel> logger,
-        RemoteFlow.Core.Sessions.IPowerShellTrustedHosts? powerShellTrustedHosts = null)
+        RemoteFlow.Core.Sessions.IPowerShellTrustedHosts? powerShellTrustedHosts = null,
+        RemoteFlow.Application.Import.ConnectionImportService? connectionImport = null,
+        RemoteFlow.Core.Import.IRdpHistorySource? rdpHistory = null)
     {
+        _connectionImport = connectionImport;
+        _rdpHistory = rdpHistory;
         _powerShellTrustedHosts = powerShellTrustedHosts;
         Cloud = cloudSync;
         _settings = settings;

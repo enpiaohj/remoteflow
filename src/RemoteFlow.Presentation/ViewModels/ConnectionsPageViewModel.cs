@@ -127,8 +127,10 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
         IUiDispatcher uiDispatcher,
         SessionManager sessions,
         PresenceProbeService? probe = null,
-        IFileTransferLauncher? fileTransferLauncher = null)
+        IFileTransferLauncher? fileTransferLauncher = null,
+        IWakeOnLanSender? wakeSender = null)
     {
+        _wakeSender = wakeSender;
         _connections = connections;
         _ui = uiDispatcher;
         _groupService = groupService;
@@ -1925,6 +1927,15 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
             return;
         }
 
+        if (!item.Profile.IsDirectlyReachable)
+        {
+            await _dialogs.ShowMessageAsync(
+                "测试连接",
+                "此连接经由跳板机或 RD 网关，从本机直接做 DNS、Ping 和 TCP 诊断不能反映能否连接。\n\n"
+                + "如需排查，请先测试作为跳板机的 SSH 连接，或确认网关服务器可访问。");
+            return;
+        }
+
         await _dialogs.ShowConnectionTestAsync(item.Profile);
     }
 
@@ -2018,6 +2029,8 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
         var snapshot = PresenceFilter == PresenceFilterOption.All
             ? _filtered.ToList()
             : FilterWithoutPresence().ToList();
+        // 经跳板机 / RD 网关的连接不做本机探测，保持「未知」。
+        snapshot.RemoveAll(item => !item.Profile.IsDirectlyReachable);
         if (snapshot.Count == 0)
         {
             return;

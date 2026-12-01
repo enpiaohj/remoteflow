@@ -592,6 +592,52 @@
                                                    Style="{StaticResource Text.Caption}" Margin="0,2,0,0" />
                                     </StackPanel>
                                 </CheckBox>
+                                <CheckBox Style="{StaticResource Dialog.CheckBox}" Margin="0,8,0,8"
+                                          IsChecked="{Binding Rdp.AdminSession}">
+                                    <StackPanel>
+                                        <TextBlock Text="连接到管理员会话" Style="{StaticResource Text.Body}" />
+                                        <TextBlock Text="等同于 mstsc /admin；用于服务器会话数已满或需要控制台会话时"
+                                                   Style="{StaticResource Text.Caption}" Margin="0,2,0,0" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </CheckBox>
+                                <Grid Style="{StaticResource FormRow}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="90" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="RD 网关" Style="{StaticResource Text.FieldLabel}"
+                                               VerticalAlignment="Top" Margin="0,8,12,0" />
+                                    <StackPanel Grid.Column="1">
+                                        <ComboBox Style="{StaticResource Dialog.ComboBox}" AutomationProperties.Name="RD 网关使用方式"
+                                                  ItemsSource="{Binding GatewayUsageOptions}" SelectedItem="{Binding SelectedGatewayUsage}"
+                                                  DisplayMemberPath="Label" />
+                                    </StackPanel>
+                                </Grid>
+                                <Grid Style="{StaticResource FormRow}" Visibility="{Binding UsesRdGateway, Converter={StaticResource BoolToVisibility}}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="90" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="网关地址" Style="{StaticResource Text.FieldLabel}"
+                                               VerticalAlignment="Top" Margin="0,8,12,0" />
+                                    <StackPanel Grid.Column="1">
+                                        <TextBox Style="{StaticResource Input.TextBox}" AutomationProperties.Name="RD 网关服务器地址"
+                                                 Text="{Binding GatewayHost, UpdateSourceTrigger=PropertyChanged}" />
+                                    </StackPanel>
+                                </Grid>
+                                <Grid Style="{StaticResource FormRow}" Visibility="{Binding UsesRdGateway, Converter={StaticResource BoolToVisibility}}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="90" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="网关凭据" Style="{StaticResource Text.FieldLabel}"
+                                               VerticalAlignment="Top" Margin="0,8,12,0" />
+                                    <StackPanel Grid.Column="1">
+                                        <ComboBox Style="{StaticResource Dialog.ComboBox}" AutomationProperties.Name="RD 网关凭据"
+                                                  ItemsSource="{Binding GatewayCredentialOptions}" SelectedItem="{Binding SelectedGatewayCredential}"
+                                                  DisplayMemberPath="Name" />
+                                    </StackPanel>
+                                </Grid>
                             </StackPanel>
 
                             <!-- SSH 高级设置 -->
@@ -677,6 +723,46 @@
                                     </StackPanel>
                                 </Border>
                             </StackPanel>
+
+                            <!-- 网络（所有协议通用） -->
+                            <Border Style="{StaticResource Surface.Divider}" Margin="0,14,0,14" />
+                            <TextBlock Text="网络" Style="{StaticResource RdpSectionHeader}" />
+                                <Grid Style="{StaticResource FormRow}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="90" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="跳板机" Style="{StaticResource Text.FieldLabel}"
+                                               VerticalAlignment="Top" Margin="0,8,12,0" />
+                                    <StackPanel Grid.Column="1">
+                                        <ComboBox Style="{StaticResource Dialog.ComboBox}" AutomationProperties.Name="跳板机"
+                                                  ItemsSource="{Binding JumpOptions}" SelectedItem="{Binding SelectedJump}"
+                                                  DisplayMemberPath="Name" />
+                                        <TextBlock Style="{StaticResource Text.Caption}" Margin="0,3,0,0" TextWrapping="Wrap"
+                                                   Text="先登录所选的 SSH 连接，再经它转发到本计算机。只支持一级；经跳板机时不支持 SMB 文件传输和 PowerShell 会话。" />
+                                    </StackPanel>
+                                </Grid>
+                                <Grid Style="{StaticResource FormRow}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="90" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="物理地址" Style="{StaticResource Text.FieldLabel}"
+                                               VerticalAlignment="Top" Margin="0,8,12,0" />
+                                    <StackPanel Grid.Column="1">
+                                        <DockPanel>
+                                            <Button DockPanel.Dock="Right" Style="{StaticResource Button.Secondary}" Content="从网络读取"
+                                                    Margin="8,0,0,0" Command="{Binding ReadMacCommand}"
+                                                    Visibility="{Binding CanReadMac, Converter={StaticResource BoolToVisibility}}" />
+                                            <TextBox Style="{StaticResource Input.TextBox}" AutomationProperties.Name="物理地址"
+                                                     Text="{Binding MacAddress, UpdateSourceTrigger=PropertyChanged}" />
+                                        </DockPanel>
+                                        <TextBlock Style="{StaticResource Text.Caption}" Margin="0,3,0,0" TextWrapping="Wrap"
+                                                   Text="网卡的 MAC 地址，用于网络唤醒。可留空。" />
+                                        <TextBlock Style="{StaticResource Text.Caption}" Margin="0,3,0,0" TextWrapping="Wrap"
+                                                   Text="{Binding MacStatus}" />
+                                    </StackPanel>
+                                </Grid>
                         </StackPanel>
                     </StackPanel>
                 </ScrollViewer>

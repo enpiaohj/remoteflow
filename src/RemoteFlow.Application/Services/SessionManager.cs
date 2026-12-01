@@ -31,6 +31,7 @@ public sealed class SessionManager : IAsyncDisposable
     private readonly IHistoryRepository _history;
     private readonly ISshHostKeyPolicy _hostKeyPolicy;
     private readonly ISshInteractiveAuthPrompt? _authPrompt;
+    private readonly SessionRouteResolver _routes;
     private readonly ILogger<SessionManager> _logger;
 
     private readonly ConcurrentDictionary<Guid, SessionEntry> _sessions = new();
@@ -52,8 +53,10 @@ public sealed class SessionManager : IAsyncDisposable
         ISshHostKeyPolicy hostKeyPolicy,
         ILogger<SessionManager> logger,
         IEnumerable<ISessionKindProvider>? kindProviders = null,
-        ISshInteractiveAuthPrompt? authPrompt = null)
+        ISshInteractiveAuthPrompt? authPrompt = null,
+        ISessionRouteFactory? routeFactory = null)
     {
+        _routes = new SessionRouteResolver(connections, credentials, routeFactory);
         _authPrompt = authPrompt;
         _providers = providers.ToDictionary(p => p.Protocol);
         _kindProviders = (kindProviders ?? []).ToDictionary(p => p.Kind);
@@ -277,6 +280,14 @@ public sealed class SessionManager : IAsyncDisposable
 
             createSession = provider.CreateSession;
         }
+        // 同一主机的 PowerShell 会话走 WinRM，经单端口转发时身份验证与信任列表都对不上。
+        if (kind != SessionKind.Default && profile.Network.JumpConnectionId is not null)
+        {
+            credentialOverride?.Dispose();
+            throw new ConnectionException(
+                ConnectionErrorCode.ComponentUnavailable, "经跳板机的连接暂不支持 PowerShell 会话。");
+        }
+
         // 凭据在此刻才解析，且只在会话存续期间持有。
         ResolvedCredential? credential = credentialOverride;
         if (credential is null && profile.CredentialId is { } credentialId)
@@ -310,20 +321,36 @@ public sealed class SessionManager : IAsyncDisposable
         }
 
         IRemoteSession session;
+        ISessionRoute? route = null;
+        ResolvedCredential? gatewayCredential = null;
         try
         {
+            route = await _routes.CreateAsync(profile, _hostKeyPolicy, _authPrompt, ct);
+            if (kind == SessionKind.Default && profile.Protocol == ProtocolType.Rdp)
+            {
+                gatewayCredential = await ResolveGatewayCredentialAsync(profile, ct);
+            }
+
             session = createSession(new SessionRequest
             {
                 Profile = profile,
                 Credential = credential,
                 HostKeyPolicy = _hostKeyPolicy,
-                AuthPrompt = _authPrompt
+                AuthPrompt = _authPrompt,
+                Route = route,
+                GatewayCredential = gatewayCredential
             });
         }
         catch
         {
-            // 会话创建失败时凭据不会被会话接管，必须由这里负责释放。
+            // 会话创建失败时这些对象不会被会话接管，必须由这里负责释放。
             credential?.Dispose();
+            gatewayCredential?.Dispose();
+            if (route is not null)
+            {
+                await route.DisposeAsync();
+            }
+
             throw;
         }
 
@@ -340,6 +367,25 @@ public sealed class SessionManager : IAsyncDisposable
         SessionCreated?.Invoke(this, session);
         RaiseSessionsChanged();
         return session;
+    }
+
+    private async Task<ResolvedCredential?> ResolveGatewayCredentialAsync(ConnectionProfile profile, CancellationToken ct)
+    {
+        if (!profile.Rdp.UsesGateway || profile.Rdp.GatewayCredentialId is not { } id)
+        {
+            return null;
+        }
+
+        var resolved = await _credentials.ResolveAsync(id, ct);
+        if (resolved is null || resolved.SecretMissing)
+        {
+            resolved?.Dispose();
+            throw new ConnectionException(
+                ConnectionErrorCode.CredentialSecretMissing,
+                "RD 网关使用的凭据已不存在或没有保存密码，请在连接编辑器中重新选择。");
+        }
+
+        return resolved;
     }
 
     /// <summary>关闭并释放指定会话。可重复调用。</summary>

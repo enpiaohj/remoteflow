@@ -35,7 +35,11 @@ public sealed class SftpFileSystemFactory : IRemoteFileSystemFactory
         var host = profile.Host;
         var port = ResolvePort(profile);
         var attemptId = Guid.NewGuid();
+        // 主机密钥按真实目标记录与校验，与实际连接的地址（经跳板机时是本机回环）无关。
         var gate = new SshHostKeyGate(request.HostKeyPolicy, host, port, _logger, attemptId);
+        var endpoint = request.Route is null
+            ? new RouteEndpoint(host, port)
+            : await request.Route.OpenAsync(host, port, cancellationToken).ConfigureAwait(false);
 
         // 最多两轮：首轮若因主机密钥未信任被我方中止，确认后再来一轮（与 SshSession.ConnectAsync 一致）。
         for (var attempt = 0; attempt < 2; attempt++)
@@ -46,7 +50,8 @@ public sealed class SftpFileSystemFactory : IRemoteFileSystemFactory
             var interactive = SshConnectionInfoFactory.CreateInteractiveAuth(
                 host, port, request.Credential, request.AuthPrompt, _logger);
             var info = SshConnectionInfoFactory.Build(
-                host, port, request.Credential, profile.Ssh.ConnectTimeoutSeconds, profile.Ssh.Encoding, interactive);
+                endpoint.Host, endpoint.Port, request.Credential, profile.Ssh.ConnectTimeoutSeconds, profile.Ssh.Encoding,
+                interactive);
             var client = new SftpClient(info);
             client.HostKeyReceived += gate.OnHostKeyReceived;
             if (profile.Ssh.KeepAliveSeconds > 0)
@@ -64,7 +69,7 @@ public sealed class SftpFileSystemFactory : IRemoteFileSystemFactory
 
                 client.HostKeyReceived -= gate.OnHostKeyReceived;
                 _logger.LogInformation("SFTP 已连接（独立文件传输），尝试 {Attempt}", attempt + 1);
-                return new SftpFileSystem(client, _logger);
+                return new SftpFileSystem(client, _logger, request.Route);
             }
             catch (Exception ex)
             {

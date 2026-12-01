@@ -18,7 +18,9 @@ public sealed class SqliteConnectionRepository(RemoteFlowDatabase database) : IC
     /// 协议参数的 JSON 载体。<see cref="FileTransfer"/> 是后加的字段，带默认值 null：
     /// 升级前写入的老数据没有该键，反序列化得到 null，由 <see cref="Map"/> 补默认值，行为与「未配置」一致。
     /// </summary>
-    private sealed record OptionsPayload(RdpOptions Rdp, SshOptions Ssh, VncOptions Vnc, FileTransferOptions? FileTransfer = null, VmwareOptions? Vmware = null);
+    private sealed record OptionsPayload(
+        RdpOptions Rdp, SshOptions Ssh, VncOptions Vnc, FileTransferOptions? FileTransfer = null, VmwareOptions? Vmware = null,
+        NetworkOptions? Network = null);
 
     public async Task<IReadOnlyList<ConnectionProfile>> GetAllAsync(CancellationToken ct = default)
     {
@@ -172,7 +174,8 @@ public sealed class SqliteConnectionRepository(RemoteFlowDatabase database) : IC
 
     private static void BindProfile(SqliteCommand command, ConnectionProfile profile)
     {
-        var options = new OptionsPayload(profile.Rdp, profile.Ssh, profile.Vnc, profile.FileTransfer, profile.Vmware);
+        var options = new OptionsPayload(
+            profile.Rdp, profile.Ssh, profile.Vnc, profile.FileTransfer, profile.Vmware, profile.Network);
 
         command.Parameters.AddWithValue("$id", profile.Id.ToString());
         command.Parameters.AddWithValue("$name", profile.Name);
@@ -223,7 +226,8 @@ public sealed class SqliteConnectionRepository(RemoteFlowDatabase database) : IC
             Ssh = options?.Ssh ?? new SshOptions(),
             Vnc = options?.Vnc ?? new VncOptions(),
             FileTransfer = options?.FileTransfer ?? new FileTransferOptions(),
-            Vmware = options?.Vmware ?? new VmwareOptions()
+            Vmware = options?.Vmware ?? new VmwareOptions(),
+            Network = options?.Network ?? new NetworkOptions()
         };
     }
 
