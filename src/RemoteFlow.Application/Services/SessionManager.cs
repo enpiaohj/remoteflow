@@ -470,13 +470,18 @@ public sealed class SessionManager : IAsyncDisposable
         }
     }
 
-    /// <summary>关闭全部会话。应用退出时调用，确保协议资源被完整释放。</summary>
+    /// <summary>
+    /// 关闭全部会话。应用退出时调用，确保协议资源被完整释放。
+    /// <para>
+    /// 并行关闭：总耗时取决于最慢的一个，而不是各会话之和——退出流程只给有限时间。
+    /// 各会话的断开仍在<b>调用线程</b>上依次发起（RDP 控件的断开是同步调用，执行线程与逐个关闭时一致），
+    /// 之后的等待彼此重叠。单个会话关闭失败不影响其他会话。
+    /// </para>
+    /// </summary>
     public async Task CloseAllAsync()
     {
-        foreach (var sessionId in _sessions.Keys.ToList())
-        {
-            await CloseSessionAsync(sessionId);
-        }
+        var closing = _sessions.Keys.ToList().Select(CloseSessionAsync).ToList();
+        await Task.WhenAll(closing);
     }
 
     // ── 历史记录 ──────────────────────────────────────────────────

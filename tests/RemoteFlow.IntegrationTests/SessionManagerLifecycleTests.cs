@@ -532,6 +532,25 @@ public sealed class SessionManagerLifecycleTests : IDisposable
         Protocol = ProtocolType.Vnc,
     };
 
+    [Fact]
+    public async Task 全部关闭时并行进行_总耗时不随会话数累加()
+    {
+        // 每个会话的收尾都挂到超时为止：逐个关闭要 3 × 超时，并行只需约 1 ×。
+        _provider.SessionFactory = static p => new FakeSession(p, hangTeardown: true);
+        _manager.CloseTimeout = TimeSpan.FromSeconds(1);
+        for (var i = 0; i < 3; i++)
+        {
+            await _manager.CreateSessionAsync(NewProfile($"并行{i}"));
+        }
+
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        await _manager.CloseAllAsync();
+
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(2.5), $"耗时 {watch.Elapsed.TotalSeconds:0.00}s");
+        Assert.Equal(0, _manager.ActiveSessionCount);
+        Assert.Equal(3, _closed);
+    }
+
     // ── 内存 Fake ────────────────────────────────────────────────
 
     private sealed class FakeProvider : IConnectionProvider

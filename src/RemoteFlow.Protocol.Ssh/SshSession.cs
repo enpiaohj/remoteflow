@@ -537,24 +537,9 @@ public sealed partial class SshSession : ITerminalSession, IFileTransferSession,
                 await _readLoopCts.CancelAsync();
             }
 
-            if (!skipReadLoopWait && _readLoopTask is not null)
-            {
-                // 读取循环可能阻塞在网络读上，等待时给一个上限，避免关闭 Tab 卡住 UI。
-                var readLoop = _readLoopTask;
-                if (!ReferenceEquals(await Task.WhenAny(readLoop, Task.Delay(TimeSpan.FromSeconds(2))), readLoop))
-                {
-                    _logger.LogWarning("SSH 会话 {SessionId} 读取循环在清理时未及时退出，按超时继续释放", SessionId);
-                }
-            }
-
-            _readLoopTask = null;
-
             // 结束发送队列；写入线程若正阻塞在发送上，随下面的释放返回。
             _outbound?.Writer.TryComplete();
             _outbound = null;
-
-            _readLoopCts?.Dispose();
-            _readLoopCts = null;
 
             // 文件传输通道先于 SSH 连接释放：先取消它的在途操作再断开，
             // 否则随后 _client 被释放会让传输以「已释放」异常收场，也可能拖过关闭预算。
@@ -564,12 +549,29 @@ public sealed partial class SshSession : ITerminalSession, IFileTransferSession,
                 await sftp.DisposeAsync();
             }
 
+            // 先释放终端通道，再等读取循环：阻塞中的读取不响应取消，只有释放通道才会返回。
+            // 顺序反过来时每次关闭都要白等满下面的上限。
             if (_shell is not null)
             {
                 _shell.ErrorOccurred -= OnTransportError;
                 _shell.Dispose();
                 _shell = null;
             }
+
+            if (!skipReadLoopWait && _readLoopTask is not null)
+            {
+                // 兜底上限：正常情况下通道释放后读取立即返回。
+                var readLoop = _readLoopTask;
+                if (!ReferenceEquals(await Task.WhenAny(readLoop, Task.Delay(TimeSpan.FromSeconds(2))), readLoop))
+                {
+                    _logger.LogWarning("SSH 会话 {SessionId} 读取循环在清理时未及时退出，按超时继续释放", SessionId);
+                }
+            }
+
+            _readLoopTask = null;
+
+            _readLoopCts?.Dispose();
+            _readLoopCts = null;
 
             if (_client is not null)
             {
