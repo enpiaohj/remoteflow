@@ -199,6 +199,9 @@ public sealed partial class SettingsPageViewModel : ObservableObject
     private bool _minimizeToTrayOnClose;
 
     [ObservableProperty]
+    private bool _autoReconnectDroppedSessions;
+
+    [ObservableProperty]
     private AppTheme _selectedTheme;
 
     public IReadOnlyList<AppTheme> ThemeOptions { get; } = [AppTheme.System, AppTheme.Light, AppTheme.Dark];
@@ -472,6 +475,7 @@ public sealed partial class SettingsPageViewModel : ObservableObject
     {
         LaunchOnStartup = _settings.LaunchOnStartup;
         MinimizeToTrayOnClose = _settings.CloseBehavior == WindowCloseBehavior.MinimizeToTray;
+        AutoReconnectDroppedSessions = _settings.AutoReconnectDroppedSessions;
         SelectedTheme = _settings.Theme;
         SelectedWindowMaterial = _settings.WindowMaterial;
         WindowTransparency = _settings.WindowTransparency;
@@ -593,6 +597,7 @@ public sealed partial class SettingsPageViewModel : ObservableObject
     }
 
     partial void OnMinimizeToTrayOnCloseChanged(bool value) => Save();
+    partial void OnAutoReconnectDroppedSessionsChanged(bool value) => Save();
 
     partial void OnSelectedThemeChanged(AppTheme value)
     {
@@ -785,6 +790,7 @@ public sealed partial class SettingsPageViewModel : ObservableObject
 
         _settings.LaunchOnStartup = LaunchOnStartup;
         _settings.CloseBehavior = MinimizeToTrayOnClose ? WindowCloseBehavior.MinimizeToTray : WindowCloseBehavior.Exit;
+        _settings.AutoReconnectDroppedSessions = AutoReconnectDroppedSessions;
         _settings.Theme = SelectedTheme;
         _settings.WindowMaterial = SelectedWindowMaterial;
         _settings.WindowTransparency = WindowTransparency;

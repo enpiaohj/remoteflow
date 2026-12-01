@@ -710,6 +710,7 @@ public sealed partial class SessionTabViewModel : WorkspaceTabViewModel, IDispos
         }
 
         _disposed = true;
+        StopReconnectTimer();
         Session.StateChanged -= OnSessionStateChanged;
         if (Session is IConnectNoticeSource noticeSource)
         {

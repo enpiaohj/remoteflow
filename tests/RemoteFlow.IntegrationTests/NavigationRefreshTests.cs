@@ -28,6 +28,7 @@ public sealed class NavigationRefreshTests : IDisposable
     private readonly NullDialogService _dialogs = new();
     private readonly FileTransferLauncher _launcher = new();
     private readonly FakeTransferConnector _connector = new();
+    private readonly ManualTimerFactory _timers = new();
     private readonly CredentialsPageViewModel _credentialsPage;
     private readonly EmptyConnectionRepository _connectionRepository = new();
     private readonly AppSettings _settings = new()
@@ -87,7 +88,7 @@ public sealed class NavigationRefreshTests : IDisposable
             dialogs,
             settings,
             SynchronousUiDispatcher.Instance,
-            new NoOpTimerFactory(),
+            _timers,
             NullLogger<MainViewModel>.Instance,
             _launcher,
             _connector,
@@ -1495,6 +1496,125 @@ public sealed class NavigationRefreshTests : IDisposable
             SshHostKeyVerificationContext context,
             CancellationToken cancellationToken)
             => Task.FromResult(true);
+    }
+
+    private sealed class DroppableSession(ConnectionProfile profile) : RemoteSessionBase
+    {
+        public override ProtocolType Protocol => ProtocolType.Ssh;
+
+        public override ConnectionProfile Profile => profile;
+
+        public override Task ConnectAsync(CancellationToken cancellationToken = default)
+        {
+            SetState(ConnectionState.Connecting);
+            SetState(ConnectionState.Connected);
+            return Task.CompletedTask;
+        }
+
+        public void Drop()
+        {
+            ErrorCode = ConnectionErrorCode.RemoteClosed;
+            SetState(ConnectionState.Failed);
+        }
+
+        public void RemoteLogout() => SetState(ConnectionState.Disconnected);
+
+        protected override ValueTask PerformTeardownAsync() => ValueTask.CompletedTask;
+    }
+
+    private async Task<(DroppableSession Session, SessionTabViewModel Tab)> OpenDroppableAsync(string name)
+    {
+        DroppableSession? created = null;
+        _provider.Factory = p => created = new DroppableSession(p);
+        var profile = new ConnectionProfile { Name = name, Host = name, Protocol = ProtocolType.Ssh };
+        _connectionRepository.Items[profile.Id] = profile;
+        await _main.OpenSessionAsync(profile);
+        await created!.ConnectAsync();
+        return (created, _main.Tabs.OfType<SessionTabViewModel>().Single(t => t.Session == created));
+    }
+
+    [Fact]
+    public async Task 会话意外中断后倒计时重连_放回原位置且不抢走当前选择()
+    {
+        var (first, firstTab) = await OpenDroppableAsync("a");
+        var (_, secondTab) = await OpenDroppableAsync("b");
+        _main.SelectedTab = secondTab;
+        var index = _main.Tabs.IndexOf(firstTab);
+        var timersBefore = _timers.Created.Count;
+
+        first.Drop();
+
+        Assert.True(firstTab.IsAutoReconnectPending);
+        Assert.Contains("2 秒后自动重新连接", firstTab.AutoReconnectMessage, StringComparison.Ordinal);
+        var countdown = _timers.Created.Skip(timersBefore).Single();
+
+        countdown.Fire();
+        Assert.Contains("1 秒后", firstTab.AutoReconnectMessage, StringComparison.Ordinal);
+        countdown.Fire();
+
+        var replacement = Assert.IsType<SessionTabViewModel>(_main.Tabs[index]);
+        Assert.NotSame(firstTab, replacement);
+        Assert.Equal("a", replacement.Profile.Name);
+        Assert.Equal(1, replacement.AutoReconnectAttempt);
+        Assert.Same(secondTab, _main.SelectedTab);
+        Assert.Equal(2, _main.Tabs.OfType<SessionTabViewModel>().Count());
+    }
+
+    [Fact]
+    public async Task 取消后不再重连_远端正常注销不触发重连()
+    {
+        var (first, firstTab) = await OpenDroppableAsync("a");
+        var timersBefore = _timers.Created.Count;
+        first.Drop();
+        var countdown = _timers.Created.Skip(timersBefore).Single();
+
+        firstTab.CancelAutoReconnectCommand.Execute(null);
+        countdown.Fire();
+        countdown.Fire();
+
+        Assert.False(firstTab.IsAutoReconnectPending);
+        Assert.Contains(firstTab, _main.Tabs);
+
+        var (second, secondTab) = await OpenDroppableAsync("b");
+        second.RemoteLogout();
+        Assert.False(secondTab.IsAutoReconnectPending);
+        Assert.False(secondTab.HasAutoReconnectMessage);
+    }
+
+    /// <summary>定时器由测试手动触发。</summary>
+    private sealed class ManualTimerFactory : IUiTimerFactory
+    {
+        public List<ManualTimer> Created { get; } = [];
+
+        public IUiTimer Create(TimeSpan interval)
+        {
+            var timer = new ManualTimer { Interval = interval };
+            Created.Add(timer);
+            return timer;
+        }
+    }
+
+    private sealed class ManualTimer : IUiTimer
+    {
+        public TimeSpan Interval { get; set; }
+
+        public bool Disposed { get; private set; }
+
+        public event EventHandler? Tick;
+
+        public void Fire()
+        {
+            if (!Disposed)
+            {
+                Tick?.Invoke(this, EventArgs.Empty);
+            }
+        }
+
+        public void Start() { }
+
+        public void Stop() { }
+
+        public void Dispose() => Disposed = true;
     }
 
     private sealed class NoOpTimerFactory : IUiTimerFactory

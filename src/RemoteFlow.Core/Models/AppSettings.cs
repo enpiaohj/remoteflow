@@ -244,6 +244,9 @@ public sealed class AppSettings
     /// <summary>SSH 终端使用 PowerShell 同款配色。</summary>
     public bool SshUsePowerShellColors { get; set; }
 
+    /// <summary>SSH / VNC 会话连接后意外中断时自动重新连接（最多 5 次）。默认开启。</summary>
+    public bool AutoReconnectDroppedSessions { get; set; } = true;
+
     /// <summary>已在 PowerShell 会话里关掉「不支持交互式程序」的提示条。</summary>
     public bool PowerShellInteractiveHintDismissed { get; set; }
 

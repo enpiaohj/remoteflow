@@ -150,6 +150,17 @@
                                    TextWrapping="Wrap"
                                    Margin="0,14,0,0" />
 
+                        <DockPanel Margin="0,12,0,0"
+                                   Visibility="{Binding HasAutoReconnectMessage, Converter={StaticResource BoolToVisibility}, FallbackValue=Collapsed}">
+                            <Button DockPanel.Dock="Right" Style="{StaticResource Button.Subtle}" Content="取消"
+                                    Margin="12,0,0,0" VerticalAlignment="Center"
+                                    AutomationProperties.Name="取消自动重新连接"
+                                    Command="{Binding CancelAutoReconnectCommand}"
+                                    Visibility="{Binding IsAutoReconnectPending, Converter={StaticResource BoolToVisibility}, FallbackValue=Collapsed}" />
+                            <TextBlock Text="{Binding AutoReconnectMessage}" Style="{StaticResource Text.Body}"
+                                       TextWrapping="Wrap" VerticalAlignment="Center" />
+                        </DockPanel>
+
                         <!-- 默认只显示结论；原因说明与命令折叠起来，需要时再展开 -->
                         <Expander Header="{Binding GuidanceHeader}" Margin="0,14,0,0"
                                   Foreground="{DynamicResource Brand.Default}"

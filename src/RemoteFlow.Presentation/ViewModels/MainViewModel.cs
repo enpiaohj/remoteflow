@@ -155,6 +155,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         // 状态栏“已连接 N 个会话”改为订阅聚合 SessionsChanged 一次：会话创建 / 任意状态跳变 /
         // 移除都会触发，不再逐会话订阅 StateChanged。
         _sessions.SessionsChanged += OnSessionsChanged;
+        _sessions.SessionStateChanged += OnSessionStateForReconnect;
 
         // 设置页的「数据与备份」改动了本地数据时刷新当前页。
         _settingsPage.DataChanged += async (_, _) => await ReloadCurrentPageAsync();
@@ -1296,8 +1297,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             // 协议专属动作（缩放、Ctrl+Alt+Del 等）由各协议视图自己订阅处理。
             tab.ActionRequested += OnSessionActionRequested;
 
-            Tabs.Add(tab);
-            SelectedTab = tab;
+            PlaceSessionTab(tab);
         }
         catch (Exception ex)
         {
@@ -2076,6 +2076,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _sessions.SessionCreated -= OnSessionCreated;
         _sessions.SessionClosed -= OnSessionClosed;
         _sessions.SessionsChanged -= OnSessionsChanged;
+        _sessions.SessionStateChanged -= OnSessionStateForReconnect;
 
         if (_fileTransferLauncher is not null)
         {
