@@ -24,7 +24,7 @@ RemoteFlow 按GPL-3.0 许可证发布。本文件列出随源码分发 / 运行�
 
 - **.NET Runtime / Windows Desktop Runtime**（.NET 10）—— MIT（.NET Foundation）
 - **mstscax.dll（RDP ActiveX）** —— 随 Windows 系统组件提供，不随本应用分发，遵循 Microsoft Windows 许可条款。
-- **xterm.js**（经 WebView2 内嵌资源加载，SSH 终端前端）—— MIT，https://xtermjs.org
+- **xterm.js**（经 WebView2 内嵌资源加载，SSH 终端前端）—— MIT，https://xtermjs.org ；含官方组件 `@xterm/addon-web-links` 0.11.0（终端内网页链接识别）
 - **libjpeg-turbo / TurboJPEG**（3.2.1，`turbojpeg.dll` 随程序分发，VNC Tight 编码的 JPEG 解码）—— IJG License + Modified (3-clause) BSD License，https://libjpeg-turbo.org ；来源与校验值见 `native/turbojpeg/README.md`，许可证全文见文末。
 - **Fluent UI System Icons**（Microsoft，界面线性操作图标的矢量几何，由 `scripts/build-ui-icons.py` 生成 `Themes/UiIcons.xaml`）—— MIT，https://github.com/microsoft/fluentui-system-icons ；许可证全文见文末。
 

@@ -203,6 +203,37 @@ public sealed class NavigationRefreshTests : IDisposable
     }
 
     [Fact]
+    public void 终端提醒_未查看前只上报一次_清除后可再次上报_移除的标签不再汇总()
+    {
+        var tab = new SessionTabViewModel(
+            new FakeSession(), _ => Task.CompletedTask, _ => Task.CompletedTask,
+            SynchronousUiDispatcher.Instance, new NoOpTimerFactory());
+        _main.Tabs.Add(tab);
+        var raised = new List<SessionTabViewModel>();
+        _main.SessionAttentionRaised += (_, t) => raised.Add(t);
+
+        tab.RequestAttention(string.Empty);
+        tab.RequestAttention("需要确认");
+
+        Assert.True(_main.HasAttentionSession);
+        Assert.Single(raised);
+        Assert.Equal("需要查看：需要确认", tab.AttentionToolTip);
+
+        tab.ClearAttention();
+        Assert.False(_main.HasAttentionSession);
+        Assert.Equal("需要查看", tab.AttentionToolTip);
+
+        tab.RequestAttention("完成");
+        Assert.Equal(2, raised.Count);
+
+        _main.Tabs.Remove(tab);
+        Assert.False(_main.HasAttentionSession);
+        tab.ClearAttention();
+        tab.RequestAttention("已关闭的会话");
+        Assert.Equal(2, raised.Count);
+    }
+
+    [Fact]
     public async Task 启动数据准备未完成时_页面等它完成后才读取数据()
     {
         var seed = new TaskCompletionSource();

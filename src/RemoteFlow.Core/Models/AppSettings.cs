@@ -168,6 +168,12 @@ public sealed class AppSettings
     /// <summary>关闭一个仍在连接 / 已连接的会话前先确认，避免误点 × 丢掉进行中的连接。</summary>
     public bool ConfirmCloseSession { get; set; } = true;
 
+    /// <summary>不在前台的终端会话发出响铃或终端通知时，在标签上标记提醒，窗口不在前台时闪烁任务栏。</summary>
+    public bool TerminalAttentionAlerts { get; set; } = true;
+
+    /// <summary>应用程序窗口不在前台时，终端提醒同时发送 Windows 通知。依赖 <see cref="TerminalAttentionAlerts"/>。</summary>
+    public bool TerminalAttentionNotifications { get; set; } = true;
+
     /// <summary>启动时，若上次退出时还开着会话，提示是否重新打开这些会话。</summary>
     public bool OfferRestoreSessions { get; set; } = true;
 
@@ -263,6 +269,12 @@ public sealed class AppSettings
     /// </summary>
     public bool SshBracketedPaste { get; set; } = true;
 
+    /// <summary>SSH 终端中 Shift+Enter 发送换行符（等同 Ctrl+J），供命令行工具换行而不提交。</summary>
+    public bool SshShiftEnterNewline { get; set; } = true;
+
+    /// <summary>允许远端程序经 OSC 52 写入本机剪贴板（只写不读，且仅限正在查看的会话）。</summary>
+    public bool SshAllowRemoteClipboard { get; set; } = true;
+
     // ── VNC 默认值 ────────────────────────────────────────
     public VncScaleMode VncDefaultScaleMode { get; set; } = VncScaleMode.FitToWindow;
     public bool VncDefaultViewOnly { get; set; }
@@ -270,6 +282,9 @@ public sealed class AppSettings
 
     /// <summary>新建 VNC 连接默认开启「剪贴板同步（远端 → 本机）」。</summary>
     public bool VncDefaultClipboardToLocal { get; set; } = true;
+
+    /// <summary>新建 VNC 连接默认开启「剪贴板同步（本机 → 远端）」。</summary>
+    public bool VncDefaultClipboardFromLocal { get; set; } = true;
 
     // ── 安全 ──────────────────────────────────────────────
     /// <summary>连接历史保留天数。0 表示不自动清理。</summary>

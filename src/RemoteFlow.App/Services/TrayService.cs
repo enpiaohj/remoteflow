@@ -41,7 +41,11 @@ public sealed class TrayService : IDisposable
     private readonly ConnectionService _connections;
     private readonly IDialogService _dialogs;
     private readonly SettingsPageViewModel _settingsPage;
+    private readonly AppSettings _settings;
     private readonly ILogger<TrayService> _logger;
+
+    /// <summary>当前通知对应的会话；点击通知时切到它。</summary>
+    private SessionTabViewModel? _notifiedTab;
 
     private NotifyIcon? _notifyIcon;
     private WpfContextMenu? _menu;
@@ -68,8 +72,10 @@ public sealed class TrayService : IDisposable
         ConnectionService connections,
         IDialogService dialogs,
         SettingsPageViewModel settingsPage,
+        AppSettings settings,
         ILogger<TrayService> logger)
     {
+        _settings = settings;
         _window = window;
         _mainViewModel = mainViewModel;
         _sessions = sessions;
@@ -101,6 +107,43 @@ public sealed class TrayService : IDisposable
         _clickTimer.Tick += OnSingleClickTimerTick;
         notifyIcon.MouseClick += OnNotifyIconMouseClick;
         notifyIcon.MouseDoubleClick += OnNotifyIconMouseDoubleClick;
+
+        notifyIcon.BalloonTipClicked += OnAttentionNotificationClicked;
+        _mainViewModel.SessionAttentionRaised += OnSessionAttentionRaised;
+    }
+
+    // ── 终端提醒 ──────────────────────────────────────────────────
+
+    // 应用程序在前台时标签上的标记已经够用；不在前台时闪烁任务栏，并按设置发 Windows 通知。
+    private void OnSessionAttentionRaised(object? sender, SessionTabViewModel tab)
+    {
+        if (_disposed || _window.IsActive)
+        {
+            return;
+        }
+
+        TaskbarFlash.Flash(_window);
+        var notify = _settings.TerminalAttentionNotifications && _notifyIcon is not null;
+        // 不记录提醒内容：它来自远端，可能含敏感信息。
+        _logger.LogInformation(
+            "终端提醒：应用程序不在前台，已闪烁任务栏，Windows 通知 {Notified}（会话 {SessionId}）",
+            notify, tab.Session.SessionId);
+
+        if (notify)
+        {
+            _notifiedTab = tab;
+            var body = tab.AttentionText.Length > 0 ? tab.AttentionText : "终端发出了提醒。";
+            _notifyIcon!.ShowBalloonTip(10000, $"{tab.TabTitle} 需要查看", body, ToolTipIcon.None);
+        }
+    }
+
+    private void OnAttentionNotificationClicked(object? sender, EventArgs e)
+    {
+        RestoreWindow();
+        if (_notifiedTab is { } tab && _mainViewModel.Tabs.Contains(tab))
+        {
+            _mainViewModel.SelectedTab = tab;
+        }
     }
 
     // ── 菜单弹出与整树重建 ───────────────────────────────────────
@@ -594,12 +637,15 @@ public sealed class TrayService : IDisposable
 
         _clickTimer.Stop();
         _clickTimer.Tick -= OnSingleClickTimerTick;
+        _mainViewModel.SessionAttentionRaised -= OnSessionAttentionRaised;
+        _notifiedTab = null;
 
         if (_notifyIcon is not null)
         {
             // 必须先隐藏：否则进程退出后托盘会残留一个「僵尸图标」，
             // 直到用户把鼠标划过通知区域才消失。
             _notifyIcon.MouseUp -= OnNotifyIconMouseUp;
+            _notifyIcon.BalloonTipClicked -= OnAttentionNotificationClicked;
             _notifyIcon.Visible = false;
             _notifyIcon.Dispose();
             _notifyIcon = null;

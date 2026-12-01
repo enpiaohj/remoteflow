@@ -121,6 +121,11 @@
                         ToolTip="关闭会话 (Ctrl+W)"
                         Visibility="Collapsed"
                         Click="OnHeaderCloseClick" />
+                <!-- 折叠态下别的会话看不到标签：箭头角上给出提醒标记，展开列表可见是哪一个。 -->
+                <Ellipse Grid.Column="6" Width="7" Height="7" Margin="0,3,2,0"
+                         HorizontalAlignment="Right" VerticalAlignment="Top" IsHitTestVisible="False" Panel.ZIndex="1"
+                         Fill="{DynamicResource Status.Warning}"
+                         Visibility="{Binding HasAttentionSession, Converter={StaticResource BoolToVisibility}}" />
                 <Button x:Name="SelectorArrow"
                         Grid.Column="6"
                         Style="{StaticResource Button.Icon}"
@@ -230,6 +235,10 @@
                                 </StackPanel>
 
                                 <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                                    <TextBlock Text="需要查看" FontSize="11" FontWeight="SemiBold" Margin="0,0,8,0"
+                                               VerticalAlignment="Center" ToolTip="{Binding AttentionToolTip}"
+                                               Foreground="{DynamicResource Status.Warning}"
+                                               Visibility="{Binding HasAttention, Converter={StaticResource BoolToVisibility}}" />
                                     <TextBlock Text="{Binding StateText}"
                                                FontSize="11"
                                                VerticalAlignment="Center"

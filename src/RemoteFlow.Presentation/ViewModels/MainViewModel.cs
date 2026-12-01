@@ -132,6 +132,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         // 内容区的画面宿主跟随增删，但忽略换位：WPF 把集合的 Move 当成「移除 + 新增」，
         // 画面控件（RDP ActiveX / WebView2 / VNC）会被销毁重建而黑屏。
         Tabs.CollectionChanged += OnTabsChangedForHosts;
+        Tabs.CollectionChanged += WatchSessionAttention;
 
         // 会话增减时刷新导航栏的会话数角标与中断状态。
         Tabs.CollectionChanged += (_, _) =>

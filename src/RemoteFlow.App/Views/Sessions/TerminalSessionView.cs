@@ -27,7 +27,7 @@ namespace RemoteFlow.App.Views.Sessions;
 /// 因此多字节字符被 TCP 分包切断也不会产生乱码。
 /// </para>
 /// </summary>
-public sealed class TerminalSessionView : ContentControl, IDisposable
+public sealed partial class TerminalSessionView : ContentControl, IDisposable
 {
     /// <summary>虚拟主机名。WebView2 通过它以 https 方式加载本地终端资源，避免 file:// 的安全限制。</summary>
     private const string VirtualHost = "remoteflow.terminal";
@@ -103,7 +103,12 @@ public sealed class TerminalSessionView : ContentControl, IDisposable
         SettingsPageViewModel.SettingsSaved += OnSettingsSaved;
 
         Loaded += OnLoaded;
+        IsVisibleChanged += OnAttentionVisibilityChanged;
     }
+
+    private void OnAttentionVisibilityChanged(object sender, DependencyPropertyChangedEventArgs e)
+        // 切标签时控件先变为可见、布局随后完成：排到队列末尾再判断。
+        => Dispatcher.BeginInvoke(ClearAttentionIfViewed);
 
     private WebView2 CreateWebView() => new()
     {
@@ -149,6 +154,7 @@ public sealed class TerminalSessionView : ContentControl, IDisposable
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
+        WatchWindowActivation();
         if (_connectStarted)
         {
             return;
@@ -271,6 +277,18 @@ public sealed class TerminalSessionView : ContentControl, IDisposable
                     {
                         Clipboard.SetText(copyText);
                     }
+                    break;
+
+                case "open-link":
+                    OpenRemoteLink(root);
+                    break;
+
+                case "clipboard-write":
+                    WriteRemoteClipboard(root);
+                    break;
+
+                case "notify":
+                    HandleRemoteNotify(root);
                     break;
 
                 case "request-paste":
@@ -409,6 +427,8 @@ public sealed class TerminalSessionView : ContentControl, IDisposable
 
         await ApplyTerminalOptionsAsync();
 
+        // 回填内容里可能带着旧的复制与提醒指令：回填期间一律不执行。
+        _ignoreRemoteEffectsUntil = Environment.TickCount64 + 3000;
         // 页面上尚未确认的数据已随旧页面丢失：清空队列，整体用回填内容重发。
         _output.Reset();
         _output.Enqueue(_replay.Snapshot());
@@ -440,6 +460,8 @@ public sealed class TerminalSessionView : ContentControl, IDisposable
         }
 
         await InvokeTerminalAsync("setBracketedPaste", _settings.SshBracketedPaste);
+        // PowerShell 会话在本机进程里编辑命令行，保持原有按键行为。
+        await InvokeTerminalAsync("setShiftEnterNewline", !UsesWindowsTerminalLook && _settings.SshShiftEnterNewline);
     }
 
     /// <summary>
@@ -731,6 +753,8 @@ public sealed class TerminalSessionView : ContentControl, IDisposable
         _disposed = true;
 
         Loaded -= OnLoaded;
+        IsVisibleChanged -= OnAttentionVisibilityChanged;
+        UnwatchWindowActivation();
         _session.DataReceived -= OnSessionDataReceived;
         _viewModel.ActionRequested -= OnActionRequested;
         _theme.EffectiveThemeChanged -= OnThemeChanged;

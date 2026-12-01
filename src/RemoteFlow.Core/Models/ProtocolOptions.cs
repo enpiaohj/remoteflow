@@ -103,6 +103,13 @@ public sealed class VncOptions
     /// </summary>
     public bool ClipboardToLocal { get; set; } = false;
 
+    /// <summary>
+    /// 剪贴板同步（本机 → 远端）：切换到会话时把本机剪贴板文字发给远端。
+    /// 类型默认 <c>false</c>，理由同 <see cref="ClipboardToLocal"/>：不能因升级而让老连接静默开始外发本机剪贴板。
+    /// 标准 VNC 剪贴板只能传 Latin-1 字符，含中文等字符的内容不发送。
+    /// </summary>
+    public bool ClipboardFromLocal { get; set; }
+
     /// <summary>连接超时（秒）。</summary>
     public int ConnectTimeoutSeconds { get; set; } = 15;
 

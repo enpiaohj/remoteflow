@@ -461,6 +461,10 @@ public sealed partial class SessionTabViewModel : WorkspaceTabViewModel, IDispos
     [RelayCommand]
     private void PasteClipboard() => ActionRequested?.Invoke(this, SessionAction.Paste);
 
+    /// <summary>请求 VNC 视图把本机剪贴板内容作为键盘输入发给远端。</summary>
+    [RelayCommand]
+    private void TypeClipboard() => ActionRequested?.Invoke(this, SessionAction.TypeClipboard);
+
     [RelayCommand]
     private void ClearTerminal() => ActionRequested?.Invoke(this, SessionAction.ClearTerminal);
 
@@ -762,6 +766,9 @@ public enum SessionAction
     Paste,
     ClearTerminal,
     SearchTerminal,
+
+    /// <summary>把本机剪贴板内容作为键盘输入发给远端（仅 VNC 视图响应）。</summary>
+    TypeClipboard,
 
     /// <summary>Flyout 等浮层关闭后把键盘焦点还给会话画面（RDP ActiveX / 终端 / VNC 画面）。</summary>
     ReturnFocusToSession

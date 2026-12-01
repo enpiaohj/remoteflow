@@ -13,6 +13,7 @@ public sealed class TerminalAssetStoreTests
         "addon-fit.js",
         "addon-webgl.js",
         "addon-search.js",
+        "addon-web-links.js",
     ];
 
     [Fact]
@@ -28,6 +29,14 @@ public sealed class TerminalAssetStoreTests
             Assert.True(File.Exists(path), $"缺少终端资源：{fileName}");
             Assert.True(new FileInfo(path).Length > 0, $"终端资源为空：{fileName}");
         }
+    }
+
+    [Fact]
+    public void 释放目录名带资源内容摘要_同版本的不同构建不会读到对方的页面()
+    {
+        var name = Path.GetFileName(TerminalAssetStore.EnsureAvailable());
+
+        Assert.Matches(@"^\d+\.\d+\.\d+-[0-9A-F]{8}$", name);
     }
 
     [Fact]

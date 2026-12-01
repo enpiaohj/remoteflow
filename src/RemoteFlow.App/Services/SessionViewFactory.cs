@@ -39,7 +39,7 @@ public sealed class SessionViewFactory(
         ITerminalSession terminal => new TerminalSessionView(
             terminal, tab, settings, theme, dialogs, loggerFactory.CreateLogger<TerminalSessionView>(), settingsStore),
 
-        VncSession vnc => new VncSessionView(vnc, tab, loggerFactory.CreateLogger<VncSessionView>()),
+        VncSession vnc => new VncSessionView(vnc, tab, dialogs, loggerFactory.CreateLogger<VncSessionView>()),
 
         _ => new System.Windows.Controls.TextBlock
         {

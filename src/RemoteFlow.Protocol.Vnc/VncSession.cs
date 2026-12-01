@@ -351,6 +351,9 @@ public sealed partial class VncSession : IRemoteSession, IAuthenticationHandler,
             return;
         }
 
+        // 记下这次内容：焦点回到画面时本机剪贴板就是它，不必再发回给远端。
+        _lastSyncedClipboard = text.ReplaceLineEndings("\n");
+
         // 不以日志形式记录剪贴板正文：远端复制内容可能含密码 / 敏感信息。
         _logger.LogInformation("VNC 会话 {SessionId} 收到远端剪贴板更新（远端 → 本机）", SessionId);
 

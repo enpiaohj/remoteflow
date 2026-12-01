@@ -8,6 +8,7 @@ using Microsoft.Extensions.Logging;
 using RemoteFlow.Presentation.ViewModels;
 using RemoteFlow.Core.Models;
 using RemoteFlow.Core.Sessions;
+using RemoteFlow.Presentation.Services;
 using RemoteFlow.Protocol.Vnc;
 using VncSize = MarcusW.VncClient.Size;
 
@@ -20,11 +21,12 @@ namespace RemoteFlow.App.Views.Sessions;
 /// <see cref="WriteableBitmap"/>。只有真正产生新帧时才拷贝，空闲时不消耗 CPU。
 /// </para>
 /// </summary>
-public sealed class VncSessionView : ContentControl, IDisposable
+public sealed partial class VncSessionView : ContentControl, IDisposable
 {
     private readonly VncSession _session;
     private readonly SessionTabViewModel _viewModel;
     private readonly ILogger<VncSessionView> _logger;
+    private readonly IDialogService _dialogs;
     private readonly Image _image;
     private readonly ScrollViewer _scroll;
     private readonly Border _notice;
@@ -46,8 +48,10 @@ public sealed class VncSessionView : ContentControl, IDisposable
     /// <summary>VMware 会话的小圆点指针（收到真实指针形状前、或服务器隐藏指针时使用）。</summary>
     private Cursor? _dotCursor;
 
-    public VncSessionView(VncSession session, SessionTabViewModel viewModel, ILogger<VncSessionView> logger)
+    public VncSessionView(
+        VncSession session, SessionTabViewModel viewModel, IDialogService dialogs, ILogger<VncSessionView> logger)
     {
+        _dialogs = dialogs;
         _session = session;
         _viewModel = viewModel;
         _logger = logger;
@@ -129,6 +133,8 @@ public sealed class VncSessionView : ContentControl, IDisposable
             _image.Cursor = _dotCursor = CreateDotCursor();
         }
         _viewModel.ActionRequested += OnActionRequested;
+        // 切到画面（含从别的应用程序切回来）时同步本机剪贴板；要改本机剪贴板必然先离开画面，不必另行监听。
+        _image.GotKeyboardFocus += OnImageGotKeyboardFocus;
 
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
@@ -646,6 +652,11 @@ public sealed class VncSessionView : ContentControl, IDisposable
                 _image.Focus();
                 break;
 
+            case SessionAction.TypeClipboard:
+                TypeClipboard();
+                _image.Focus();
+                break;
+
             case SessionAction.CycleVmwareResolution:
                 ApplyVmwareResolutionMode();
                 _image.Focus();
@@ -693,6 +704,7 @@ public sealed class VncSessionView : ContentControl, IDisposable
 
         _session.RenderTarget.FrameSizeChanged -= OnFrameSizeChanged;
         _session.ClipboardTextReceived -= OnClipboardTextReceived;
+        _image.GotKeyboardFocus -= OnImageGotKeyboardFocus;
         _session.CursorChanged -= OnCursorChanged;
         _session.NoticeRaised -= OnSessionNotice;
         _viewModel.ActionRequested -= OnActionRequested;

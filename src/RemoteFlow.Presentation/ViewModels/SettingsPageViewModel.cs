@@ -326,6 +326,21 @@ public sealed partial class SettingsPageViewModel : ObservableObject
     [ObservableProperty]
     private bool _sshBracketedPaste = true;
 
+    [ObservableProperty]
+    private bool _sshShiftEnterNewline = true;
+
+    [ObservableProperty]
+    private bool _sshAllowRemoteClipboard = true;
+
+    [ObservableProperty]
+    private bool _terminalAttentionAlerts = true;
+
+    [ObservableProperty]
+    private bool _terminalAttentionNotifications = true;
+
+    [ObservableProperty]
+    private bool _vncClipboardFromLocal;
+
     public IReadOnlyList<string> TerminalTypeOptions { get; } = ["xterm-256color", "xterm", "vt100", "linux"];
 
     public IReadOnlyList<string> SshEncodingOptions { get; } = ["UTF-8", "GBK", "GB18030", "Big5", "ISO-8859-1"];
@@ -502,6 +517,11 @@ public sealed partial class SettingsPageViewModel : ObservableObject
         SshConfirmMultilinePaste = _settings.SshConfirmMultilinePaste;
         SshWarnLargePaste = _settings.SshWarnLargePaste;
         SshBracketedPaste = _settings.SshBracketedPaste;
+        SshShiftEnterNewline = _settings.SshShiftEnterNewline;
+        SshAllowRemoteClipboard = _settings.SshAllowRemoteClipboard;
+        TerminalAttentionAlerts = _settings.TerminalAttentionAlerts;
+        TerminalAttentionNotifications = _settings.TerminalAttentionNotifications;
+        VncClipboardFromLocal = _settings.VncDefaultClipboardFromLocal;
 
         VncFitToWindow = _settings.VncDefaultScaleMode == VncScaleMode.FitToWindow;
         VncViewOnly = _settings.VncDefaultViewOnly;
@@ -762,6 +782,16 @@ public sealed partial class SettingsPageViewModel : ObservableObject
     partial void OnSshConfirmMultilinePasteChanged(bool value) => Save();
     partial void OnSshWarnLargePasteChanged(bool value) => Save();
     partial void OnSshBracketedPasteChanged(bool value) => Save();
+
+    partial void OnSshShiftEnterNewlineChanged(bool value) => Save();
+
+    partial void OnSshAllowRemoteClipboardChanged(bool value) => Save();
+
+    partial void OnTerminalAttentionAlertsChanged(bool value) => Save();
+
+    partial void OnTerminalAttentionNotificationsChanged(bool value) => Save();
+
+    partial void OnVncClipboardFromLocalChanged(bool value) => Save();
     partial void OnVncFitToWindowChanged(bool value) => Save();
     partial void OnVncViewOnlyChanged(bool value) => Save();
     partial void OnVncSharedConnectionChanged(bool value) => Save();
@@ -817,6 +847,11 @@ public sealed partial class SettingsPageViewModel : ObservableObject
         _settings.SshConfirmMultilinePaste = SshConfirmMultilinePaste;
         _settings.SshWarnLargePaste = SshWarnLargePaste;
         _settings.SshBracketedPaste = SshBracketedPaste;
+        _settings.SshShiftEnterNewline = SshShiftEnterNewline;
+        _settings.SshAllowRemoteClipboard = SshAllowRemoteClipboard;
+        _settings.TerminalAttentionAlerts = TerminalAttentionAlerts;
+        _settings.TerminalAttentionNotifications = TerminalAttentionNotifications;
+        _settings.VncDefaultClipboardFromLocal = VncClipboardFromLocal;
 
         _settings.VncDefaultScaleMode = VncFitToWindow ? VncScaleMode.FitToWindow : VncScaleMode.Original;
         _settings.VncDefaultViewOnly = VncViewOnly;

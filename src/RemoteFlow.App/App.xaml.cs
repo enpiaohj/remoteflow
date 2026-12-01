@@ -616,6 +616,7 @@ public partial class App : System.Windows.Application
             Services.GetRequiredService<AppServices.ConnectionService>(),
             Services.GetRequiredService<IDialogService>(),
             Services.GetRequiredService<SettingsPageViewModel>(),
+            Services.GetRequiredService<AppSettings>(),
             Services.GetRequiredService<ILogger<TrayService>>());
         _tray.Initialize();
         var trayReady = watch.ElapsedMilliseconds;

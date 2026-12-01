@@ -139,6 +139,9 @@
 
   <!-- 搜索输出：悬浮在终端右上角的小浮层，由宿主工具条「搜索」按钮唤出。
        Esc 关闭、Enter 下一个、Shift+Enter 上一个。 -->
+  <div id="linktip" style="display:none; position:fixed; z-index:30; max-width:min(560px, 90vw); padding:6px 9px;
+       background:#252526; color:#E8E8E8; border:1px solid #454545; border-radius:4px; pointer-events:none;
+       font:12px/1.5 'Segoe UI','Microsoft YaHei',sans-serif; white-space:pre-wrap; overflow-wrap:anywhere"></div>
   <div id="searchbar" class="rf-search" style="display:none">
     <input id="searchInput" type="text" placeholder="查找终端输出…" spellcheck="false" />
     <span id="searchCount" class="rf-search-count"></span>
@@ -163,6 +166,7 @@
   <script src="addon-fit.js"></script>
   <script src="addon-search.js"></script>
   <script src="addon-webgl.js"></script>
+  <script src="addon-web-links.js"></script>
   <script>
     'use strict';
 
@@ -578,6 +582,23 @@
 
         // 正在拼写拼音时（isComposing），退格 / 回车归输入法处理，不发往远端。
         const composition = terminal._core._compositionHelper;
+
+        // Shift+Enter 发送换行符（等同 Ctrl+J）：Claude Code、Codex 等命令行工具据此在输入框里换行而不提交。
+        // 默认情况下它与 Enter 发出相同的回车，无法区分。bash 等把两者都当作执行，行为不变。
+        if (shiftEnterNewline && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey
+            && (e.code === 'Enter' || e.code === 'NumpadEnter')
+            && !e.isComposing && !(composition && composition.isComposing)) {
+          // 阻止默认行为：否则随后的 keypress 还会让 xterm 发一个回车。
+          e.preventDefault();
+          const sendNewline = () => terminal._core.coreService.triggerDataEvent('\n', true);
+          if (composition && composition._isSendingComposition) {
+            setTimeout(sendNewline, 0);
+          } else {
+            sendNewline();
+          }
+          return false;
+        }
+
         if (e.keyCode === 229 && !e.isComposing && !(composition && composition.isComposing)) {
           const sequence = imeFunctionKey(e);
           if (sequence !== null) {
@@ -591,6 +612,67 @@
             }
             return false;
           }
+        }
+        return true;
+      });
+    }
+
+    // 由宿主按会话类型与设置开启（仅 SSH 会话）。
+    let shiftEnterNewline = false;
+
+    // ── 链接、远端复制与提醒（仅 Windows 宿主处理这些消息）────────
+    if (isWindowsHost) {
+      // 链接要按住 Ctrl 单击才打开；悬停时显示实际目标——OSC 8 超链接的显示文字可以和目标完全不同。
+      const linkTip = document.getElementById('linktip');
+      const openLink = (event, uri) => {
+        if (event.ctrlKey) {
+          post({ type: 'open-link', url: uri });
+        }
+      };
+      const showLinkTip = (event, uri) => {
+        linkTip.textContent = (uri.length > 300 ? uri.slice(0, 300) + '…' : uri) + '\n按住 Ctrl 单击打开';
+        linkTip.style.display = 'block';
+        const below = event.clientY + 18;
+        const fitsBelow = below + linkTip.offsetHeight < window.innerHeight;
+        linkTip.style.top = (fitsBelow ? below : Math.max(0, event.clientY - linkTip.offsetHeight - 8)) + 'px';
+        linkTip.style.left = Math.max(0, Math.min(event.clientX, window.innerWidth - linkTip.offsetWidth - 4)) + 'px';
+      };
+      const hideLinkTip = () => { linkTip.style.display = 'none'; };
+
+      terminal.loadAddon(new WebLinksAddon.WebLinksAddon(openLink, { hover: showLinkTip, leave: hideLinkTip }));
+      terminal.options.linkHandler = { activate: openLink, hover: showLinkTip, leave: hideLinkTip };
+
+      // OSC 52：远端程序写剪贴板。读取请求（内容为 ?）一律不应答——否则远端能拿走本机剪贴板。
+      terminal.parser.registerOscHandler(52, data => {
+        const separator = data.indexOf(';');
+        const payload = separator < 0 ? '' : data.slice(separator + 1);
+        if (payload && payload !== '?' && payload.length <= 1500000) {
+          post({ type: 'clipboard-write', data: payload });
+        }
+        return true;
+      });
+
+      // 提醒：响铃、OSC 9、OSC 777。命令行工具用它表示「任务完成 / 等你确认」。同一页面每秒最多上报一次。
+      let lastNotifyAt = 0;
+      const notifyHost = text => {
+        const now = Date.now();
+        if (now - lastNotifyAt >= 1000) {
+          lastNotifyAt = now;
+          post({ type: 'notify', text: String(text || '').slice(0, 500) });
+        }
+      };
+      terminal.onBell(() => notifyHost(''));
+      terminal.parser.registerOscHandler(9, data => {
+        // 「9;数字;…」是 ConEmu / Windows 终端的进度、工作目录等指令，不是通知。
+        if (!/^\d+(;|$)/.test(data)) {
+          notifyHost(data);
+        }
+        return true;
+      });
+      terminal.parser.registerOscHandler(777, data => {
+        const parts = data.split(';');
+        if (parts[0] === 'notify') {
+          notifyHost(parts.slice(1).filter(Boolean).join('：'));
         }
         return true;
       });
@@ -784,6 +866,11 @@
         if (family) { terminal.options.fontFamily = family; }
         if (size) { terminal.options.fontSize = size; }
         fit();
+      },
+
+      /** Shift+Enter 是否发送换行符（而不是与 Enter 相同的回车）。 */
+      setShiftEnterNewline(enabled) {
+        shiftEnterNewline = enabled === true;
       },
 
       /** 设置「括号粘贴」开关。关闭后粘贴内容不再带包裹序列发往远端。 */

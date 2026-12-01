@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using RemoteFlow.Infrastructure;
 
 namespace RemoteFlow.Presentation.Terminal;
@@ -10,7 +11,8 @@ namespace RemoteFlow.Presentation.Terminal;
 /// macOS 侧既访问不到也读不出资源。移入 Presentation 后两端 UI 工程共用同一份实现与资产。
 /// </para>
 /// <para>
-/// 释放目录按程序集版本分目录，使升级后不会读到旧版本残留的前端文件。
+/// 释放目录按「程序集版本-资源内容摘要」分目录：目录已存在就不会重新释放，只按版本号分目录时，
+/// 同一版本号的不同构建（开发构建与正式版）会互相读到对方残留的前端文件。
 /// </para>
 /// </summary>
 public static class TerminalAssetStore
@@ -25,6 +27,7 @@ public static class TerminalAssetStore
         "addon-fit.js",
         "addon-webgl.js",
         "addon-search.js",
+        "addon-web-links.js",
     ];
 
     private static readonly Lazy<string> DefaultDirectory = new(
@@ -69,10 +72,30 @@ public static class TerminalAssetStore
         var directory = Path.Combine(
             AppPaths.ResolveDefaultDataDirectory(),
             "TerminalAssets",
-            assemblyVersion);
+            $"{assemblyVersion}-{ComputeContentTag()}");
 
         ExtractTo(directory);
         return directory;
+    }
+
+    /// <summary>全部内嵌资源内容的 SHA-256 前 8 位十六进制。</summary>
+    private static string ComputeContentTag()
+    {
+        var assembly = typeof(TerminalAssetStore).Assembly;
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buffer = new byte[64 * 1024];
+        foreach (var fileName in AssetFileNames)
+        {
+            using var source = assembly.GetManifestResourceStream(ResourcePrefix + fileName)
+                ?? throw new InvalidOperationException($"内嵌终端资源缺失：{fileName}");
+            int read;
+            while ((read = source.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                hash.AppendData(buffer, 0, read);
+            }
+        }
+
+        return Convert.ToHexString(hash.GetHashAndReset(), 0, 4);
     }
 
     /// <summary>从程序集资源释放完整的终端前端文件集。</summary>

@@ -655,8 +655,16 @@
                                           IsChecked="{Binding Vnc.ClipboardToLocal}">
                                     <StackPanel>
                                         <TextBlock Text="剪贴板同步（远端 → 本机）" Style="{StaticResource Text.Body}" />
-                                        <TextBlock Text="接收远端复制内容到本机剪贴板；发送暂不支持"
+                                        <TextBlock Text="接收远端复制内容到本机剪贴板"
                                                    Style="{StaticResource Text.Caption}" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                </CheckBox>
+                                <CheckBox Style="{StaticResource Dialog.CheckBox}" Margin="0,8,0,0"
+                                          IsChecked="{Binding Vnc.ClipboardFromLocal}">
+                                    <StackPanel>
+                                        <TextBlock Text="剪贴板同步（本机 → 远端）" Style="{StaticResource Text.Body}" />
+                                        <TextBlock Text="切换到会话时发送本机剪贴板中的文本；中文等字符无法通过 VNC 剪贴板传送"
+                                                   Style="{StaticResource Text.Caption}" Margin="0,2,0,0" TextWrapping="Wrap" />
                                     </StackPanel>
                                 </CheckBox>
 

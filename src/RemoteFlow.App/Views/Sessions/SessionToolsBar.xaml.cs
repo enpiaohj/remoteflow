@@ -99,6 +99,7 @@ public sealed partial class SessionToolsBar : UserControl
 
             case "Vnc":
                 yield return Item("发送 Ctrl+Alt+Del", tab.SendCtrlAltDeleteCommand, "Ui.Keyboard");
+                yield return Item("将剪贴板内容作为键盘输入发送", tab.TypeClipboardCommand, "Ui.Paste");
                 if (tab.IsVmwareConsole)
                 {
                     yield return Item(tab.VmwareResolutionLabel, tab.CycleVmwareResolutionCommand, "Ui.Resolution");

@@ -177,13 +177,14 @@ macOS 版的功能进度落后于 Windows 版：文件传输、应用内更新�
 | 实时状态同步 | SessionManager 唯一状态源，首页 / 列表 / 详情 / 托盘 / 状态栏随会话实时一致；连接成功后「最近连接」立即更新；首页与工作台按主机做轻量 TCP 在线探测（同一台设备只探测一次），状态统一显示为「在线 / 离线」，有会话时显示「已连接 / 连接中 / 异常」；首页「最近」里每一行只按同一种用法的会话显示（开着远程桌面时，同一设备的 PowerShell 记录不会跟着显示已连接） |
 | 连接质量详情 | 标题栏会话工具 / 全屏胶囊的状态入口打开：连接状态、会话时长、重连次数、质量指标，可重新检测；测过后状态入口旁显示延迟 |
 | RDP 工具 | 会话工具「更多」菜单：发送 `Ctrl+Alt+Del`、启动远端任务管理器、缩放 / 适应窗口、文件传输、在此主机上打开 PowerShell 会话；Windows 版按本机 DPI 协商远端缩放，登录、跨屏与切回会话后同步显示；按连接设置颜色深度（32 / 24 / 16 / 15 位，Windows）；兼容 Windows Server 2003 等较老系统 |
-| SSH 终端 | 密码 / 私钥 / 键盘交互认证（含验证码二次验证）；可选 UTF-8、GBK、GB18030、Big5、ISO-8859-1 编码。xterm.js（WebView2 / WKWebView 承载）：WebGL 渲染、七套主题（含与 PowerShell 会话一致的 Campbell）、字体 / 字号、右键菜单（复制 / 粘贴 / 粘贴选中 / 查找 / 清屏）、`Ctrl+Shift+C` / `Ctrl+Shift+V` 复制粘贴（Windows）、输出内搜索（`Ctrl+Shift+F`）、粘贴安全（多行 / 大文本确认）、括号粘贴开关、中文输入法直输 |
+| SSH 终端 | 密码 / 私钥 / 键盘交互认证（含验证码二次验证）；可选 UTF-8、GBK、GB18030、Big5、ISO-8859-1 编码。xterm.js（WebView2 / WKWebView 承载）：WebGL 渲染、七套主题（含与 PowerShell 会话一致的 Campbell）、字体 / 字号、右键菜单（复制 / 粘贴 / 粘贴选中 / 查找 / 清屏）、`Ctrl+Shift+C` / `Ctrl+Shift+V` 复制粘贴（Windows）、输出内搜索（`Ctrl+Shift+F`）、粘贴安全（多行 / 大文本确认）、括号粘贴开关、中文输入法直输；Windows 版另有：Shift+Enter 发送换行符（在 Claude Code、Codex 等命令行工具中换行而不提交，可关）、网址与 OSC 8 超链接按住 Ctrl 单击打开（悬停显示实际网址，只打开 http / https）、远端经 OSC 52 写入本机剪贴板（仅限正在查看的会话，远端不能读取，可关） |
+| 终端提醒（Windows） | 后台的 SSH / PowerShell 会话发出响铃、OSC 9 或 OSC 777 通知时（命令行工具用来表示任务完成或需要确认），标签显示提醒标记；应用程序不在前台时闪烁任务栏并可发送 Windows 通知。切到该会话即清除，可在「设置 → 常规」关闭 |
 | 连接稳定性 | SSH / VNC 会话意外中断后自动重新连接（最多 5 次，可关闭，不重发输入）；终端组件崩溃后自动重建并回填输出（Windows） |
 | PowerShell 会话（Windows） | 终端外观与 Windows 11 自带终端的默认值一致（Campbell 黑底配色、Cascadia Mono 12 磅、竖线光标），不随应用深浅主题与 SSH 终端设置变化。在远程桌面（RDP 类型）主机上另开 PowerShell 远程会话：连接行 / 首页右键菜单「PowerShell 会话」，或远程桌面会话工具条按钮。沿用该连接的主机地址与凭据，走 WinRM（HTTP 5985，暂不支持 HTTPS）。目标须已启用 PowerShell 远程（`Enable-PSRemoting`），账号须有远程管理权限；**用 IP 或非域环境连接时，Windows 要求目标先加入本机 TrustedHosts**（首次连接时应用经管理员确认自动添加，见下文「PowerShell 信任列表」），能用域内主机名时优先用主机名。由系统自带的 `powershell.exe` 执行，一旦离开远程会话进程立即结束，不会回到本机命令行；密码经一次性管道传递，远程命令不写入本机 PowerShell 历史。表格按连接那一刻的终端宽度排版，调整窗口后需重新连接才会更新。Windows Server 默认已启用 PowerShell 远程，Windows 10 / 11 默认未启用。PowerShell 远程处理（WinRM）不支持需要交互式终端的应用程序（例如 Claude、Codex 和 Vim），请改用 SSH 连接 |
 | 远程启用 PowerShell 远程（Windows） | PowerShell 会话因 WinRM 端口不通而失败时，可点「远程启用 PowerShell 远程…」：先经 WMI（DCOM）**只读检查**目标，说明将发生的改动并征得确认后，在目标上执行 `Enable-PSRemoting`，最后报告结果与撤销方法。目标有「公用」类别网络时不做任何改动。非域电脑上 `Enable-PSRemoting` 可能设置 `LocalAccountTokenFilterPolicy=1`：目标未开启 UAC（该值无作用）时自动恢复原状，否则保留并说明原因与恢复命令。需要目标管理员账号且 RPC / WMI 可达；非域电脑开启 UAC 时本地管理员账户（内置 Administrator 除外）通常无法远程管理，只能到目标上手动启用。应用此功能本身不修改本机的 TrustedHosts |
 | 会话标签与错误提示（Windows） | 会话标签、下拉列表与折叠头部在名字前显示类型标记（`RDP` / `SSH` / `VNC` / `PS`）。连接失败时错误框可滚动、可「复制全部」；PowerShell 的处理命令可单独复制并附风险与撤销方法，系统原始报错默认折叠 |
 | PowerShell 信任列表（Windows） | 用 IP 或非域环境连接时，Windows 要求目标在本机的 TrustedHosts 里。首次遇到时应用自动把**这一个地址**追加进去（不覆盖原有条目，从不写通配符），经 Windows 管理员确认框授权后自动重连，每台电脑一次；取消则不改动。注意：该设置对本机所有用户生效，且列表中的主机不会被验证身份，请只连接可信网络中你认识的电脑。目标是本机时改走 `localhost`，无需信任列表 |
-| VNC 画面 | 三档缩放（等比 / 拉伸 / 1:1）、本地零延迟光标、剪贴板远端→本机 |
+| VNC 画面 | 三档缩放（等比 / 拉伸 / 1:1）、本地零延迟光标、剪贴板远端→本机；Windows 版支持本机→远端：画面取得焦点时发送本机剪贴板（按连接开关；已有连接默认关闭，需在连接编辑器中开启）。VNC 剪贴板协议只能传 Latin-1 字符，中文等内容不发送，可改用「更多会话操作 → 将剪贴板内容作为键盘输入发送」（能否识别取决于远端服务器） |
 | 文件传输（Windows） | SSH 会话内右侧 SFTP 侧栏；也可**不建会话**，在主窗口 Tab 里直接对主机传文件（SSH 走 SFTP，RDP 主机走 **SMB 管理共享**或 SFTP，按连接选择，VNC 不支持）。浏览 / 上传下载文件与文件夹 / 进度队列与取消 / 新建、重命名、删除 / 覆盖确认 / 复制路径；下载先写 `.rfpart` 再原子改名、远端文件名净化防路径穿越、不跟随符号链接。SFTP / SMB 通道未在全部环境验证，macOS 版暂无（详见 [文件传输说明](docs/2026-09-30-RemoteFlow-v0.24.0-文件传输说明-v1.1.md)） |
 | 连接测试 | 统一对话框：DNS / Ping / TCP 三步诊断，失败给原因与详情 |
 
@@ -385,6 +386,12 @@ macOS 数据目录：`~/Library/Application Support/RemoteFlow/`（Secret 存于
 
 多见于域控制器、带「登录消息」对话框等登录较慢的服务器。到 **设置 → RDP → 连接 →「连接超时（秒）」** 调大（默认 120，与 mstsc 一致，范围 10–600）。
 仍有问题时，把 **设置 → 数据与备份 →「日志级别」** 切到「调试」后再连一次，日志在数据目录的 `logs` 文件夹（不含密码），反馈时附上。
+
+**在 SSH 会话里运行 Claude Code，没有收到“需要确认”的提醒**
+
+Claude Code 在它不认识的终端里默认不发任何提醒。在**运行 Claude Code 的那台计算机上**把通知方式设为响铃：
+在 `~/.claude/settings.json`（Windows 为 `%USERPROFILE%\.claude\settings.json`）中加入 `"preferredNotifChannel": "terminal_bell"`。
+Codex 在 `~/.codex/config.toml` 的 `[tui]` 小节中开启通知，具体键名以所装版本的官方文档为准。
 
 **程序突然退出，想留下现场以便排查**
 

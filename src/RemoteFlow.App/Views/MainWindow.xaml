@@ -575,7 +575,8 @@
                                                              IsChecked="{Binding IsActive, Mode=OneWay}"
                                                              Checked="OnTabHeaderChecked"
                                                              ContextMenuOpening="OnTabContextMenuOpening"
-                                                             ContextMenu="{DynamicResource SessionTabContextMenu}">
+                                                             ContextMenu="{DynamicResource SessionTabContextMenu}"
+                                                             AutomationProperties.HelpText="{Binding AttentionHelpText}">
                                                     <!-- 会话标签只留三样：类型标记（RDP / SSH / VNC / PS，已说明会话类型，不再另放设备图标）、
                                                          名称、关闭。状态圆点只在没连上时出现（正常连接不打扰）；
                                                          关闭按钮只在当前标签或悬停时显示，用 Hidden 保留占位，标签宽度不跳。 -->
@@ -612,6 +613,13 @@
                                                                 <ToolTip Content="{Binding StateText}" />
                                                             </Ellipse.ToolTip>
                                                         </Ellipse>
+
+                                                        <!-- 提醒标记：这个会话在后台发出了响铃或终端通知 -->
+                                                        <Ellipse Width="8" Height="8" Margin="7,0,0,0" VerticalAlignment="Center"
+                                                                 Fill="{DynamicResource Status.Warning}"
+                                                                 ToolTip="{Binding AttentionToolTip}"
+                                                                 AutomationProperties.Name="需要查看"
+                                                                 Visibility="{Binding HasAttention, Converter={StaticResource BoolToVisibility}}" />
 
                                                         <Button Width="26" Height="26" Margin="4,0,-2,0"
                                                                 FontSize="11"
