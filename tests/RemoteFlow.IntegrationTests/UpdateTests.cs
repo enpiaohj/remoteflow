@@ -411,7 +411,8 @@ public sealed class UpdateTests
         vm.PropertyChanged += (_, e) => changed.Add(e.PropertyName);
 
         await vm.CheckCommand.ExecuteAsync(null);
-        Assert.Equal($"新版本 {vm.LatestVersionText}", vm.HintLabel);
+        Assert.Equal("新版本", vm.HintLabel);
+        Assert.Contains(vm.LatestVersionText, vm.HintToolTip, StringComparison.Ordinal);
         Assert.Contains(nameof(UpdateViewModel.HintLabel), changed);
 
         vm.Progress = 42;
@@ -420,6 +421,106 @@ public sealed class UpdateTests
 
         vm.State = UpdateState.ReadyToRestart;
         Assert.Equal("重启完成更新", vm.HintLabel);
+        Assert.Contains(vm.LatestVersionText, vm.HintToolTip, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task 单击更新按钮直接下载_再单击重启_没有打开的会话时不再确认()
+    {
+        var feed = new FakeFeed { Latest = Release(1, HashA) };
+        var installer = new FakeInstaller();
+        using var vm = NewViewModel(feed, installer, new AppSettings(), FakeDialogs.Create(confirm: false));
+        vm.HasActiveWork = () => false;
+        await vm.CheckCommand.ExecuteAsync(null);
+
+        await vm.PrimaryHintCommand.ExecuteAsync(null);
+        Assert.Equal(UpdateState.ReadyToRestart, vm.State);
+        Assert.False(installer.Restarted);
+
+        await vm.PrimaryHintCommand.ExecuteAsync(null);
+        Assert.True(installer.Restarted);
+    }
+
+    [Fact]
+    public async Task 有打开的会话时单击重启仍需确认()
+    {
+        var feed = new FakeFeed { Latest = Release(1, HashA) };
+        var installer = new FakeInstaller();
+        var dialogs = FakeDialogs.Create(confirm: false);
+        using var vm = NewViewModel(feed, installer, new AppSettings(), dialogs);
+        vm.HasActiveWork = () => true;
+        await vm.CheckCommand.ExecuteAsync(null);
+        await vm.PrimaryHintCommand.ExecuteAsync(null);
+
+        await vm.PrimaryHintCommand.ExecuteAsync(null);
+        Assert.False(installer.Restarted);
+
+        FakeDialogs.SetConfirm(dialogs, true);
+        await vm.PrimaryHintCommand.ExecuteAsync(null);
+        Assert.True(installer.Restarted);
+    }
+
+    [Fact]
+    public async Task 下载中单击不重复下载_失败后单击重试()
+    {
+        var feed = new FakeFeed { Latest = Release(1, HashA), HoldDownload = true };
+        using var vm = NewViewModel(feed, new FakeInstaller(), new AppSettings());
+        await vm.CheckCommand.ExecuteAsync(null);
+
+        var downloading = vm.PrimaryHintCommand.ExecuteAsync(null);
+        Assert.True(vm.PrimaryHintCommand.CanExecute(null));
+        await vm.PrimaryHintCommand.ExecuteAsync(null);
+        Assert.Equal(1, feed.DownloadCount);
+        Assert.Contains("取消", vm.HintToolTip, StringComparison.Ordinal);
+        vm.CancelDownloadCommand.Execute(null);
+        await downloading;
+
+        feed.HoldDownload = false;
+        feed.DownloadError = new HttpRequestException("reset");
+        await vm.PrimaryHintCommand.ExecuteAsync(null);
+        Assert.Equal("更新失败 · 重试", vm.HintLabel);
+        Assert.Contains("网络中断", vm.HintToolTip, StringComparison.Ordinal);
+
+        feed.DownloadError = null;
+        await vm.PrimaryHintCommand.ExecuteAsync(null);
+        Assert.Equal(UpdateState.ReadyToRestart, vm.State);
+    }
+
+    [Fact]
+    public async Task 不支持应用内更新时单击打开下载页()
+    {
+        var feed = new FakeFeed { Latest = Release(1, HashA) };
+        var installer = new FakeInstaller { CanSelfUpdate = false };
+        using var vm = NewViewModel(feed, installer, new AppSettings());
+        await vm.CheckCommand.ExecuteAsync(null);
+
+        await vm.PrimaryHintCommand.ExecuteAsync(null);
+
+        Assert.Equal("page", installer.OpenedUrl);
+        Assert.Equal(0, feed.DownloadCount);
+    }
+
+    [Fact]
+    public async Task 关闭按钮只在可下载或失败时出现_下载中与待重启不显示()
+    {
+        var feed = new FakeFeed { Latest = Release(1, HashA), HoldDownload = true };
+        using var vm = NewViewModel(feed, new FakeInstaller(), new AppSettings());
+        var changed = new List<string?>();
+        vm.PropertyChanged += (_, e) => changed.Add(e.PropertyName);
+        await vm.CheckCommand.ExecuteAsync(null);
+        Assert.True(vm.CanDismissHint);
+
+        var downloading = vm.PrimaryHintCommand.ExecuteAsync(null);
+        Assert.False(vm.CanDismissHint);
+        Assert.Contains(nameof(UpdateViewModel.CanDismissHint), changed);
+        vm.CancelDownloadCommand.Execute(null);
+        await downloading;
+        Assert.True(vm.CanDismissHint);
+
+        vm.State = UpdateState.ReadyToRestart;
+        Assert.False(vm.CanDismissHint);
+        vm.State = UpdateState.Failed;
+        Assert.True(vm.CanDismissHint);
     }
 
     [Fact]

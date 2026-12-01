@@ -1455,16 +1455,6 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnUpdateHintClick(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button { ContextMenu: { } menu } button)
-        {
-            menu.PlacementTarget = button;
-            menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
-            menu.IsOpen = true;
-        }
-    }
-
     private void OnTabHeaderChecked(object sender, RoutedEventArgs e)
     {
         if (sender is FrameworkElement { DataContext: WorkspaceTabViewModel tab })

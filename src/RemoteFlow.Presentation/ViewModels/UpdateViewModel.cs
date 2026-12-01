@@ -74,6 +74,8 @@ public sealed partial class UpdateViewModel : ObservableObject, IDisposable
     [NotifyPropertyChangedFor(nameof(HasUpdate))]
     [NotifyPropertyChangedFor(nameof(ShowUpdateHint))]
     [NotifyPropertyChangedFor(nameof(HintLabel))]
+    [NotifyPropertyChangedFor(nameof(HintToolTip))]
+    [NotifyPropertyChangedFor(nameof(CanDismissHint))]
     [NotifyPropertyChangedFor(nameof(SettingsRailToolTip))]
     [NotifyPropertyChangedFor(nameof(IsDownloading))]
     [NotifyPropertyChangedFor(nameof(IsReadyToRestart))]
@@ -84,6 +86,7 @@ public sealed partial class UpdateViewModel : ObservableObject, IDisposable
     private UpdateState _state = UpdateState.Idle;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HintToolTip))]
     private string _statusText;
 
     /// <summary>检查到的最新版本（可能不比当前新）。</summary>
@@ -92,6 +95,7 @@ public sealed partial class UpdateViewModel : ObservableObject, IDisposable
     [NotifyPropertyChangedFor(nameof(HasUpdate))]
     [NotifyPropertyChangedFor(nameof(ShowUpdateHint))]
     [NotifyPropertyChangedFor(nameof(HintLabel))]
+    [NotifyPropertyChangedFor(nameof(HintToolTip))]
     [NotifyPropertyChangedFor(nameof(SettingsRailToolTip))]
     [NotifyPropertyChangedFor(nameof(Notes))]
     [NotifyPropertyChangedFor(nameof(CanOpenReleasePage))]
@@ -150,8 +154,52 @@ public sealed partial class UpdateViewModel : ObservableObject, IDisposable
     {
         UpdateState.Downloading => Progress > 0 ? $"下载中 {Progress:0}%" : "下载中…",
         UpdateState.ReadyToRestart => "重启完成更新",
-        _ => string.IsNullOrEmpty(LatestVersionText) ? "有新版本" : $"新版本 {LatestVersionText}"
+        UpdateState.Failed => "更新失败 · 重试",
+        // 版本号不放在按钮上（太宽），悬停时由 HintToolTip 给出。
+        _ => "新版本"
     };
+
+    /// <summary>标题栏更新按钮的悬停说明：写清楚单击会发生什么。</summary>
+    public string HintToolTip => State switch
+    {
+        UpdateState.Downloading => $"正在下载 {LatestVersionText}。右键可取消。",
+        UpdateState.ReadyToRestart => $"{LatestVersionText} 已就绪。单击重启完成更新；正常退出程序后也会生效。",
+        UpdateState.Failed => $"{StatusText}\n单击重试。右键可打开下载页。",
+        _ when CanInstall => $"单击下载并更新到 {LatestVersionText}。右键可查看更新内容。",
+        _ => $"{StatusText}\n单击打开下载页。"
+    };
+
+    /// <summary>
+    /// 当前是否有重启会中断的东西（打开的会话、文件传输）。由宿主提供；未提供时按「有」处理，重启前照常确认。
+    /// </summary>
+    public Func<bool>? HasActiveWork { get; set; }
+
+    /// <summary>
+    /// 标题栏更新按钮的单击：直接做当前这一步（下载 → 重启；失败时重试），不弹菜单。
+    /// 不支持应用内更新的运行方式打开下载页。下载与检查进行中单击不做任何事。
+    /// </summary>
+    [RelayCommand(AllowConcurrentExecutions = true)]
+    private async Task PrimaryHintAsync()
+    {
+        if (IsReadyToRestart)
+        {
+            await RestartAsync();
+        }
+        else if (CanInstall)
+        {
+            await InstallAsync();
+        }
+        else if (!IsBusy && CanOpenReleasePage)
+        {
+            OpenReleasePage();
+        }
+    }
+
+    /// <summary>
+    /// 更新按钮上是否显示关闭（本次不更新）。下载中不显示，免得被当成「取消下载」；
+    /// 待重启也不显示——更新已登记，退出程序时照样会安装，关掉提示并不能取消它。
+    /// </summary>
+    public bool CanDismissHint => State is not (UpdateState.Downloading or UpdateState.ReadyToRestart);
 
     [RelayCommand]
     private void DismissUpdateHint()
@@ -402,7 +450,8 @@ public sealed partial class UpdateViewModel : ObservableObject, IDisposable
             return;
         }
 
-        var confirmed = await _dialogs.ConfirmAsync(
+        // 没有会被打断的东西就直接重启，不让用户多点一次。
+        var confirmed = HasActiveWork?.Invoke() == false || await _dialogs.ConfirmAsync(
             "重启以完成更新",
             "重启会断开当前打开的会话与进行中的文件传输。\n\n现在重启吗？",
             "立即重启");

@@ -393,71 +393,98 @@
                             </ControlTemplate>
                         </Button.Template>
                     </Button>
-                    <!-- 更新提示：带文字的品牌色按钮（图标 + 「新版本 v0.x.y」），出现时发光脉动 3 次后静止。
-                         主流做法（Sparkle / Rogue Amoeba 的 Update Available 按钮、Chrome 工具栏的彩色 Update）都是
-                         主窗口里常驻、有文字、有颜色、不弹模态框抢焦点；单个小图标太容易被忽略。 -->
-                    <Button x:Name="UpdateHintButton"
-                            Height="26" Margin="10,0,0,0" Cursor="Hand" Focusable="False"
-                            ToolTip="{Binding Update.StatusText}" AutomationProperties.Name="软件更新"
-                            shell:WindowChrome.IsHitTestVisibleInChrome="True" Click="OnUpdateHintClick"
+                    <!-- 更新提示：品牌色胶囊（图标 + 「新版本」+ 关闭；版本号在悬停提示里），出现时发光脉动 3 次后静止。
+                         单击主体直接做当前这一步（下载 → 重启；失败时重试）；右侧 ✕ 表示本次不更新；
+                         次要操作在右键菜单。主窗口里常驻、有文字、有颜色、不弹模态框抢焦点。 -->
+                    <Border x:Name="UpdateHintPill" Height="26" Margin="10,0,0,0" CornerRadius="13"
+                            Background="{DynamicResource Brand.Default}" SnapsToDevicePixels="True"
                             Visibility="{Binding Update.ShowUpdateHint, Converter={StaticResource BoolToVisibility}, FallbackValue=Collapsed, TargetNullValue=Collapsed}">
-                        <Button.Template>
-                            <ControlTemplate TargetType="Button">
-                                <Border x:Name="Pill" CornerRadius="13" Padding="10,0,12,0"
-                                        Background="{DynamicResource Brand.Default}" SnapsToDevicePixels="True">
-                                    <Border.Effect>
-                                        <DropShadowEffect Color="#3352CE" BlurRadius="0" ShadowDepth="0" Opacity="0" />
-                                    </Border.Effect>
-                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                        <Path Data="{StaticResource Ui.Download}" Style="{StaticResource UiIcon}"
-                                              Width="13" Height="13" Margin="0,0,6,0"
-                                              Fill="{DynamicResource Text.OnAccent}" VerticalAlignment="Center" />
-                                        <TextBlock Text="{Binding Update.HintLabel}" FontSize="12" FontWeight="SemiBold"
-                                                   Foreground="{DynamicResource Text.OnAccent}" VerticalAlignment="Center" />
-                                    </StackPanel>
-                                </Border>
-                                <ControlTemplate.Triggers>
-                                    <Trigger Property="IsMouseOver" Value="True">
-                                        <Setter TargetName="Pill" Property="Background" Value="{DynamicResource Brand.Hover}" />
-                                    </Trigger>
-                                    <Trigger Property="IsPressed" Value="True">
-                                        <Setter TargetName="Pill" Property="Background" Value="{DynamicResource Brand.Pressed}" />
-                                    </Trigger>
+                        <Border.Effect>
+                            <DropShadowEffect Color="#3352CE" BlurRadius="0" ShadowDepth="0" Opacity="0" />
+                        </Border.Effect>
+                        <Border.Style>
+                            <Style TargetType="Border">
+                                <Style.Triggers>
                                     <Trigger Property="IsVisible" Value="True">
                                         <Trigger.EnterActions>
                                             <BeginStoryboard>
                                                 <Storyboard RepeatBehavior="3x" AutoReverse="True">
-                                                    <DoubleAnimation Storyboard.TargetName="Pill"
-                                                                     Storyboard.TargetProperty="(UIElement.Effect).(DropShadowEffect.BlurRadius)"
+                                                    <DoubleAnimation Storyboard.TargetProperty="(UIElement.Effect).(DropShadowEffect.BlurRadius)"
                                                                      From="0" To="16" Duration="0:0:0.7" />
-                                                    <DoubleAnimation Storyboard.TargetName="Pill"
-                                                                     Storyboard.TargetProperty="(UIElement.Effect).(DropShadowEffect.Opacity)"
+                                                    <DoubleAnimation Storyboard.TargetProperty="(UIElement.Effect).(DropShadowEffect.Opacity)"
                                                                      From="0" To="0.85" Duration="0:0:0.7" />
                                                 </Storyboard>
                                             </BeginStoryboard>
                                         </Trigger.EnterActions>
                                     </Trigger>
-                                </ControlTemplate.Triggers>
-                            </ControlTemplate>
-                        </Button.Template>
-                        <Button.ContextMenu>
-                            <ContextMenu DataContext="{Binding PlacementTarget.DataContext.Update, RelativeSource={RelativeSource Self}}">
-                                <MenuItem Header="{Binding LatestVersionText}" IsEnabled="False" />
-                                <MenuItem Header="{Binding StatusText}" IsEnabled="False" />
-                                <Separator />
-                                <MenuItem Header="立即下载" Command="{Binding InstallCommand}" views:MenuItemAssist.IconKey="Ui.Download"
-                                          Visibility="{Binding CanInstall, Converter={StaticResource BoolToVisibility}}" />
-                                <MenuItem Header="打开下载页" Command="{Binding OpenReleasePageCommand}" views:MenuItemAssist.IconKey="Ui.Download"
-                                          Visibility="{Binding CanOpenReleasePage, Converter={StaticResource BoolToVisibility}}" />
-                                <MenuItem Header="取消下载" Command="{Binding CancelDownloadCommand}"
-                                          Visibility="{Binding IsDownloading, Converter={StaticResource BoolToVisibility}}" />
-                                <MenuItem Header="立即重启以完成更新…" Command="{Binding RestartCommand}"
-                                          Visibility="{Binding IsReadyToRestart, Converter={StaticResource BoolToVisibility}}" />
-                                <Separator />
-                                <MenuItem Header="本次不再提示" Command="{Binding DismissUpdateHintCommand}" />
-                            </ContextMenu>
-                        </Button.ContextMenu>
-                    </Button>
+                                </Style.Triggers>
+                            </Style>
+                        </Border.Style>
+                        <StackPanel Orientation="Horizontal">
+                            <Button x:Name="UpdateHintButton" Cursor="Hand" Focusable="False"
+                                    ToolTip="{Binding Update.HintToolTip}"
+                                    AutomationProperties.Name="软件更新"
+                                    AutomationProperties.HelpText="{Binding Update.HintLabel}"
+                                    shell:WindowChrome.IsHitTestVisibleInChrome="True"
+                                    Command="{Binding Update.PrimaryHintCommand}">
+                                <Button.Template>
+                                    <ControlTemplate TargetType="Button">
+                                        <Border x:Name="Hover" CornerRadius="13" Background="Transparent" Padding="10,0,10,0">
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                <Path Data="{StaticResource Ui.Download}" Style="{StaticResource UiIcon}"
+                                                      Width="13" Height="13" Margin="0,0,6,0"
+                                                      Fill="{DynamicResource Text.OnAccent}" VerticalAlignment="Center" />
+                                                <TextBlock Text="{Binding Update.HintLabel}" FontSize="12" FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource Text.OnAccent}" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="Hover" Property="Background" Value="#24FFFFFF" />
+                                            </Trigger>
+                                            <Trigger Property="IsPressed" Value="True">
+                                                <Setter TargetName="Hover" Property="Background" Value="#33000000" />
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Button.Template>
+                                <Button.ContextMenu>
+                                    <ContextMenu DataContext="{Binding PlacementTarget.DataContext.Update, RelativeSource={RelativeSource Self}}">
+                                        <MenuItem Header="查看更新内容（打开下载页）" Command="{Binding OpenReleasePageCommand}"
+                                                  Visibility="{Binding CanOpenReleasePage, Converter={StaticResource BoolToVisibility}}" />
+                                        <MenuItem Header="取消下载" Command="{Binding CancelDownloadCommand}"
+                                                  Visibility="{Binding IsDownloading, Converter={StaticResource BoolToVisibility}}" />
+                                    </ContextMenu>
+                                </Button.ContextMenu>
+                            </Button>
+                            <Button Width="26" Cursor="Hand" Focusable="False"
+                                    ToolTip="本次不更新（下次启动时再提示）"
+                                    AutomationProperties.Name="本次不更新"
+                                    shell:WindowChrome.IsHitTestVisibleInChrome="True"
+                                    Command="{Binding Update.DismissUpdateHintCommand}"
+                                    Visibility="{Binding Update.CanDismissHint, Converter={StaticResource BoolToVisibility}, FallbackValue=Collapsed}">
+                                <Button.Template>
+                                    <ControlTemplate TargetType="Button">
+                                        <Grid Background="Transparent">
+                                            <!-- 与主体之间的细分隔线 -->
+                                            <Rectangle Width="1" Height="14" HorizontalAlignment="Left"
+                                                       Fill="{DynamicResource Text.OnAccent}" Opacity="0.35" />
+                                            <Border x:Name="Hover" Width="20" Height="20" CornerRadius="10" Background="Transparent">
+                                                <Path Data="M 0,0 L 7,7 M 7,0 L 0,7" Stroke="{DynamicResource Text.OnAccent}"
+                                                      StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                                      HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                            </Border>
+                                        </Grid>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="Hover" Property="Background" Value="#33FFFFFF" />
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Button.Template>
+                            </Button>
+                        </StackPanel>
+                    </Border>
                 </StackPanel>
 
 

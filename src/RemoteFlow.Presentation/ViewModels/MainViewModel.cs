@@ -121,6 +121,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         WorkspaceTab = new PageTabViewModel();
         Tabs = [WorkspaceTab];
         HostTabs = [WorkspaceTab];
+        if (update is not null)
+        {
+            // 页面标签之外的每个标签都是会话或文件传输。
+            update.HasActiveWork = () => Tabs.Any(tab => tab is not PageTabViewModel);
+        }
+
         SelectedTab = WorkspaceTab;
 
         // 内容区的画面宿主跟随增删，但忽略换位：WPF 把集合的 Move 当成「移除 + 新增」，
