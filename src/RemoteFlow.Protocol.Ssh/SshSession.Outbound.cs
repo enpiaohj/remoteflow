@@ -15,15 +15,14 @@ public sealed partial class SshSession
     /// <summary>一条待发送项：<see cref="Data"/> 非空为输入，否则为窗口尺寸变更。</summary>
     private readonly record struct Outbound(byte[]? Data, uint Columns, uint Rows, uint Width, uint Height);
 
-    private void StartWriter(ShellStream shell, ConnectionInfo info, TimeSpan connectTimeout)
+    private void StartWriter(ShellStream shell, ConnectionInfo info)
     {
         var channel = Channel.CreateUnbounded<Outbound>(new UnboundedChannelOptions { SingleReader = true });
         _outbound = channel;
-        _ = Task.Run(() => WriteLoopAsync(shell, info, connectTimeout, channel.Reader), CancellationToken.None);
+        _ = Task.Run(() => WriteLoopAsync(shell, info, channel.Reader), CancellationToken.None);
     }
 
-    private async Task WriteLoopAsync(
-        ShellStream shell, ConnectionInfo info, TimeSpan connectTimeout, ChannelReader<Outbound> reader)
+    private async Task WriteLoopAsync(ShellStream shell, ConnectionInfo info, ChannelReader<Outbound> reader)
     {
         await foreach (var item in reader.ReadAllAsync())
         {
@@ -39,15 +38,10 @@ public sealed partial class SshSession
                     // 远端暂停接收时 SSH.NET 按 ConnectionInfo.Timeout 放弃写入，而缓冲区里已发出的部分
                     // 下次会再发一遍（实测：发 4 MB，对端收到多出约 16 KB）。因此写入期间不设时限；
                     // 链路断开或会话关闭时写入会立即返回，不会一直挂着。
-                    info.Timeout = Timeout.InfiniteTimeSpan;
-                    try
+                    using (SshOperationTimeout.Extend(info, Timeout.InfiniteTimeSpan))
                     {
                         shell.Write(data, 0, data.Length);
                         shell.Flush();
-                    }
-                    finally
-                    {
-                        info.Timeout = connectTimeout;
                     }
                 }
                 else

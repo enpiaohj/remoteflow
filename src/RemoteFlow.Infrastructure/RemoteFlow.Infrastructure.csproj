@@ -24,4 +24,8 @@
     <PackageReference Include="Serilog.Extensions.Logging" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="RemoteFlow.IntegrationTests" />
+  </ItemGroup>
+
 </Project>

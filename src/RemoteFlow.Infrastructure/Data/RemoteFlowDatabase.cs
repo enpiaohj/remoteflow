@@ -71,9 +71,17 @@ public sealed class RemoteFlowDatabase
     /// （产品设计文档 §14.2）；重试仍失败才明确报错。
     /// </para>
     /// </summary>
-    public void Initialize()
+    public void Initialize() => Initialize(verifyIntegrity: false);
+
+    /// <param name="verifyIntegrity">上次异常退出时传 true：做一次快速完整性检查。</param>
+    public void Initialize(bool verifyIntegrity)
     {
         using var connection = OpenConnectionWithRetry();
+
+        if (verifyIntegrity)
+        {
+            VerifyIntegrity(connection);
+        }
 
         var currentVersion = GetSchemaVersion(connection);
         if (currentVersion > CurrentSchemaVersion)
@@ -92,6 +100,13 @@ public sealed class RemoteFlowDatabase
         }
 
         _logger.LogInformation("开始迁移数据库 Schema：{From} → {To}", currentVersion, CurrentSchemaVersion);
+
+        // 已有数据的库在迁移前留一份副本；迁移本身有事务回滚，副本用于「迁移成功但结果不对」时退回。
+        if (currentVersion > 0 && CreateBackup(connection, $"schema{currentVersion}") is null)
+        {
+            throw new InvalidOperationException(
+                "迁移数据库前未能创建备份（请检查磁盘空间与目录权限），已中止迁移，原数据库未改动。");
+        }
 
         using var transaction = connection.BeginTransaction();
         try
@@ -149,6 +164,114 @@ public sealed class RemoteFlowDatabase
         index.CommandText =
             "CREATE INDEX IF NOT EXISTS idx_history_connection ON connection_history(connection_id, started_at DESC);";
         index.ExecuteNonQuery();
+    }
+
+    // ── 备份与完整性 ──────────────────────────────────────────────
+
+    private const string BackupPrefix = "remoteflow-";
+    private const int MigrationBackupsToKeep = 3;
+
+    /// <summary>自动备份所在目录。</summary>
+    public string BackupDirectory => Path.Combine(Path.GetDirectoryName(DatabasePath) ?? string.Empty, "db-backups");
+
+    /// <summary>完整性检查发现问题时的说明；null 表示未检查或检查通过。</summary>
+    public string? IntegrityIssue { get; private set; }
+
+    /// <summary>
+    /// 快速完整性检查。发现问题只<b>保留一份副本并记录</b>，绝不删除或重建数据库——
+    /// 损坏的库里往往大部分数据仍可恢复。
+    /// </summary>
+    private void VerifyIntegrity(SqliteConnection connection)
+    {
+        string result;
+        try
+        {
+            using var check = connection.CreateCommand();
+            check.CommandText = "PRAGMA quick_check(1);";
+            result = Convert.ToString(check.ExecuteScalar()) ?? string.Empty;
+        }
+        catch (SqliteException ex)
+        {
+            result = ex.Message;
+        }
+
+        if (string.Equals(result, "ok", StringComparison.OrdinalIgnoreCase))
+        {
+            _logger.LogInformation("数据库完整性检查通过");
+            return;
+        }
+
+        var copy = CopyDatabaseFile("damaged");
+        _logger.LogError("数据库完整性检查未通过：{Result}；已保留副本：{Copy}", result, copy ?? "（复制失败）");
+        IntegrityIssue = result;
+    }
+
+    /// <summary>用 SQLite 在线备份接口生成一致的副本；失败返回 null。迁移备份只保留最近几份。</summary>
+    internal string? CreateBackup(SqliteConnection source, string label)
+    {
+        try
+        {
+            var path = NextBackupPath(label);
+            using (var target = new SqliteConnection(
+                       new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString()))
+            {
+                target.Open();
+                source.BackupDatabase(target);
+            }
+
+            _logger.LogInformation("已备份数据库：{Path}", path);
+            Prune("schema", MigrationBackupsToKeep);
+            return path;
+        }
+        catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
+        {
+            _logger.LogError(ex, "备份数据库失败");
+            return null;
+        }
+    }
+
+    /// <summary>损坏的库未必能走备份接口，直接复制文件（连同 WAL）。</summary>
+    private string? CopyDatabaseFile(string label)
+    {
+        try
+        {
+            var path = NextBackupPath(label);
+            File.Copy(DatabasePath, path);
+            if (File.Exists(DatabasePath + "-wal"))
+            {
+                File.Copy(DatabasePath + "-wal", path + "-wal");
+            }
+
+            return path;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogError(ex, "复制损坏的数据库失败");
+            return null;
+        }
+    }
+
+    private string NextBackupPath(string label)
+    {
+        Directory.CreateDirectory(BackupDirectory);
+        var stem = $"{BackupPrefix}{label}-{DateTime.Now:yyyyMMdd-HHmmss}";
+        var path = Path.Combine(BackupDirectory, stem + ".db");
+        for (var i = 2; File.Exists(path); i++)
+        {
+            path = Path.Combine(BackupDirectory, $"{stem}-{i}.db");
+        }
+
+        return path;
+    }
+
+    /// <summary>只清理本类按指定标签生成的备份。</summary>
+    private void Prune(string labelPrefix, int keep)
+    {
+        foreach (var old in new DirectoryInfo(BackupDirectory).GetFiles($"{BackupPrefix}{labelPrefix}*.db")
+                     .OrderByDescending(f => f.LastWriteTimeUtc).Skip(keep))
+        {
+            old.Delete();
+        }
     }
 
     /// <summary>

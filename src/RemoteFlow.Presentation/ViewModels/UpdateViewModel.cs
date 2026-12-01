@@ -106,7 +106,7 @@ public sealed partial class UpdateViewModel : ObservableObject, IDisposable
     [NotifyPropertyChangedFor(nameof(HintLabel))]
     private double _progress;
 
-    /// <summary>启动后及运行期间定期检查更新。默认关闭；改动立即保存。</summary>
+    /// <summary>启动后及运行期间定期检查更新。默认开启；改动立即保存。</summary>
     [ObservableProperty]
     private bool _autoCheck;
 

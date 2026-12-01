@@ -55,18 +55,18 @@ internal sealed class SshInteractiveAuth
     /// 校验通过时（早于认证）放宽：连不上的主机仍按连接超时快速报错，进入认证阶段才给用户留出输入时间。
     /// </para>
     /// </summary>
-    public IDisposable Prepare(
-        BaseClient client, ConnectionInfo info, TimeSpan connectTimeout, CancellationToken cancellationToken)
+    public IDisposable Prepare(BaseClient client, ConnectionInfo info, CancellationToken cancellationToken)
     {
         _passwordAnswered = false;
         UserCancelled = false;
         _cancellationToken = cancellationToken;
+        IDisposable? extended = null;
 
         void ExtendTimeout(object? sender, HostKeyEventArgs e)
         {
             if (_prompt is not null && e.CanTrust)
             {
-                info.Timeout = UserInputTimeout;
+                extended ??= SshOperationTimeout.Extend(info, UserInputTimeout);
             }
         }
 
@@ -75,7 +75,7 @@ internal sealed class SshInteractiveAuth
         return new Restore(() =>
         {
             client.HostKeyReceived -= ExtendTimeout;
-            info.Timeout = connectTimeout;
+            extended?.Dispose();
         });
     }
 

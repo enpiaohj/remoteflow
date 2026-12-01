@@ -79,6 +79,14 @@ public partial class App : System.Windows.Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+
+        // 作为辅助进程为崩溃中的实例写转储：不做任何其他初始化。
+        if (e.Args.Length > 0 && e.Args[0] == CrashDumpWriter.HelperArgument)
+        {
+            Shutdown(CrashDumpWriter.RunHelper(e.Args));
+            return;
+        }
+
         RemoteFlow.App.Services.AccessibleNames.Register();
 
         // 异常处理必须最先装好，否则启动过程中的失败会以无提示崩溃收场。
@@ -116,6 +124,7 @@ public partial class App : System.Windows.Application
         {
             var paths = ResolvePaths();
             var loggerFactory = LoggingSetup.Create(paths.LogFileTemplate);
+            _dumpDirectory = System.IO.Path.Combine(paths.DataDirectory, "crash-dumps");
 
             _services = BuildServiceProvider(paths, loggerFactory);
             _logger = _services.GetRequiredService<ILogger<App>>();
@@ -137,6 +146,10 @@ public partial class App : System.Windows.Application
             // 失败标记只读取一次；随系统启动（驻留托盘）时不弹窗打扰，留到下次手动打开再提示。
             var updateFailed = !startHidden && WpfUpdateInstaller.ConsumeFailureMarker();
             InitializeUpdates(afterUpdate, updateFailed);
+            if (!startHidden)
+            {
+                ReportDatabaseIntegrity();
+            }
         }
         catch (Exception ex)
         {
@@ -375,10 +388,30 @@ public partial class App : System.Windows.Application
         return services.BuildServiceProvider();
     }
 
+    /// <summary>上次是否异常退出：决定启动时是否做数据库完整性检查。</summary>
+    private bool _previousExitUnclean;
+
+    /// <summary>完整性检查未通过时提示一次，说明副本位置与恢复办法。</summary>
+    private void ReportDatabaseIntegrity()
+    {
+        var database = Services.GetRequiredService<RemoteFlowDatabase>();
+        if (database.IntegrityIssue is null)
+        {
+            return;
+        }
+
+        MessageDialog.ShowMessage(
+            MainWindow,
+            "数据库可能已损坏",
+            $"数据库完整性检查未通过，已保留一份副本，原文件未做任何修改。\n\n备份目录：{database.BackupDirectory}\n\n"
+            + "若列表内容缺失或操作报错，请退出 RemoteFlow 后用该目录中的备份替换 remoteflow.db。",
+            DialogKind.Warning);
+    }
+
     private void InitializeDatabase()
     {
         var database = Services.GetRequiredService<RemoteFlowDatabase>();
-        database.Initialize();
+        database.Initialize(verifyIntegrity: _previousExitUnclean);
 
         // 种子数据走仓储的 async API。此刻在 UI 线程上，直接 .GetResult() 属于
         // sync-over-async（SQLite 的 async 目前是同步实现，暂不死锁，但不依赖这个
@@ -455,7 +488,7 @@ public partial class App : System.Windows.Application
 
     /// <summary>
     /// 更新相关的启动收尾：清理上次更新留下的旧版本文件；更新后首次启动时按当前设置重写开机启动项；
-    /// 用户开启「自动检查更新」后启动定时检测（默认关闭，不联网）。
+    /// 「自动检查更新」开启时（默认开启）启动定时检测。
     /// </summary>
     private void InitializeUpdates(bool afterUpdate, bool updateFailed)
     {
@@ -580,12 +613,13 @@ public partial class App : System.Windows.Application
             loggerFactory.CreateLogger<SessionStateStore>());
 
         var previous = _sessionStateStore.Load();
-        if (previous is { CleanExit: false })
+        _previousExitUnclean = previous is { CleanExit: false };
+        if (_previousExitUnclean)
         {
             // 本次不恢复任何会话（产品不跨重启持久化会话），仅标记 + recovery 日志。
             _logger?.LogInformation(
                 "上次异常退出（标记于 {LastAt:o}），本次不恢复任何会话：不自动重连、不做跨重启恢复。",
-                previous.LastAt);
+                previous!.LastAt);
         }
 
         _sessionStateStore.Save(cleanExit: false, timestamp: DateTimeOffset.Now);
@@ -695,27 +729,50 @@ public partial class App : System.Windows.Application
                 _logger?.LogCritical(exception, "未处理的致命异常，进程即将终止");
             }
 
+            if (args.IsTerminating && _dumpDirectory is { } directory
+                && CrashDumpWriter.RequestFromHelper(directory))
+            {
+                _logger?.LogCritical("已写入崩溃转储（仅本机，可能含少量运行时数据）：{Path}", directory);
+            }
+
             LoggingSetup.Shutdown();
         };
     }
+
+    private readonly ErrorDialogThrottle _errorDialogs = new();
+    private string? _dumpDirectory;
 
     private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
         _logger?.LogError(e.Exception, "界面线程发生未处理异常");
 
-        // 标记为已处理，避免单个界面错误导致整个应用退出、连带断开所有会话。
-        e.Handled = true;
-
-        // 退出流程中资源系统正在拆除，此时再弹窗会二次抛异常；仅记录即可。
-        if (_isShuttingDown)
+        // 内存耗尽一类异常之后进程状态不可信：交给默认流程终止（随后写崩溃转储），不假装可以继续用。
+        if (ErrorDialogThrottle.IsFatal(e.Exception))
         {
             return;
         }
 
-        MessageDialog.ShowMessage(
-            MainWindow,
-            "发生错误",
-            $"操作未能完成：{e.Exception.Message}\n\n详细信息已写入日志，应用可以继续使用。",
-            DialogKind.Error);
+        // 标记为已处理，避免单个界面错误导致整个应用退出、连带断开所有会话。
+        e.Handled = true;
+
+        // 退出流程中资源系统正在拆除，此时再弹窗会二次抛异常；仅记录即可。
+        // 同一错误反复出现时只弹一次，避免弹窗一个接一个。
+        if (_isShuttingDown || !_errorDialogs.TryOpen(e.Exception))
+        {
+            return;
+        }
+
+        try
+        {
+            MessageDialog.ShowMessage(
+                MainWindow,
+                "发生错误",
+                $"操作未能完成：{e.Exception.Message}\n\n详细信息已写入日志，应用可以继续使用。",
+                DialogKind.Error);
+        }
+        finally
+        {
+            _errorDialogs.Closed();
+        }
     }
 }

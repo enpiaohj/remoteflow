@@ -57,9 +57,7 @@ public sealed class SftpFileSystemFactory : IRemoteFileSystemFactory
             try
             {
                 // 认证在调用线程上同步进行：放到线程池，等待用户输入验证码时界面线程才能弹窗。
-                using (interactive?.Prepare(
-                           client, info, SshConnectionInfoFactory.ConnectTimeout(profile.Ssh.ConnectTimeoutSeconds),
-                           cancellationToken))
+                using (interactive?.Prepare(client, info, cancellationToken))
                 {
                     await Task.Run(() => client.ConnectAsync(cancellationToken), cancellationToken).ConfigureAwait(false);
                 }

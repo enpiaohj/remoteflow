@@ -309,9 +309,12 @@ public sealed class AppSettings
     public bool PresenceProbeEnabled { get; set; } = true;
 
     /// <summary>
-    /// 启动时自动检查更新。默认关闭：应用承诺不主动对外通信，只有用户手动检查或显式打开此项才访问发布源。
+    /// 自动检查更新（启动后及运行期间定期访问发布源，只提示、不自动下载）。默认开启，可在「关于」里关闭。
     /// </summary>
-    public bool AutoCheckUpdates { get; set; }
+    public bool AutoCheckUpdates { get; set; } = true;
+
+    /// <summary>「自动检查更新默认开启」是否已对本设置文件应用过（只应用一次，见 JsonSettingsStore）。</summary>
+    public bool AutoCheckDefaultApplied { get; set; }
 
     public AppSettings Clone()
     {

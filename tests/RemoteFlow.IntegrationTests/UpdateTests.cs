@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Security.Cryptography;
 using Microsoft.Extensions.Logging.Abstractions;
 using RemoteFlow.Core.Models;
+using RemoteFlow.Infrastructure.Settings;
 using RemoteFlow.Infrastructure.Updates;
 using RemoteFlow.Presentation.Host;
 using RemoteFlow.Presentation.Services;
@@ -156,10 +157,10 @@ public sealed class UpdateTests
     // ── 视图模型 ──
 
     [Fact]
-    public async Task 默认不自动检查且启动检查不联网()
+    public async Task 关闭自动检查后启动检查不联网()
     {
         var feed = new FakeFeed { Latest = Release(1, HashA) };
-        var vm = NewViewModel(feed, new FakeInstaller(), new AppSettings());
+        var vm = NewViewModel(feed, new FakeInstaller(), new AppSettings { AutoCheckUpdates = false });
 
         Assert.False(vm.AutoCheck);
         await vm.CheckOnStartupAsync();
@@ -167,6 +168,23 @@ public sealed class UpdateTests
         Assert.Equal(0, feed.CheckCount);
         Assert.Equal(UpdateState.Idle, vm.State);
         Assert.False(vm.HasUpdate);
+    }
+
+    [Fact]
+    public async Task 自动检查默认开启_老设置文件打开一次后尊重用户的关闭()
+    {
+        using var workspace = new TempWorkspace();
+        var path = Path.Combine(workspace.Root, "settings.json");
+        var store = new JsonSettingsStore(path, NullLogger<JsonSettingsStore>.Instance);
+        Assert.True(store.Load().AutoCheckUpdates);                          // 全新安装
+
+        await File.WriteAllTextAsync(path, """{ "AutoCheckUpdates": false }""");
+        var upgraded = store.Load();
+        Assert.True(upgraded.AutoCheckUpdates);                              // 老用户：打开一次
+
+        upgraded.AutoCheckUpdates = false;
+        await store.SaveAsync(upgraded);
+        Assert.False(store.Load().AutoCheckUpdates);                         // 之后关掉就保持关闭
     }
 
     [Fact]
@@ -552,7 +570,7 @@ public sealed class UpdateTests
     public void 自动检查计时器支持周期与运行时开关并在释放时停止()
     {
         var feed = new FakeFeed { Latest = Release(1, HashA) };
-        using var vm = NewViewModel(feed, new FakeInstaller(), new AppSettings());
+        using var vm = NewViewModel(feed, new FakeInstaller(), new AppSettings { AutoCheckUpdates = false });
         var factory = new UpdateTimerFactory();
         vm.StartAutomaticChecks(factory);
         Assert.False(factory.Timer.Running);

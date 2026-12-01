@@ -19,7 +19,27 @@ public sealed class JsonSettingsStore(string settingsPath, ILogger<JsonSettingsS
 
     private readonly SemaphoreSlim _mutex = new(1, 1);
 
-    public AppSettings Load()
+    public AppSettings Load() => ApplyOneTimeDefaults(LoadStored());
+
+    /// <summary>
+    /// 默认值调整中需要让已安装用户也生效的部分，各自只执行一次。
+    /// <para>
+    /// 自动检查更新改为默认开启：设置文件会写出全部字段，老用户文件里的 false 多半只是旧默认值，
+    /// 只改属性初始值对他们不起作用。这里打开一次并记下标记，之后用户关掉就一直保持关闭。
+    /// </para>
+    /// </summary>
+    private static AppSettings ApplyOneTimeDefaults(AppSettings settings)
+    {
+        if (!settings.AutoCheckDefaultApplied)
+        {
+            settings.AutoCheckUpdates = true;
+            settings.AutoCheckDefaultApplied = true;
+        }
+
+        return settings;
+    }
+
+    private AppSettings LoadStored()
     {
         if (!File.Exists(settingsPath))
         {

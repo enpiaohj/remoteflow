@@ -215,8 +215,7 @@ public sealed partial class SshSession : ITerminalSession, IFileTransferSession,
 
         // SSH.NET 的认证在调用线程上同步进行：放到线程池，等待用户输入验证码时界面线程才能弹窗。
         var client = _client;
-        var connectTimeout = SshConnectionInfoFactory.ConnectTimeout(Profile.Ssh.ConnectTimeoutSeconds);
-        using (_interactive?.Prepare(client, connectionInfo, connectTimeout, cancellationToken))
+        using (_interactive?.Prepare(client, connectionInfo, cancellationToken))
         {
             await Task.Run(() => client.ConnectAsync(cancellationToken), cancellationToken);
         }
@@ -233,7 +232,7 @@ public sealed partial class SshSession : ITerminalSession, IFileTransferSession,
         _transcoder = SshTerminalTranscoder.Create(connectionInfo.Encoding);
         _readLoopCts = new CancellationTokenSource();
         _readLoopTask = Task.Run(() => ReadLoopAsync(_shell, _readLoopCts.Token), CancellationToken.None);
-        StartWriter(_shell, connectionInfo, connectTimeout);
+        StartWriter(_shell, connectionInfo);
 
         // 链路中断时 SSH.NET 只触发错误事件，阻塞中的读取不会返回（实测 FIN / RST 都如此），
         // 仅靠「读到流末尾」会让会话一直显示已连接。
@@ -375,8 +374,7 @@ public sealed partial class SshSession : ITerminalSession, IFileTransferSession,
             {
                 // 会话被关闭（Disconnect / Dispose）时 _lifecycleCts 被取消，连接中的 SFTP 随之中断。
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifecycleCts.Token);
-                var connectTimeout = SshConnectionInfoFactory.ConnectTimeout(Profile.Ssh.ConnectTimeoutSeconds);
-                using (_interactive?.Prepare(sftpClient, client.ConnectionInfo, connectTimeout, linked.Token))
+                using (_interactive?.Prepare(sftpClient, client.ConnectionInfo, linked.Token))
                 {
                     await Task.Run(() => sftpClient.ConnectAsync(linked.Token), linked.Token);
                 }
