@@ -86,12 +86,17 @@ public sealed class SmbFileSystemFactory : IRemoteFileSystemFactory
         catch (Exception ex) when (ex is TimeoutException or OperationCanceledException)
         {
             // WNet 调用不可取消，仍在后台运行：它若迟到成功，必须撤销那条连接，否则会遗留在用户的会话里。
+            // 迟到失败同样要接收异常，否则会被报成「未观察的后台任务异常」。
             _ = connectTask.ContinueWith(
                 t =>
                 {
                     if (t.IsCompletedSuccessfully)
                     {
                         t.Result.Dispose();
+                    }
+                    else
+                    {
+                        _ = t.Exception;
                     }
                 },
                 TaskScheduler.Default);

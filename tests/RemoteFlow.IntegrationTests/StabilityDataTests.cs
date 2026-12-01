@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging.Abstractions;
 using RemoteFlow.Core.Models;
@@ -75,5 +76,61 @@ public sealed class StabilityDataTests : IDisposable
 
         Assert.Equal(PresenceState.Offline, state);
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(3));
+    }
+
+    [Fact]
+    public async Task 探测放弃的连接任务之后出错_不产生未观察的任务异常()
+    {
+        var marker = "probe-abandoned-" + Guid.NewGuid().ToString("N");
+        var unobserved = 0;
+        EventHandler<UnobservedTaskExceptionEventArgs> handler = (_, e) =>
+        {
+            if (e.Exception.Flatten().InnerExceptions.Any(x => x.Message == marker))
+            {
+                Interlocked.Increment(ref unobserved);
+            }
+        };
+
+        TaskScheduler.UnobservedTaskException += handler;
+        try
+        {
+            await ProbeThenFailAbandonedConnectAsync(marker);
+            await ProbeThenFailAbandonedConnectAsync(marker, cancelBatch: true);
+            for (var i = 0; i < 3; i++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            }
+
+            Assert.Equal(0, Volatile.Read(ref unobserved));
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= handler;
+        }
+    }
+
+    // 单独成方法且不内联：返回后连接任务不再被任何栈引用，终结器才会处理它。
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static async Task ProbeThenFailAbandonedConnectAsync(string marker, bool cancelBatch = false)
+    {
+        var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var probe = new PresenceProbeService(null, (_, _, _) => pending.Task);
+        using var batch = new CancellationTokenSource();
+        if (cancelBatch)
+        {
+            batch.CancelAfter(50);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                () => probe.ProbeAsync("slow.example", 22, TimeSpan.FromSeconds(5), batch.Token));
+        }
+        else
+        {
+            var state = await probe.ProbeAsync("slow.example", 22, TimeSpan.FromMilliseconds(50), batch.Token);
+            Assert.Equal(PresenceState.Offline, state);
+        }
+
+        // 相当于 TcpClient 被释放后，进行中的连接以 995 失败。
+        pending.SetException(new IOException(marker));
+        await Task.Delay(50);
     }
 }

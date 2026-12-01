@@ -3,6 +3,7 @@ using System.IO.Pipes;
 using System.Net.Sockets;
 using System.Text;
 using Microsoft.Extensions.Logging;
+using RemoteFlow.Core.Diagnostics;
 using RemoteFlow.Core.Models;
 using RemoteFlow.Core.Sessions;
 
@@ -127,6 +128,8 @@ public sealed class PowerShellRemotingEnabler(ILogger<PowerShellRemotingEnabler>
             }, credential.Password, timeout.Token);
 
             var read = Task.Run(() => ReadResponse(channel), timeout.Token);
+            // 超时后不再等它；管道随后释放，读取会出错，这个异常要有人接收。
+            read.ObserveFault();
             var (ok, values, errorId, hresult, detail) = await read.WaitAsync(timeout.Token);
             if (!ok)
             {

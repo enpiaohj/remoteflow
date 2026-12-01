@@ -1,5 +1,6 @@
 using System.Net.Sockets;
 using Microsoft.Extensions.Logging;
+using RemoteFlow.Core.Diagnostics;
 
 namespace RemoteFlow.Presentation.Services;
 
@@ -58,13 +59,14 @@ public sealed class PresenceProbeService
     /// </summary>
     public async Task<PresenceState> ProbeAsync(string host, int port, TimeSpan timeout, CancellationToken ct)
     {
+        Task? connecting = null;
         try
         {
             using var client = new TcpClient();
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeoutCts.CancelAfter(timeout);
 
-            var connecting = _connect is null
+            connecting = _connect is null
                 ? client.ConnectAsync(host, port, timeoutCts.Token).AsTask()
                 : _connect(host, port, timeoutCts.Token);
 
@@ -88,6 +90,15 @@ public sealed class PresenceProbeService
             }
 
             return PresenceState.Offline;
+        }
+        finally
+        {
+            // 超时 / 取消后放弃的连接任务会在 TcpClient 释放时以 995 出错，必须有人接收，
+            // 否则终结器会把它报成「未观察的后台任务异常」（v0.36.0 真实日志里出现过）。
+            if (connecting is { IsCompletedSuccessfully: false })
+            {
+                connecting.ObserveFault();
+            }
         }
     }
 }
