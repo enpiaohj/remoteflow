@@ -219,6 +219,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     /// <summary>应用内更新；没有更新实现的平台为 null。状态栏的「有新版本」提示绑定它。</summary>
     public UpdateViewModel? Update { get; }
 
+    /// <summary>
+    /// 启动时的数据准备（如校正默认分组、补齐默认标签）。宿主可让它与主窗口构造并行执行；
+    /// 页面数据加载前先等它完成，保证读到的是校正后的数据。默认视为已完成。
+    /// </summary>
+    public Task StartupDataReady { get; set; } = Task.CompletedTask;
+
     public ConnectionsPageViewModel ConnectionsPage { get; }
 
     /// <summary>工作区固定 Tab，承载当前导航页。</summary>
@@ -853,6 +859,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             if (version == _pageReloadVersion)
             {
                 PageLoadError = string.Empty;
+            }
+
+            if (!StartupDataReady.IsCompleted)
+            {
+                await StartupDataReady;
+                ct.ThrowIfCancellationRequested();
             }
 
             switch (page)

@@ -155,10 +155,10 @@ public partial class App : System.Windows.Application
             // 排在界面队列末尾：此时首帧已经处理完，窗口可以响应输入。
             Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, () => _logger?.LogInformation(
                 "启动耗时：进程启动到应用入口 {Runtime} ms，服务装配 {Services} ms，数据库 {Database} ms，主窗口 {Window} ms"
-                + "（视图模型 {ViewModel}，窗口构造 {Construct}，托盘 {Tray}，显示 {Show}），首帧到可交互 {Idle} ms，"
+                + "（视图模型 {ViewModel}，窗口构造 {Construct}，托盘 {Tray}，显示 {Show}，等待种子数据 {SeedWait}），首帧到可交互 {Idle} ms，"
                 + "首帧画出 {FirstFrame} ms，可交互合计 {Total} ms",
                 beforeStartup, servicesReady, databaseReady - servicesReady, windowShown - databaseReady,
-                window.ViewModel, window.Construct, window.Tray, window.Show,
+                window.ViewModel, window.Construct, window.Tray, window.Show, window.SeedWait,
                 startup.ElapsedMilliseconds - windowShown, _firstFrameMs, SinceProcessStart()));
             _resourceMonitor = new ResourceMonitor(
                 _services.GetRequiredService<AppServices.SessionManager>(),
@@ -440,11 +440,14 @@ public partial class App : System.Windows.Application
         var database = Services.GetRequiredService<RemoteFlowDatabase>();
         database.Initialize(verifyIntegrity: _previousExitUnclean);
 
-        // 种子数据走仓储的 async API。此刻在 UI 线程上，直接 .GetResult() 属于
-        // sync-over-async（SQLite 的 async 目前是同步实现，暂不死锁，但不依赖这个
-        // 巧合）：丢到线程池线程上跑，那里没有 DispatcherSynchronizationContext。
-        Task.Run(SeedDefaultsIfEmptyAsync).GetAwaiter().GetResult();
+        // 种子数据走仓储的 async API，放到线程池线程上跑（那里没有 DispatcherSynchronizationContext）。
+        // 不在这里原地等：它与主窗口构造（XAML 解析）并行，页面数据加载前经 MainViewModel.StartupDataReady
+        // 等它完成；主窗口显示后再确认一次结果，失败仍按启动失败处理。
+        _startupSeed = Task.Run(SeedDefaultsIfEmptyAsync);
     }
+
+    /// <summary>启动时的种子数据检查（见 <see cref="InitializeDatabase"/>）。</summary>
+    private Task? _startupSeed;
 
     /// <summary>
     /// 首次运行时补齐必要的种子数据。
@@ -583,14 +586,14 @@ public partial class App : System.Windows.Application
     }
 
     /// <summary>主窗口启动各段耗时（毫秒），只用于启动日志。</summary>
-    private readonly record struct MainWindowTiming(long ViewModel, long Construct, long Tray, long Show);
+    private readonly record struct MainWindowTiming(long ViewModel, long Construct, long Tray, long Show, long SeedWait);
 
     /// <param name="startHidden">随系统启动时为 true：只建托盘图标，不显示主窗口。</param>
     private MainWindowTiming ShowMainWindow(bool startHidden)
     {
         var watch = System.Diagnostics.Stopwatch.StartNew();
         // 先单独解析视图模型（主窗口依赖它，解析结果是同一个单例），以便分开计时。
-        Services.GetRequiredService<MainViewModel>();
+        Services.GetRequiredService<MainViewModel>().StartupDataReady = _startupSeed ?? Task.CompletedTask;
         var viewModelReady = watch.ElapsedMilliseconds;
         var window = Services.GetRequiredService<MainWindow>();
         var windowConstructed = watch.ElapsedMilliseconds;
@@ -638,9 +641,14 @@ public partial class App : System.Windows.Application
 
         var shown = watch.ElapsedMilliseconds;
 
+        // 种子数据检查此时通常早已完成；没完成就等它，失败抛出、按启动失败处理（与原先在启动早期等待时一致）。
+        _startupSeed?.GetAwaiter().GetResult();
+        var seedWaited = watch.ElapsedMilliseconds - shown;
+
         // 云同步：恢复会话并按周期后台同步（未启用云同步时内部直接空转）。
         Services.GetRequiredService<CloudSyncAutoRunner>().Start(TimeSpan.FromMinutes(3));
-        return new MainWindowTiming(viewModelReady, windowConstructed - viewModelReady, trayReady - windowConstructed, shown - trayReady);
+        return new MainWindowTiming(
+            viewModelReady, windowConstructed - viewModelReady, trayReady - windowConstructed, shown - trayReady, seedWaited);
     }
 
     /// <summary>

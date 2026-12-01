@@ -203,6 +203,24 @@ public sealed class NavigationRefreshTests : IDisposable
     }
 
     [Fact]
+    public async Task 启动数据准备未完成时_页面等它完成后才读取数据()
+    {
+        var seed = new TaskCompletionSource();
+        _main.StartupDataReady = seed.Task;
+
+        _main.NavigateTo(NavigationPage.Credentials);
+        Assert.Equal(0, _credentialRepository.GetAllCount);
+
+        seed.SetResult();
+        for (var i = 0; i < 50 && _credentialRepository.GetAllCount == 0; i++)
+        {
+            await Task.Delay(10);
+        }
+
+        Assert.Equal(1, _credentialRepository.GetAllCount);
+    }
+
+    [Fact]
     public void CurrentPage绑定切换与同页程序导航都各刷新一次()
     {
         Assert.Equal(0, _credentialRepository.GetAllCount);
