@@ -24,18 +24,42 @@ internal sealed class TerminalOutputQueue(Func<long>? milliseconds = null)
     private int _headOffset;
     private int _inFlight;
     private long _lastProgress;
+    private bool _awake;
 
-    /// <summary>入队远端数据。由协议线程调用。</summary>
-    public void Enqueue(byte[] data)
+    /// <summary>
+    /// 入队远端数据。由协议线程调用。返回 true 表示消费方此前在休眠，调用方需要唤醒它（启动刷新定时器）。
+    /// </summary>
+    public bool Enqueue(byte[] data)
     {
         if (data.Length == 0)
         {
-            return;
+            return false;
         }
 
         lock (_lock)
         {
             _chunks.Enqueue(data);
+            var wake = !_awake;
+            _awake = true;
+            return wake;
+        }
+    }
+
+    /// <summary>
+    /// 没有积压时让消费方休眠并返回 true；还有数据（例如等页面确认）时返回 false。
+    /// 与 <see cref="Enqueue"/> 在同一把锁下判断，不会出现「数据刚入队、消费方恰好睡下」。
+    /// </summary>
+    public bool TrySleep()
+    {
+        lock (_lock)
+        {
+            if (_chunks.Count > 0)
+            {
+                return false;
+            }
+
+            _awake = false;
+            return true;
         }
     }
 

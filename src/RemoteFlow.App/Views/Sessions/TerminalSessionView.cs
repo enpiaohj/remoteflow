@@ -289,7 +289,8 @@ public sealed class TerminalSessionView : ContentControl, IDisposable
             (int)ActualHeight);
 
         await ApplyTerminalOptionsAsync();
-        _flushTimer.Start();
+        // 就绪前到达的数据在队列里：启动一次把它发出去，发完定时器自行停下。
+        StartFlushing();
 
         // 连接前终端尺寸已下发：PowerShell 远程按「连接那一刻」的宽度排版表格。
         await _session.ConnectAsync();
@@ -358,12 +359,38 @@ public sealed class TerminalSessionView : ContentControl, IDisposable
     // ── 输出合批 ──────────────────────────────────────────────────
 
     // 该事件来自 SSH 读取线程，只做入队，真正写入终端由 UI 线程按帧完成。
-    private void OnSessionDataReceived(object? sender, byte[] data) => _output.Enqueue(data);
+    // 刷新定时器只在有数据时运行：空闲终端不应每秒几十次地唤醒界面线程。
+    private void OnSessionDataReceived(object? sender, byte[] data)
+    {
+        if (_output.Enqueue(data))
+        {
+            Dispatcher.BeginInvoke(StartFlushing);
+        }
+    }
+
+    private void StartFlushing()
+    {
+        if (!_disposed && _terminalReady)
+        {
+            _flushTimer.Start();
+        }
+    }
 
     private async void OnFlushTick(object? sender, EventArgs e)
     {
-        if (_disposed || !_terminalReady || _output.TakeBatch() is not { } batch)
+        if (_disposed || !_terminalReady)
         {
+            _flushTimer.Stop();
+            return;
+        }
+
+        if (_output.TakeBatch() is not { } batch)
+        {
+            if (_output.TrySleep())
+            {
+                _flushTimer.Stop();
+            }
+
             return;
         }
 

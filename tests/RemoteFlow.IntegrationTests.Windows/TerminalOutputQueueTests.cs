@@ -59,6 +59,20 @@ public sealed class TerminalOutputQueueTests
     }
 
     [Fact]
+    public void 休眠后有新数据要求唤醒_积压未发完时不允许休眠()
+    {
+        var queue = new TerminalOutputQueue(() => 0);
+
+        Assert.True(queue.Enqueue([1]));
+        Assert.False(queue.Enqueue([2]));      // 已经醒着
+        Assert.False(queue.TrySleep());        // 还有积压
+
+        Assert.NotNull(queue.TakeBatch());
+        Assert.True(queue.TrySleep());
+        Assert.True(queue.Enqueue([3]));       // 睡下之后的新数据必须唤醒
+    }
+
+    [Fact]
     public void 空数据与空队列不产生批次()
     {
         var queue = new TerminalOutputQueue(() => 0);
