@@ -242,7 +242,7 @@ public sealed partial class CloudSyncViewModel(
         ApplyUnlockState(unlock);
         if (State == CloudSyncUiState.NeedsApproval)
         {
-            InfoMessage = "本设备还没有被批准。请在一台已登录的设备上打开「云同步」批准本机。";
+            InfoMessage = "本设备还没有被批准。请在一台已登录的设备上打开“云同步”批准本机。";
         }
         else
         {
@@ -270,7 +270,7 @@ public sealed partial class CloudSyncViewModel(
         await sync.RecoverVaultAsync(RecoveryKeyInput.Trim());
         RecoveryKeyInput = string.Empty;
         ApplyUnlockState(CloudUnlockState.Ready);
-        InfoMessage = "已用 Recovery Key 恢复。建议在「更改主口令」里设置一个记得住的新口令。";
+        InfoMessage = "已用 Recovery Key 恢复。建议在“更改主口令”里设置一个记得住的新口令。";
         await RefreshInternalAsync();
     });
 
@@ -392,7 +392,7 @@ public sealed partial class CloudSyncViewModel(
 
         await sync.ApproveDeviceAsync(device.DeviceId);
         await RefreshInternalAsync();
-        await dialogs.ShowMessageAsync("已批准", $"设备「{device.Name}」现在可以同步了。", DialogKind.Success);
+        await dialogs.ShowMessageAsync("已批准", $"设备“{device.Name}”现在可以同步了。", DialogKind.Success);
     });
 
     partial void OnRequireApprovalChanged(bool value)
@@ -624,7 +624,7 @@ public sealed partial class CloudSyncViewModel(
         System.Security.Cryptography.CryptographicException => "主口令或 Recovery Key 不正确。",
         CloudApiException { StatusCode: 401 } => "主口令不正确。",
         CloudApiException { StatusCode: 403 } => "本设备暂无访问权，请在已登录的设备上批准，或用 Recovery Key 恢复。",
-        CloudApiException { StatusCode: 409 } => "该邮箱已注册，请改用「登录」。",
+        CloudApiException { StatusCode: 409 } => "该邮箱已注册，请改用“登录”。",
         CloudApiException { StatusCode: >= 500 } => "AppsCloud 服务暂时不可用，请稍后再试。",
         CloudApiException api => api.Message,
         HttpRequestException => "无法连接 AppsCloud 服务，请检查网络和服务地址。",

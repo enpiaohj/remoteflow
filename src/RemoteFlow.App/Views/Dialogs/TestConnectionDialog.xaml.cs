@@ -176,7 +176,7 @@ public partial class TestConnectionDialog : Window
         {
             if (step.Exception is { } ex)
             {
-                _logger.LogWarning(ex, "连接测试步骤「{Label}」未通过（{Host}:{Port}）", step.Label, report.Host, report.Port);
+                _logger.LogWarning(ex, "连接测试步骤“{Label}”未通过（{Host}:{Port}）", step.Label, report.Host, report.Port);
             }
         }
     }

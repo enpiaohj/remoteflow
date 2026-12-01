@@ -272,7 +272,7 @@ public sealed partial class UpdateViewModel : ObservableObject, IDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "保存「启动时自动检查更新」设置失败");
+            _logger.LogWarning(ex, "保存“启动时自动检查更新”设置失败");
         }
     }
 

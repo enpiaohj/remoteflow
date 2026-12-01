@@ -280,12 +280,12 @@ public sealed class GroupService(
 
         if (parentId is { } systemParent && all.Any(g => g.Id == systemParent && g.IsSystem))
         {
-            throw new InvalidOperationException("「未分组」是系统内置分组，不能在其下创建子分组。");
+            throw new InvalidOperationException("“未分组”是系统内置分组，不能在其下创建子分组。");
         }
 
         if (HasSiblingNamed(all, parentId, trimmed, excludeId: null))
         {
-            throw new InvalidOperationException($"同一层级下已存在分组「{trimmed}」。");
+            throw new InvalidOperationException($"同一层级下已存在分组“{trimmed}”。");
         }
 
         var nextOrder = all.Where(g => g.ParentId == parentId && !g.IsSystem)
@@ -333,7 +333,7 @@ public sealed class GroupService(
 
         if (HasSiblingNamed(all, group.ParentId, trimmed, excludeId: id))
         {
-            throw new InvalidOperationException($"同一层级下已存在分组「{trimmed}」。");
+            throw new InvalidOperationException($"同一层级下已存在分组“{trimmed}”。");
         }
 
         group.Name = trimmed;
@@ -397,7 +397,7 @@ public sealed class GroupService(
 
             if (all.Any(g => g.Id == target && g.IsSystem))
             {
-                throw new InvalidOperationException("「未分组」是系统内置分组，不能包含子分组。");
+                throw new InvalidOperationException("“未分组”是系统内置分组，不能包含子分组。");
             }
 
             if (IsDescendant(all, ancestorId: id, candidateId: target))
@@ -408,7 +408,7 @@ public sealed class GroupService(
 
         if (HasSiblingNamed(all, newParentId, group.Name, excludeId: id))
         {
-            throw new InvalidOperationException($"目标层级下已存在分组「{group.Name}」。");
+            throw new InvalidOperationException($"目标层级下已存在分组“{group.Name}”。");
         }
 
         group.ParentId = newParentId;

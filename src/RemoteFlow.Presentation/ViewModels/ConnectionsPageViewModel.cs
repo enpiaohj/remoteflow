@@ -781,7 +781,7 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
 
     /// <summary>列表为空时显示的说明文字，区分「没有数据」与「没有匹配结果」。</summary>
     [ObservableProperty]
-    private string _emptyMessage = "还没有任何连接。点击「新建连接」开始。";
+    private string _emptyMessage = "还没有任何连接。点击“新建连接”开始。";
 
     public bool IsEmpty => Items.Count == 0;
 
@@ -808,10 +808,10 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
     public string EmptyDescription => EmptyStateKind switch
     {
         "Library" => "添加远程设备，在一个工作台管理 RDP、SSH 与 VNC 连接。已有连接列表？也可以从 CSV 导入。",
-        "Group" => $"在「{ViewTitle}」中新建连接，或从其他分组将已有连接移动到这里。",
+        "Group" => $"在“{ViewTitle}”中新建连接，或从其他分组将已有连接移动到这里。",
         "Favorites" => "在设备列表中点击星标收藏，下次就能在这里快速找到。",
         "Recent" => "成功连接过的设备会出现在这里，方便继续上次的工作。",
-        _ => $"当前「{ViewTitle}」中没有符合条件的连接。试试其他关键词，或重置搜索与筛选。"
+        _ => $"当前“{ViewTitle}”中没有符合条件的连接。试试其他关键词，或重置搜索与筛选。"
     };
 
     public string EmptyIconKey => EmptyStateKind switch
@@ -1023,6 +1023,8 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
                 .Where(i => i.Presence is PresenceState.Online or PresenceState.Offline && i.LastProbedAt is not null)
                 .ToDictionary(i => i.Id, i => (Online: i.Presence == PresenceState.Online, At: i.LastProbedAt!.Value));
 
+            _profilesById = profiles.ToDictionary(p => p.Id);
+
             _allItems.Clear();
             foreach (var profile in profiles)
             {
@@ -1138,6 +1140,9 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
         ApplyCredentialName(item);
     }
 
+    /// <summary>本次加载的全部连接，用来解析各行使用的跳转主机。</summary>
+    private IReadOnlyDictionary<Guid, ConnectionProfile> _profilesById = new Dictionary<Guid, ConnectionProfile>();
+
     private ConnectionItemViewModel CreateItem(ConnectionProfile profile)
     {
         const int MaxVisibleTags = 2;
@@ -1150,6 +1155,7 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
             GroupPath = BuildGroupPath(profile.GroupId)
         };
         ApplyCredentialName(item);
+        item.ApplyRoute(_profilesById);
 
         var chips = profile.TagIds
             .Where(_tagNames.ContainsKey)
@@ -1803,7 +1809,7 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
         {
             var reconnect = await _dialogs.ConfirmAsync(
                 "重新连接",
-                $"「{profile.Name}」已有打开的会话，仍在使用修改前的配置。\n\n关闭现有会话并按新配置重新连接吗？未保存的远程工作将丢失。",
+                $"“{profile.Name}”已有打开的会话，仍在使用修改前的配置。\n\n关闭现有会话并按新配置重新连接吗？未保存的远程工作将丢失。",
                 "重新连接");
             if (!reconnect)
             {
@@ -1931,8 +1937,8 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
         {
             await _dialogs.ShowMessageAsync(
                 "测试连接",
-                "此连接经由跳板机或 RD 网关，从本机直接做 DNS、Ping 和 TCP 诊断不能反映能否连接。\n\n"
-                + "如需排查，请先测试作为跳板机的 SSH 连接，或确认网关服务器可访问。");
+                "此连接经由跳转主机或 RD 网关，从本机直接做 DNS、Ping 和 TCP 诊断不能反映能否连接。\n\n"
+                + "如需排查，请先测试作为跳转主机的 SSH 连接，或确认网关服务器可访问。");
             return;
         }
 
@@ -1970,7 +1976,7 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
 
         var confirmed = await _dialogs.ConfirmAsync(
             "删除连接",
-            $"确定要删除连接「{item.Name}」吗？该操作无法撤销。\n\n此操作不会删除它引用的凭据。",
+            $"确定要删除连接“{item.Name}”吗？该操作无法撤销。\n\n此操作不会删除它引用的凭据。",
             "删除",
             isDanger: true);
 
@@ -2029,8 +2035,8 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
         var snapshot = PresenceFilter == PresenceFilterOption.All
             ? _filtered.ToList()
             : FilterWithoutPresence().ToList();
-        // 经跳板机 / RD 网关的连接不做本机探测，保持「未知」。
-        snapshot.RemoveAll(item => !item.Profile.IsDirectlyReachable);
+        // 经跳转主机的连接探测跳转主机；经 RD 网关或跳转主机不可用的没有可探测的地址，保持“未知”。
+        snapshot.RemoveAll(item => item.ProbeTarget is null);
         if (snapshot.Count == 0)
         {
             return;
@@ -2059,8 +2065,8 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
                 await gate.WaitAsync(ct);
                 acquired = true;
 
-                var state = await _probe.ProbeAsync(
-                    item.Host, item.Profile.Port, PresenceProbeService.DefaultTimeout, ct);
+                var (probeHost, probePort) = item.ProbeTarget!.Value;
+                var state = await _probe.ProbeAsync(probeHost, probePort, PresenceProbeService.DefaultTimeout, ct);
 
                 // 结果 marshal 回 UI 线程；批次已取消时丢弃，保留原状态。
                 _ui.Post(() =>
@@ -2663,8 +2669,8 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
 
         var confirmed = await _dialogs.ConfirmAsync(
             "删除分组",
-            $"确定要删除分组「{node.Name}」吗？\n\n" +
-            "组内连接会移动到「未分组」，子分组会提升到上一级——不会删除任何连接。",
+            $"确定要删除分组“{node.Name}”吗？\n\n" +
+            "组内连接会移动到“未分组”，子分组会提升到上一级——不会删除任何连接。",
             "删除",
             isDanger: true);
 

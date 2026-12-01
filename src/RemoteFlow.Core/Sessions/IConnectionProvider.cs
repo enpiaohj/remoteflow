@@ -44,7 +44,7 @@ public sealed class SessionRequest
     /// <summary>已解析的凭据。可为 null（例如 VNC 无密码场景）。</summary>
     public ResolvedCredential? Credential { get; init; }
 
-    /// <summary>经跳板机连接时的路由；直接连接为 null。生命周期由会话接管。</summary>
+    /// <summary>经跳转主机连接时的路由；直接连接为 null。生命周期由会话接管。</summary>
     public ISessionRoute? Route { get; init; }
 
     /// <summary>RD 网关单独使用的凭据；与目标同一组凭据或不经网关时为 null。生命周期由会话接管。</summary>

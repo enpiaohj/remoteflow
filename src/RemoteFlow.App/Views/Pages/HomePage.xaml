@@ -439,7 +439,7 @@
                         <Border Style="{StaticResource Home.StepNo}"><TextBlock Text="3" Style="{StaticResource Home.StepNoText}" /></Border>
                         <StackPanel Grid.Column="1" Margin="14,0,0,0">
                             <TextBlock Text="连接" FontWeight="SemiBold" Style="{StaticResource Text.Body}" />
-                            <TextBlock Text="双击设备、在详情里点「连接」，或按 Ctrl+K 搜索后回车。" Style="{StaticResource Text.Caption}" Margin="0,2,0,0" />
+                            <TextBlock Text="双击设备、在详情里点“连接”，或按 Ctrl+K 搜索后回车。" Style="{StaticResource Text.Caption}" Margin="0,2,0,0" />
                         </StackPanel>
                     </Grid>
                 </Border>

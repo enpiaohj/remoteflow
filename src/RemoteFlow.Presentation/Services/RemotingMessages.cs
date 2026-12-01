@@ -15,9 +15,9 @@ public static class RemotingMessages
     private const string PolicyPath = @"HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System";
 
     public static string PublicNetwork(RemotingTargetInfo target)
-        => $"目标电脑 {target.ComputerName} 的网络「{string.Join("、", target.PublicNetworks)}」属于「公用」类别，"
+        => $"目标电脑 {target.ComputerName} 的网络“{string.Join("、", target.PublicNetworks)}”属于“公用”类别，"
            + "在这种网络上开启远程管理风险较高，因此没有做任何改动。\n\n"
-           + "确认该网络可信后，请在目标电脑上把它改为「专用」，再重试。";
+           + "确认该网络可信后，请在目标电脑上把它改为“专用”，再重试。";
 
     public static string Confirm(string host, RemotingTargetInfo target)
     {

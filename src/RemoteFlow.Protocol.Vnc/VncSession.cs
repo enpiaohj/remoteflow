@@ -149,7 +149,7 @@ public sealed partial class VncSession : IRemoteSession, IAuthenticationHandler,
                 ? new VncLibClient(_loggerFactory, vmwareImplementation)
                 : new VncLibClient(_loggerFactory);
 
-            // 经跳板机时连本机的转发端口；虚拟机控制台不经路由。
+            // 经跳转主机时连本机的转发端口；虚拟机控制台不经路由。
             var endpoint = _request.Route is { } route
                 ? await route.OpenAsync(Profile.Host, Profile.Port, linkedCts.Token)
                 : new RouteEndpoint(Profile.Host, Profile.Port);

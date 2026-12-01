@@ -42,7 +42,7 @@ public sealed partial class SshSession : ITerminalSession, IFileTransferSession,
 
     private ResolvedCredential? _credential;
 
-    /// <summary>实际连接的地址：直接连接时即目标本身，经跳板机时是本机的转发端口。
+    /// <summary>实际连接的地址：直接连接时即目标本身，经跳转主机时是本机的转发端口。
     /// 主机密钥与界面显示始终以 <see cref="Profile"/> 的目标地址为准。</summary>
     private RouteEndpoint? _endpoint;
 

@@ -21,13 +21,13 @@ public static class DeviceTypeCatalog
 {
     public static IReadOnlyList<DeviceTypeInfo> All { get; } =
     [
-        new(DeviceType.WindowsPc, "Windows 电脑", "DeviceIcon.WindowsPc", "Protocol.Rdp"),
+        new(DeviceType.WindowsPc, "Windows 计算机", "DeviceIcon.WindowsPc", "Protocol.Rdp"),
         new(DeviceType.WindowsServer, "Windows 服务器", "DeviceIcon.WindowsServer", "Protocol.Rdp"),
         new(DeviceType.Linux, "Linux 服务器", "DeviceIcon.Linux", "Protocol.Ssh"),
-        new(DeviceType.DomainController, "域控", "DeviceIcon.DomainController", "Protocol.Vnc"),
+        new(DeviceType.DomainController, "域控制器", "DeviceIcon.DomainController", "Protocol.Vnc"),
         new(DeviceType.FileServer, "文件服务器", "DeviceIcon.FileServer", "Brand.Default"),
         new(DeviceType.Mac, "macOS 设备", "DeviceIcon.Mac", "Status.Idle"),
-        new(DeviceType.WebHost, "Web / 应用主机", "DeviceIcon.WebHost", "Status.Info"),
+        new(DeviceType.WebHost, "Web 服务器", "DeviceIcon.WebHost", "Status.Info"),
         new(DeviceType.Database, "数据库服务器", "DeviceIcon.Database", "Status.Danger"),
         new(DeviceType.NetworkDevice, "网络设备", "DeviceIcon.NetworkDevice", "Status.Success"),
         new(DeviceType.VirtualMachine, "虚拟机", "DeviceIcon.VirtualMachine", "Protocol.Vnc"),
@@ -39,7 +39,7 @@ public static class DeviceTypeCatalog
         type == DeviceType.Unknown ? null : All.FirstOrDefault(i => i.Type == type);
 
     /// <summary>
-    /// 未指定设备类型时按协议推断：RDP → Windows 电脑，SSH → Linux 服务器，VNC → 通用显示器。
+    /// 未指定设备类型时按协议推断：RDP → Windows 计算机，SSH → Linux 服务器，VNC → 通用显示器。
     /// VNC 不只用于 Mac（也连 Linux 桌面、看板、工控屏），默认画苹果会让人误以为设备是 Mac。
     /// macOS 端没有这枚图时回落到协议色块。
     /// </summary>
@@ -54,7 +54,7 @@ public static class DeviceTypeCatalog
     public static DeviceTypeInfo GenericDisplay { get; } =
         new(DeviceType.Unknown, "显示器", "DeviceIcon.Display", "Protocol.Vnc");
 
-    /// <summary>条目的显示文案（编辑器下拉、详情面板）。Unknown 显示「自动（按协议）」。</summary>
+    /// <summary>条目的显示文案（编辑器下拉、详情面板）。Unknown 显示“自动”。</summary>
     public static string DisplayName(DeviceType type) =>
-        type == DeviceType.Unknown ? "自动（按协议）" : Resolve(type)?.Name ?? "自动（按协议）";
+        type == DeviceType.Unknown ? "自动" : Resolve(type)?.Name ?? "自动";
 }

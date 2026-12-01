@@ -1214,7 +1214,7 @@ public sealed partial class SettingsPageViewModel : ObservableObject
 
             foreach (var name in report.SkippedNames)
             {
-                ImportMessages.Add($"「{name}」已存在，已跳过。");
+                ImportMessages.Add($"“{name}”已存在，已跳过。");
             }
 
             HasMessages = ImportMessages.Count > 0;
@@ -1259,8 +1259,8 @@ public sealed partial class SettingsPageViewModel : ObservableObject
                 "备份完成",
                 $"已把连接数据库、凭据保险库与设置复制到：\n{result.BackupDirectory}\n\n" +
                 (OperatingSystem.IsMacOS()
-                    ? "凭据密文按本机加密保存，换电脑或换系统账户后通常无法直接解密；跨设备迁移凭据请用「导出 .rfbackup」。"
-                    : "vault.dat（凭据密文）只能在当前 Windows 账户下解密，换账户或换机器需要用「导出 .rfbackup」迁移凭据。"),
+                    ? "凭据密文按本机加密保存，换电脑或换系统账户后通常无法直接解密；跨设备迁移凭据请用“导出 .rfbackup”。"
+                    : "vault.dat（凭据密文）只能在当前 Windows 账户下解密，换账户或换机器需要用“导出 .rfbackup”迁移凭据。"),
                 DialogKind.Success);
         }
         catch (Exception ex)

@@ -479,7 +479,7 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
             var path = RemotePath.Combine(CurrentPath, trimmed);
             if (await fileSystem.StatAsync(path, _lifetime.Token) is not null)
             {
-                NoticeMessage = $"「{trimmed}」已存在。";
+                NoticeMessage = $"“{trimmed}”已存在。";
                 return;
             }
 
@@ -592,7 +592,7 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
     {
         var hasFolder = selected.Any(e => e.IsDirectory);
         var subject = selected.Count == 1
-            ? $"「{selected[0].Name}」"
+            ? $"“{selected[0].Name}”"
             : $"选中的 {selected.Count} 项（{string.Join("、", selected.Take(3).Select(e => e.Name))}{(selected.Count > 3 ? " 等" : string.Empty)}）";
 
         return $"确定要永久删除{subject}吗？"

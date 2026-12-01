@@ -45,9 +45,11 @@ public sealed partial class SessionTabViewModel : WorkspaceTabViewModel, IDispos
         Action<ConnectionProfile>? openFileTransferTab = null,
         string? account = null,
         Func<ConnectionProfile, Task>? openPowerShell = null,
-        Func<SessionTabViewModel, Task>? enableRemoting = null)
+        Func<SessionTabViewModel, Task>? enableRemoting = null,
+        string? route = null)
     {
         Session = session;
+        RouteDescription = route;
         _openPowerShell = openPowerShell;
         _enableRemoting = enableRemoting;
         AccountDisplay = string.IsNullOrWhiteSpace(account) ? "未提供账号" : account;
@@ -315,7 +317,12 @@ public sealed partial class SessionTabViewModel : WorkspaceTabViewModel, IDispos
     public string TabHostLine => $"{Profile.Host} · {ProtocolName}";
 
     /// <summary>所有会话入口共用的悬停详情，账号来自本次连接而非 Profile 的凭据绑定。</summary>
-    public string TabToolTip => $"名称：{Title}\n协议：{ProtocolName}\n主机：{HostPortLine}\n账号：{AccountDisplay}\n状态：{StateText}";
+    /// <summary>连接路径说明；直接连接为 null。</summary>
+    public string? RouteDescription { get; }
+
+    public string TabToolTip => $"名称：{Title}\n协议：{ProtocolName}\n主机：{HostPortLine}"
+        + (RouteDescription is null ? string.Empty : $"\n连接路径：{RouteDescription}")
+        + $"\n账号：{AccountDisplay}\n状态：{StateText}";
 
     /// <summary>连接质量详情状态（Flyout 绑定源）。</summary>
     public SessionQualityState Quality { get; }

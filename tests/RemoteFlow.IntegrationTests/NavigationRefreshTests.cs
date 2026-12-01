@@ -234,6 +234,18 @@ public sealed class NavigationRefreshTests : IDisposable
     }
 
     [Fact]
+    public void 标签悬停提示写明连接路径_直接连接不显示该行()
+    {
+        SessionTabViewModel Create(string? route) => new(
+            new FakeSession(), _ => Task.CompletedTask, _ => Task.CompletedTask,
+            SynchronousUiDispatcher.Instance, new NoOpTimerFactory(), route: route);
+
+        Assert.DoesNotContain("连接路径", Create(null).TabToolTip, StringComparison.Ordinal);
+        Assert.Contains("连接路径：经 SSH 跳转主机“bastion”",
+            Create("经 SSH 跳转主机“bastion”").TabToolTip, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task 启动数据准备未完成时_页面等它完成后才读取数据()
     {
         var seed = new TaskCompletionSource();

@@ -98,7 +98,7 @@
                                                HorizontalAlignment="Center" VerticalAlignment="Center" />
                                 </Border>
                                 <TextBlock Grid.Column="1" Style="{StaticResource Help.Body}">
-                                    <Run Text="点顶部" /><Run Text="「新建连接」" Style="{StaticResource Help.Strong}" />
+                                    <Run Text="点顶部" /><Run Text="“新建连接”" Style="{StaticResource Help.Strong}" />
                                     <Run Text="（或" /><Run Text="Ctrl+N" FontWeight="SemiBold" Foreground="{DynamicResource Text.Primary}" />
                                     <Run Text="）：填写名称、主机、端口，选择协议（RDP / SSH / VNC）与凭据，保存。" />
                                 </TextBlock>
@@ -114,8 +114,8 @@
                                                HorizontalAlignment="Center" VerticalAlignment="Center" />
                                 </Border>
                                 <TextBlock Grid.Column="1" Style="{StaticResource Help.Body}">
-                                    <Run Text="在" /><Run Text="「首页」" Style="{StaticResource Help.Strong}" /><Run Text="或" />
-                                    <Run Text="「连接工作台」" Style="{StaticResource Help.Strong}" />
+                                    <Run Text="在" /><Run Text="“首页”" Style="{StaticResource Help.Strong}" /><Run Text="或" />
+                                    <Run Text="“连接工作台”" Style="{StaticResource Help.Strong}" />
                                     <Run Text="双击设备行（或选中后按 Enter、右键 → 连接）发起连接；会话以标签页形式在顶部打开，标签前的 RDP / SSH / VNC / PS 标记表示会话类型。" />
                                 </TextBlock>
                             </Grid>
@@ -153,12 +153,12 @@
                         <StackPanel Grid.Column="1">
                             <TextBlock Text="连接管理" Style="{StaticResource Text.SectionTitle}" Margin="0,0,0,10" />
                             <TextBlock Style="{StaticResource Help.Body}">
-                                <Run Text="「连接工作台」" Style="{StaticResource Help.Strong}" />
+                                <Run Text="“连接工作台”" Style="{StaticResource Help.Strong}" />
                                 <Run Text="左侧按分组组织：右键分组可管理分组；右键连接可 连接 / PowerShell 会话 / 测试连接 / 文件传输 / 编辑 / 收藏 / 移动到分组。从分组菜单新建连接时会预选该分组。列表按窗口宽度自动收起次要列，状态与操作始终可见。" />
                             </TextBlock>
                             <TextBlock Style="{StaticResource Help.Body}">
-                                <Run Text="「收藏」" Style="{StaticResource Help.Strong}" />
-                                <Run Text="汇总常用设备；" /><Run Text="「最近连接」" Style="{StaticResource Help.Strong}" />
+                                <Run Text="“收藏”" Style="{StaticResource Help.Strong}" />
+                                <Run Text="汇总常用设备；" /><Run Text="“最近连接”" Style="{StaticResource Help.Strong}" />
                                 <Run Text="按时间回溯，附连接历史与结果。" />
                             </TextBlock>
                             <TextBlock Style="{StaticResource Help.Body}" Margin="0">
@@ -226,11 +226,11 @@
                                 <Run Text="往复切换；标签右键可关闭其他 / 右侧会话。" />
                             </TextBlock>
                             <TextBlock Style="{StaticResource Help.Body}">
-                                <Run Text="断线时会话内出现轻量状态层，可一键重新连接；自动重连期间无需手动干预。连接失败时可「复制全部」带走原因与建议的命令。" />
+                                <Run Text="断线时会话内出现轻量状态层，可一键重新连接；自动重连期间无需手动干预。连接失败时可“复制全部”带走原因与建议的命令。" />
                             </TextBlock>
                             <TextBlock Style="{StaticResource Help.Body}" Margin="0">
                                 <Run Text="PowerShell 会话" Style="{StaticResource Help.Strong}" />
-                                <Run Text="：在 Windows 主机的右键菜单或「连接 ▾」里打开，走 WinRM（5985）。首次用 IP 连接某台电脑时，会经 Windows 管理员确认把它加入本机信任列表；已加入的主机可在 设置 →「安全」中查看和移除。" />
+                                <Run Text="：在 Windows 主机的右键菜单或“连接 ▾”里打开，走 WinRM（5985）。首次用 IP 连接某台电脑时，会经 Windows 管理员确认把它加入本机信任列表；已加入的主机可在 设置 →“安全”中查看和移除。" />
                                 <LineBreak />
                                 <Run Text="Windows 远程管理（WinRM）不提供交互式终端，因此 PowerShell 远程会话不支持需要交互式终端的应用程序（例如 Claude、Codex 和 Vim）。若要使用这些应用程序，请为该计算机另外创建一个 SSH 连接。" />
                             </TextBlock>
@@ -281,7 +281,7 @@
                                 <Run Text="无边框铺满整块显示器。" />
                             </TextBlock>
                             <TextBlock Style="{StaticResource Help.Body}">
-                                <Run Text="常驻工具条右侧也有「窗口最大化」与直达「完全全屏」两颗按钮。" />
+                                <Run Text="常驻工具条右侧也有“窗口最大化”与直达“完全全屏”两颗按钮。" />
                             </TextBlock>
                             <TextBlock Style="{StaticResource Help.Body}" Margin="0">
                                 <Run Text="全屏档下顶部出现" /><Run Text="悬浮药丸" Style="{StaticResource Help.Strong}" />
@@ -333,7 +333,7 @@
                             <TextBlock Text="数据与备份" Style="{StaticResource Text.SectionTitle}" Margin="0,0,0,10" />
                             <TextBlock Style="{StaticResource Help.Body}">
                                 <Run Text="所有数据保存在本机 SQLite。" />
-                                <Run Text="设置 →「数据与备份」" Style="{StaticResource Help.Strong}" />
+                                <Run Text="设置 →“数据与备份”" Style="{StaticResource Help.Strong}" />
                                 <Run Text="提供：导入连接 CSV、导出连接 CSV（不含密码）、凭据加密备份。" />
                             </TextBlock>
                             <TextBlock Style="{StaticResource Help.Body}" Margin="0">
@@ -356,11 +356,11 @@
                         <StackPanel Grid.Column="1">
                             <TextBlock Text="云同步（AppsCloud）" Style="{StaticResource Text.SectionTitle}" Margin="0,0,0,10" />
                             <TextBlock Style="{StaticResource Help.Body}">
-                                <Run Text="设置 →「云同步」" Style="{StaticResource Help.Strong}" />
+                                <Run Text="设置 →“云同步”" Style="{StaticResource Help.Strong}" />
                                 <Run Text="：登录 / 配对你自己的 AppsCloud 服务器后，连接与凭据可跨设备同步。" />
                             </TextBlock>
                             <TextBlock Style="{StaticResource Help.Body}" Margin="0">
-                                <Run Text="开启「新设备需批准」时，新设备需在另一台已登录设备上批准（设置 → 云同步 → 待批准的设备），或使用 " />
+                                <Run Text="开启“新设备需批准”时，新设备需在另一台已登录设备上批准（设置 → 云同步 → 待批准的设备），或使用 " />
                                 <Run Text="Recovery Key" FontWeight="SemiBold" Foreground="{DynamicResource Text.Primary}" />
                                 <Run Text=" 恢复。" />
                             </TextBlock>

@@ -185,7 +185,7 @@
                         <StackPanel Grid.Column="0">
                             <TextBlock Text="自动检查更新" Style="{StaticResource Text.Body}" />
                             <TextBlock Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,2,12,0"
-                                       Text="默认开启。启动时及每隔 4 小时访问 GitHub 检查新版本，只提示、不自动下载；关闭后仅在你选择「检查更新」时访问。更新包下载后会校验 SHA-256；更新后文件名跟随新版本，开机启动项与快捷方式会自动指向新文件。" />
+                                       Text="默认开启。启动时及每隔 4 小时访问 GitHub 检查新版本，只提示、不自动下载；关闭后仅在你选择“检查更新”时访问。更新包下载后会校验 SHA-256；更新后文件名跟随新版本，开机启动项与快捷方式会自动指向新文件。" />
                         </StackPanel>
                         <CheckBox Grid.Column="1" Style="{StaticResource Toggle.Switch}" VerticalAlignment="Center"
                                   IsChecked="{Binding AutoCheck}" />
@@ -231,12 +231,12 @@
 
                         <TextBlock Grid.Row="2" Grid.Column="0" Text="对外通信" Style="{StaticResource About.Label}" Margin="0,10,0,0" VerticalAlignment="Top" />
                         <TextBlock Grid.Row="2" Grid.Column="1" Style="{StaticResource About.Body}" Margin="0,10,0,0">
-                            除你发起的远程连接（RDP / SSH / VNC）、显式启用并配对的 AppsCloud 云同步，以及检查更新（「自动检查更新」默认开启，可关闭）时访问 GitHub 发布页外，应用不向任何第三方服务发送数据，亦不包含遥测、崩溃报告或使用统计组件。
+                            除你发起的远程连接（RDP / SSH / VNC）、显式启用并配对的 AppsCloud 云同步，以及检查更新（“自动检查更新”默认开启，可关闭）时访问 GitHub 发布页外，应用不向任何第三方服务发送数据，亦不包含遥测、崩溃报告或使用统计组件。
                         </TextBlock>
 
                         <TextBlock Grid.Row="3" Grid.Column="0" Text="主机密钥" Style="{StaticResource About.Label}" Margin="0,10,0,0" VerticalAlignment="Top" />
                         <TextBlock Grid.Row="3" Grid.Column="1" Style="{StaticResource About.Body}" Margin="0,10,0,0">
-                            SSH 主机密钥采用「首次信任」（TOFU）策略：首次连接记录指纹，后续连接逐次校验；指纹变更时阻断连接并要求人工确认。
+                            SSH 主机密钥采用“首次信任”（TOFU）策略：首次连接记录指纹，后续连接逐次校验；指纹变更时阻断连接并要求人工确认。
                         </TextBlock>
                     </Grid>
                 </StackPanel>

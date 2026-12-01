@@ -161,6 +161,35 @@
         </Border>
     </DataTemplate>
 
+    <!-- 连接路径标记（经跳转主机 / RD 网关）：只在非直接连接时显示，悬停看详情。 -->
+    <DataTemplate x:Key="RouteBadge.Template">
+        <Border CornerRadius="4" Padding="5,0,5,1" BorderThickness="1" Background="Transparent"
+                VerticalAlignment="Center" ToolTip="{Binding RouteToolTip}">
+            <Border.Style>
+                <Style TargetType="Border">
+                    <Setter Property="BorderBrush" Value="{DynamicResource Brand.Default}" />
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsRouteBroken}" Value="True">
+                            <Setter Property="BorderBrush" Value="{DynamicResource Status.Warning}" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Border.Style>
+            <TextBlock Text="{Binding RouteBadge}" FontSize="10" AutomationProperties.HelpText="{Binding RouteToolTip}">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock">
+                        <Setter Property="Foreground" Value="{DynamicResource Brand.Default}" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding IsRouteBroken}" Value="True">
+                                <Setter Property="Foreground" Value="{DynamicResource Status.Warning}" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
+        </Border>
+    </DataTemplate>
+
     <!-- 连接状态：柔和语义色胶囊 + 带高光的小圆点。在线绿、已连接蓝、离线灰、异常红。 -->
     <DataTemplate x:Key="ConnectionStatus.Template">
         <Border CornerRadius="10" HorizontalAlignment="Left" VerticalAlignment="Center"

@@ -10,7 +10,7 @@ namespace RemoteFlow.Presentation.ViewModels;
 /// 新建 / 编辑连接对话框。
 /// <para>
 /// 首屏只暴露最少的必填字段（协议、名称、主机、端口、凭据、分组、标签），
-/// 协议专项参数收进「高级设置」折叠区（产品设计文档 §7.7）。
+/// Windows 端按页签分组（<see cref="ConnectionEditorSection"/>），macOS 端仍用“高级设置”折叠区。
 /// </para>
 /// </summary>
 public sealed partial class ConnectionEditorViewModel : ObservableObject
@@ -305,8 +305,8 @@ public sealed partial class ConnectionEditorViewModel : ObservableObject
     public string? UseMultimonHint => RdpUseMultimon switch
     {
         false => null,
-        _ when RdpStartFullScreen => "已联动勾选「启动后进入全屏」：多显示器布局需要会话进入全屏后才会真正扩展。",
-        _ => "已保留「使用全部显示器」，但它需要「启动后进入全屏」才会真正生效。"
+        _ when RdpStartFullScreen => "已联动勾选“启动后进入全屏”：多显示器布局需要会话进入全屏后才会真正扩展。",
+        _ => "已保留“使用全部显示器”，但它需要“启动后进入全屏”才会真正生效。"
     };
 
     /// <summary>「音频播放到本机」。勾选「麦克风重定向」会自动联动勾选此项（音频捕获依赖本机播放通道）。</summary>
@@ -454,6 +454,14 @@ public sealed partial class ConnectionEditorViewModel : ObservableObject
         OnPropertyChanged(nameof(IsRdp));
         OnPropertyChanged(nameof(IsSsh));
         OnPropertyChanged(nameof(IsVnc));
+        OnPropertyChanged(nameof(HasNetworkSettings));
+
+        // “显示”和“本地资源”只有 RDP 有；切到其他协议时回到“常规”。
+        if (value != ProtocolType.Rdp
+            && SelectedSection is ConnectionEditorSection.Display or ConnectionEditorSection.Resources)
+        {
+            SelectedSection = ConnectionEditorSection.General;
+        }
     }
 
     partial void OnPortChanged(int value)
@@ -605,31 +613,35 @@ public sealed partial class ConnectionEditorViewModel : ObservableObject
     }
 
     /// <summary>校验并生成最终的连接配置。校验不通过返回 null 并设置提示。</summary>
+    /// <summary>校验失败：切到出错的页签并显示提示。</summary>
+    private ConnectionProfile? Fail(ConnectionEditorSection section, string message)
+    {
+        SelectedSection = section;
+        ValidationMessage = message;
+        return null;
+    }
+
     public ConnectionProfile? Build()
     {
         if (string.IsNullOrWhiteSpace(Name))
         {
-            ValidationMessage = "请填写连接名称。";
-            return null;
+            return Fail(ConnectionEditorSection.General, "请填写连接名称。");
         }
 
         if (string.IsNullOrWhiteSpace(Host))
         {
-            ValidationMessage = "请填写主机地址或 IP。";
-            return null;
+            return Fail(ConnectionEditorSection.General, "请填写主机地址或 IP。");
         }
 
         if (Port is < 1 or > 65535)
         {
-            ValidationMessage = "端口必须在 1~65535 之间。";
-            return null;
+            return Fail(ConnectionEditorSection.General, "端口必须在 1~65535 之间。");
         }
 
         // SFTP 端口只在「RDP 主机走 SFTP」时被使用；其它情况下它不生效，不拦保存。
         if (IsRdp && IsFileTransferSftp && FileTransfer.SftpPort is < 1 or > 65535)
         {
-            ValidationMessage = "SFTP 端口必须在 1~65535 之间。";
-            return null;
+            return Fail(ConnectionEditorSection.Resources, "SFTP 端口必须在 1~65535 之间。");
         }
 
         if (!TryApplyNetwork())
@@ -647,8 +659,7 @@ public sealed partial class ConnectionEditorViewModel : ObservableObject
                 if (!TryParseDimension(RdpCustomWidth, out var customWidth)
                     || !TryParseDimension(RdpCustomHeight, out var customHeight))
                 {
-                    ValidationMessage = "自定义分辨率需填写有效的宽与高（如 1920 与 1080）。";
-                    return null;
+                    return Fail(ConnectionEditorSection.Display, "自定义分辨率需填写有效的宽与高（如 1920 与 1080）。");
                 }
 
                 _profile.Rdp.DesktopWidth = customWidth;

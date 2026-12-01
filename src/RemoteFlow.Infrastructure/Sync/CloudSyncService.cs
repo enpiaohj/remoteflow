@@ -64,7 +64,7 @@ public sealed class CloudSyncService(
             }
             catch (CloudApiException ex) when (ex.StatusCode is 401)
             {
-                throw new CloudSignInException("邮箱或密码不正确。若还没有账号，请点「注册」。");
+                throw new CloudSignInException("邮箱或密码不正确。若还没有账号，请点“注册”。");
             }
         }
 
@@ -97,7 +97,7 @@ public sealed class CloudSyncService(
 
         if (outcome == CloudRegisterOutcome.AlreadyExists)
         {
-            throw new CloudSignInException("该邮箱已注册，请改用「登录」。");
+            throw new CloudSignInException("该邮箱已注册，请改用“登录”。");
         }
 
         try

@@ -10,7 +10,7 @@ using RemoteFlow.Core.Sessions;
 
 namespace RemoteFlow.Protocol.Ssh;
 
-/// <summary>创建经 SSH 跳板机的路由。</summary>
+/// <summary>创建经 SSH 跳转主机的路由。</summary>
 public sealed class SshJumpRouteFactory(ILoggerFactory loggerFactory) : ISessionRouteFactory
 {
     public ISessionRoute Create(
@@ -20,9 +20,9 @@ public sealed class SshJumpRouteFactory(ILoggerFactory loggerFactory) : ISession
 }
 
 /// <summary>
-/// 登录跳板机并建立到目标的本地端口转发（等同 <c>ssh -L</c>）。每个会话独占一条跳板连接。
+/// 登录跳转主机并建立到目标的本地端口转发（等同 <c>ssh -L</c>）。每个会话独占一条跳转连接。
 /// <para>
-/// 跳板机的主机密钥按<b>跳板机自己的</b>「主机:端口」校验，与终端会话同一套两轮确认。
+/// 跳转主机的主机密钥按<b>跳转主机自己的</b>「主机:端口」校验，与终端会话同一套两轮确认。
 /// 目标的身份校验由目标协议完成，且必须以真实目标地址为准，与这里返回的本机地址无关。
 /// </para>
 /// <para>
@@ -79,7 +79,7 @@ internal sealed class SshJumpRoute : ISessionRoute
             var (port, endpoint) = StartForward(client, targetHost, targetPort);
             _forwards[key] = (port, endpoint);
             _logger.LogInformation(
-                "跳板路由 {RouteId} 已建立转发：经 {JumpHost}:{JumpPort} 到 {TargetHost}:{TargetPort}（本机 {LocalHost}:{LocalPort}）",
+                "跳转路由 {RouteId} 已建立转发：经 {JumpHost}:{JumpPort} 到 {TargetHost}:{TargetPort}（本机 {LocalHost}:{LocalPort}）",
                 _id, _jump.Host, _jump.Port, targetHost, targetPort, endpoint.Host, endpoint.Port);
             return endpoint;
         }
@@ -108,7 +108,7 @@ internal sealed class SshJumpRoute : ISessionRoute
 
                 client = new SshClient(info);
                 client.HostKeyReceived += gate.OnHostKeyReceived;
-                // 跳板链路静默中断时要靠保活发现，否则经它的会话会一直显示已连接。
+                // 跳转链路静默中断时要靠保活发现，否则经它的会话会一直显示已连接。
                 client.KeepAliveInterval = TimeSpan.FromSeconds(
                     _jump.Ssh.KeepAliveSeconds > 0 ? _jump.Ssh.KeepAliveSeconds : 30);
 
@@ -158,7 +158,7 @@ internal sealed class SshJumpRoute : ISessionRoute
                         pending.IsMismatch ? ConnectionErrorCode.HostKeyMismatch : ConnectionErrorCode.HostKeyRejected, ex);
                 }
 
-                _logger.LogError(ex, "跳板路由 {RouteId} 登录跳板机 {JumpHost}:{JumpPort} 失败", _id, _jump.Host, _jump.Port);
+                _logger.LogError(ex, "跳转路由 {RouteId} 登录跳转主机 {JumpHost}:{JumpPort} 失败", _id, _jump.Host, _jump.Port);
                 throw Fail(SshErrorMapper.Map(ex, gate.Failure), ex);
             }
         }
@@ -169,7 +169,7 @@ internal sealed class SshJumpRoute : ISessionRoute
     private ConnectionException Fail(ConnectionErrorCode code, Exception? inner)
     {
         var detail = inner is ConnectionException known ? known.Message : ConnectionException.Describe(code);
-        var message = $"无法经由跳板机「{_jump.Name}」连接：{detail}";
+        var message = $"无法经由跳转主机“{_jump.Name}”连接：{detail}";
         return inner is null ? new ConnectionException(code, message) : new ConnectionException(code, message, inner);
     }
 
@@ -195,7 +195,7 @@ internal sealed class SshJumpRoute : ISessionRoute
                     throw Fail(ConnectionErrorCode.NetworkUnreachable, ex);
                 }
 
-                _logger.LogDebug(ex, "跳板路由 {RouteId} 无法监听 {Address}，改用 127.0.0.1", _id, address);
+                _logger.LogDebug(ex, "跳转路由 {RouteId} 无法监听 {Address}，改用 127.0.0.1", _id, address);
             }
         }
 
@@ -214,12 +214,12 @@ internal sealed class SshJumpRoute : ISessionRoute
 
     private void OnForwardError(object? sender, ExceptionEventArgs e)
         => _logger.LogWarning(
-            "跳板路由 {RouteId} 转发出错（请确认跳板机能访问目标）：{Error}", _id, e.Exception.Message);
+            "跳转路由 {RouteId} 转发出错（请确认跳转主机能访问目标）：{Error}", _id, e.Exception.Message);
 
-    // 跳板连接中断时停掉转发，让经它的会话立刻看到连接断开，而不是挂着没有响应。
+    // 跳转连接中断时停掉转发，让经它的会话立刻看到连接断开，而不是挂着没有响应。
     private void OnJumpError(object? sender, ExceptionEventArgs e)
     {
-        _logger.LogWarning("跳板路由 {RouteId} 与跳板机的连接出错：{Error}", _id, e.Exception.Message);
+        _logger.LogWarning("跳转路由 {RouteId} 与跳转主机的连接出错：{Error}", _id, e.Exception.Message);
         // 事件在协议库线程上触发，收尾放到线程池。
         _ = Task.Run(async () =>
         {
@@ -273,7 +273,7 @@ internal sealed class SshJumpRoute : ISessionRoute
             }
             catch (Exception ex)
             {
-                _logger.LogDebug(ex, "跳板路由 {RouteId} 停止转发时出现异常", _id);
+                _logger.LogDebug(ex, "跳转路由 {RouteId} 停止转发时出现异常", _id);
             }
         }
 
@@ -284,7 +284,7 @@ internal sealed class SshJumpRoute : ISessionRoute
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "跳板路由 {RouteId} 释放跳板连接时出现异常", _id);
+            _logger.LogDebug(ex, "跳转路由 {RouteId} 释放跳转连接时出现异常", _id);
         }
     }
 

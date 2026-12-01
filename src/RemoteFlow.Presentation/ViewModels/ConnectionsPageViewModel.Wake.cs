@@ -41,7 +41,7 @@ public sealed partial class ConnectionsPageViewModel
         var profile = item.Profile;
         if (profile.Network.JumpConnectionId is not null)
         {
-            await _dialogs.ShowMessageAsync("网络唤醒", "经跳板机的连接无法从本机发送唤醒数据包：唤醒数据包只在本地网络内有效。");
+            await _dialogs.ShowMessageAsync("网络唤醒", "经跳转主机的连接无法从本机发送唤醒数据包：唤醒数据包只在本地网络内有效。");
             return;
         }
 
@@ -49,7 +49,7 @@ public sealed partial class ConnectionsPageViewModel
         {
             await _dialogs.ShowMessageAsync(
                 "网络唤醒",
-                "此连接尚未设置物理地址（MAC）。\n\n请编辑连接，在高级设置中填写“物理地址”；计算机在线且与本机位于同一网络时，可选择“从网络读取”。");
+                "此连接尚未设置物理地址（MAC）。\n\n请编辑连接，在“网络”页签中填写“物理地址”；计算机在线且与本机位于同一网络时，可选择“从网络读取”。");
             return;
         }
 

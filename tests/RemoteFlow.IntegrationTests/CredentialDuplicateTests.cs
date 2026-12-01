@@ -70,7 +70,7 @@ public sealed class CredentialDuplicateTests : IDisposable
     public async Task 私钥凭据连同私钥一起复制()
     {
         var source = await _service.CreateAsync(
-            new Credential { Name = "跳板机密钥", Type = CredentialType.SshPrivateKey, Username = "ops" },
+            new Credential { Name = "跳转主机密钥", Type = CredentialType.SshPrivateKey, Username = "ops" },
             "passphrase",
             "-----BEGIN OPENSSH PRIVATE KEY-----\nfake\n-----END OPENSSH PRIVATE KEY-----");
 

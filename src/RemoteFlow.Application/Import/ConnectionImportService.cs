@@ -39,11 +39,11 @@ public sealed class ConnectionImportService(
             var endpoint = Endpoint(candidate.Protocol, candidate.Host, candidate.Port);
             if (endpoints.Contains(endpoint) && names.Contains(candidate.Name))
             {
-                skipped.Add($"「{candidate.Name}」（{candidate.Host}:{candidate.Port}）已存在。");
+                skipped.Add($"“{candidate.Name}”（{candidate.Host}:{candidate.Port}）已存在。");
             }
             else if (!batch.Add($"{endpoint}|{candidate.Name}|{candidate.UserName}"))
             {
-                skipped.Add($"「{candidate.Name}」（{candidate.Host}:{candidate.Port}）在来源中重复。");
+                skipped.Add($"“{candidate.Name}”（{candidate.Host}:{candidate.Port}）在来源中重复。");
             }
             else
             {
@@ -90,7 +90,7 @@ public sealed class ConnectionImportService(
             created.Add((candidate, profile));
         }
 
-        // 跳板机可能排在使用它的连接后面：全部构建完再按名称对应。
+        // 跳转主机可能排在使用它的连接后面：全部构建完再按名称对应。
         var byName = existing.Concat(created.Select(c => c.Profile))
             .Where(c => c.Protocol == ProtocolType.Ssh)
             .GroupBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
@@ -100,16 +100,16 @@ public sealed class ConnectionImportService(
         {
             if (!byName.TryGetValue(candidate.JumpName!, out var jump) || jump.Id == profile.Id)
             {
-                Note(profile, $"原配置经由 {candidate.JumpName} 跳转，未找到同名的 SSH 连接，请手工指定跳板机。");
+                Note(profile, $"原配置经由 {candidate.JumpName} 跳转，未找到同名的 SSH 连接，请手工指定跳转主机。");
                 continue;
             }
 
-            // 只支持一级：跳板机自身（已有设置或本次也要经跳板）不能再有跳板。
+            // 只支持一级：跳转主机自身（已有设置或本次也要经跳转主机）不能再有跳转主机。
             var jumpHasJump = jump.Network.JumpConnectionId is not null
                 || jumpUsers.Any(u => u.Profile.Id == jump.Id);
             if (jumpHasJump)
             {
-                Note(profile, $"原配置经由 {candidate.JumpName} 跳转，而它自身也经跳板机；RemoteFlow 只支持一级跳板，未设置。");
+                Note(profile, $"原配置经由 {candidate.JumpName} 跳转，而它自身也经跳转主机；RemoteFlow 只支持一级跳转，未设置。");
                 continue;
             }
 
@@ -121,7 +121,7 @@ public sealed class ConnectionImportService(
             await connections.AddAsync(profile, ct);
             if (profile.Notes.Length > 0)
             {
-                messages.Add($"「{profile.Name}」：{profile.Notes.Replace("\n", "；", StringComparison.Ordinal)}");
+                messages.Add($"“{profile.Name}”：{profile.Notes.Replace("\n", "；", StringComparison.Ordinal)}");
             }
         }
 

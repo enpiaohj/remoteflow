@@ -14,7 +14,7 @@ using Xunit;
 
 namespace RemoteFlow.IntegrationTests;
 
-/// <summary>跳板机、网络唤醒、RD 网关与外部配置导入。</summary>
+/// <summary>跳转主机、网络唤醒、RD 网关与外部配置导入。</summary>
 public sealed class ConnectionCapabilityTests : IDisposable
 {
     private readonly TempWorkspace _workspace = new();
@@ -83,10 +83,10 @@ public sealed class ConnectionCapabilityTests : IDisposable
         Assert.True(loaded.IsDirectlyReachable);
     }
 
-    // ── 跳板机：绝不退回直连 ────────────────────────────────────
+    // ── 跳转主机：绝不退回直连 ────────────────────────────────────
 
     [Fact]
-    public async Task 没设跳板时不建路由()
+    public async Task 没设跳转主机时不建路由()
         => Assert.Null(await Resolver().CreateAsync(await AddAsync("a", ProtocolType.Ssh), null, null, default));
 
     [Theory]
@@ -134,7 +134,7 @@ public sealed class ConnectionCapabilityTests : IDisposable
     }
 
     [Fact]
-    public async Task 条件满足时用跳板机自己的凭据建路由()
+    public async Task 条件满足时用跳转主机自己的凭据建路由()
     {
         var jump = await AddJumpAsync(ProtocolType.Ssh, password: "secret");
         var target = new ConnectionProfile { Name = "t", Host = "t", Port = 22, Protocol = ProtocolType.Ssh };
@@ -167,15 +167,15 @@ public sealed class ConnectionCapabilityTests : IDisposable
     private static string SshJumpRouteAddress(string host, int port) => SshJumpRoute.LoopbackAddressFor(host, port);
 
     [Fact]
-    public void 经路由的失败提示指出应检查跳板机到目标()
+    public void 经路由的失败提示指出应检查跳转主机到目标()
     {
-        var route = new RecordingRouteFactory.FakeRoute("办公室跳板");
+        var route = new RecordingRouteFactory.FakeRoute("办公室跳转主机");
 
         var hinted = RouteHint.Append("协议协商失败。", null, ConnectionErrorCode.ProtocolNegotiationFailed, route, "db", 22);
         var auth = RouteHint.Append("认证失败。", null, ConnectionErrorCode.AuthenticationFailed, route, "db", 22);
         var direct = RouteHint.Append("协议协商失败。", null, ConnectionErrorCode.ProtocolNegotiationFailed, null, "db", 22);
 
-        Assert.Contains("办公室跳板", hinted, StringComparison.Ordinal);
+        Assert.Contains("办公室跳转主机", hinted, StringComparison.Ordinal);
         Assert.Contains("db:22", hinted, StringComparison.Ordinal);
         Assert.Equal("认证失败。", auth);
         Assert.Equal("协议协商失败。", direct);
@@ -184,7 +184,7 @@ public sealed class ConnectionCapabilityTests : IDisposable
     // ── 编辑器 ─────────────────────────────────────────────────
 
     [Fact]
-    public void 跳板机已失效时保存被拦下_不会悄悄改成直接连接()
+    public void 跳转主机已失效时保存被拦下_不会悄悄改成直接连接()
     {
         var missing = Guid.NewGuid();
         var profile = new ConnectionProfile { Name = "t", Host = "h", Port = 22, Protocol = ProtocolType.Ssh };
@@ -194,14 +194,14 @@ public sealed class ConnectionCapabilityTests : IDisposable
 
         Assert.Equal(missing, editor.SelectedJump!.Id);
         Assert.Null(editor.Build());
-        Assert.Contains("跳板机", editor.ValidationMessage, StringComparison.Ordinal);
+        Assert.Contains("跳转主机", editor.ValidationMessage, StringComparison.Ordinal);
 
         editor.SelectedJump = editor.JumpOptions[0];
         Assert.Null(editor.Build()!.Network.JumpConnectionId);
     }
 
     [Fact]
-    public void 不提供跳板清单的平台保存时原样保留设置()
+    public void 不提供跳转主机清单的平台保存时原样保留设置()
     {
         var jumpId = Guid.NewGuid();
         var profile = new ConnectionProfile { Name = "t", Host = "h", Port = 22, Protocol = ProtocolType.Ssh };
@@ -213,7 +213,7 @@ public sealed class ConnectionCapabilityTests : IDisposable
     }
 
     [Fact]
-    public void 跳板候选排除自身_非SSH与自身经跳板的连接()
+    public void 跳转主机候选排除自身_非SSH与自身经跳转主机的连接()
     {
         var self = new ConnectionProfile { Name = "self", Host = "h", Protocol = ProtocolType.Ssh };
         var usable = new ConnectionProfile { Name = "usable", Host = "u", Protocol = ProtocolType.Ssh };
@@ -312,7 +312,7 @@ public sealed class ConnectionCapabilityTests : IDisposable
         Assert.Equal("ignored-for-wildcard", byName["web"].UserName);
         Assert.Equal("bastion", byName["web"].JumpName);
         Assert.Null(byName["chain"].JumpName);
-        Assert.Contains(byName["chain"].Notes, n => n.Contains("多级跳板", StringComparison.Ordinal));
+        Assert.Contains(byName["chain"].Notes, n => n.Contains("多级跳转", StringComparison.Ordinal));
         Assert.Contains(byName["chain"].Notes, n => n.Contains("~/.ssh/id ed25519", StringComparison.Ordinal));
         Assert.Equal("fallback", byName["chain"].UserName);
         Assert.Contains(source.Warnings, w => w.Contains("Match", StringComparison.Ordinal));
@@ -361,7 +361,7 @@ public sealed class ConnectionCapabilityTests : IDisposable
     }
 
     [Fact]
-    public async Task 导入时关联唯一匹配的凭据与跳板_已存在的跳过()
+    public async Task 导入时关联唯一匹配的凭据与跳转主机_已存在的跳过()
     {
         var credential = await _credentials.CreateAsync(
             new Credential { Name = "ops", Type = CredentialType.SshPassword, Username = "ops" }, "p", null);
@@ -370,7 +370,7 @@ public sealed class ConnectionCapabilityTests : IDisposable
         var service = new ConnectionImportService(
             _connections, _credentialRepository, NullLogger<ConnectionImportService>.Instance);
 
-        // web 排在它的跳板机 bastion 之前：对应关系不能依赖先后顺序。
+        // web 排在它的跳转主机 bastion 之前：对应关系不能依赖先后顺序。
         var plan = await service.PlanAsync(SshConfigParser.Parse("""
             Host web
               ProxyJump bastion
@@ -399,6 +399,87 @@ public sealed class ConnectionCapabilityTests : IDisposable
         Assert.Contains("nowhere", all["lost"].Notes, StringComparison.Ordinal);
     }
 
+    // ── 连接路径的显示与在线探测目标 ──────────────────────────────
+
+    [Fact]
+    public void 经跳转主机的连接探测跳转主机并写明状态属于跳转主机()
+    {
+        var jump = new ConnectionProfile { Name = "bastion", Host = "bastion.example.com", Port = 2222, Protocol = ProtocolType.Ssh };
+        var target = new ConnectionProfile { Name = "web", Host = "web.internal.example", Port = 22, Protocol = ProtocolType.Ssh };
+        target.Network.JumpConnectionId = jump.Id;
+        var item = new ConnectionItemViewModel(target);
+
+        item.ApplyRoute(new Dictionary<Guid, ConnectionProfile> { [jump.Id] = jump, [target.Id] = target });
+        item.SetProbeResult(true);
+
+        Assert.True(item.HasRoute);
+        Assert.False(item.IsRouteBroken);
+        Assert.Equal(("bastion.example.com", 2222), item.ProbeTarget);
+        Assert.Equal("跳转", item.RouteBadge);
+        Assert.Equal("跳转主机在线", item.ConnectionStatusDisplay);
+        Assert.Contains("bastion", item.RouteSummary, StringComparison.Ordinal);
+        Assert.Contains("web.internal.example:22", item.RouteToolTip, StringComparison.Ordinal);
+        Assert.Contains("无法从本机直接检测", item.ConnectionStatusTooltip, StringComparison.Ordinal);
+
+        item.SetProbeResult(false);
+        Assert.Equal("跳转主机离线", item.ConnectionStatusDisplay);
+    }
+
+    [Fact]
+    public void 跳转主机不可用或经RD网关时没有可探测地址()
+    {
+        var orphan = new ConnectionProfile { Name = "o", Host = "o", Port = 22, Protocol = ProtocolType.Ssh };
+        orphan.Network.JumpConnectionId = Guid.NewGuid();
+        var broken = new ConnectionItemViewModel(orphan);
+        broken.ApplyRoute(new Dictionary<Guid, ConnectionProfile> { [orphan.Id] = orphan });
+
+        Assert.Null(broken.ProbeTarget);
+        Assert.True(broken.IsRouteBroken);
+        Assert.Equal("跳转不可用", broken.RouteBadge);
+
+        var viaGateway = new ConnectionProfile { Name = "g", Host = "g", Port = 3389, Protocol = ProtocolType.Rdp };
+        viaGateway.Rdp.GatewayUsage = RdGatewayUsage.Always;
+        viaGateway.Rdp.GatewayHost = "gw.example.com";
+        var gateway = new ConnectionItemViewModel(viaGateway);
+        gateway.ApplyRoute(new Dictionary<Guid, ConnectionProfile>());
+
+        Assert.Null(gateway.ProbeTarget);
+        Assert.False(gateway.IsRouteBroken);
+        Assert.Equal("网关", gateway.RouteBadge);
+        Assert.Contains("gw.example.com", gateway.RouteSummary, StringComparison.Ordinal);
+
+        var direct = new ConnectionItemViewModel(new ConnectionProfile { Host = "d", Port = 22, Protocol = ProtocolType.Ssh });
+        Assert.False(direct.HasRoute);
+        Assert.Equal(("d", 22), direct.ProbeTarget);
+    }
+
+    [Fact]
+    public void 编辑器校验出错时切到对应页签_改协议后离开RDP专有页签()
+    {
+        var profile = new ConnectionProfile { Name = "t", Host = "h", Port = 3389, Protocol = ProtocolType.Rdp };
+        var editor = new ConnectionEditorViewModel(profile, [], [], [], new AppSettings(), jumpCandidates: []);
+        Assert.Equal(ConnectionEditorSection.General, editor.SelectedSection);
+        Assert.False(editor.HasNetworkSettings);
+
+        editor.MacAddress = "12-34";
+        editor.SelectedSection = ConnectionEditorSection.Advanced;
+        Assert.Null(editor.Build());
+        Assert.Equal(ConnectionEditorSection.Network, editor.SelectedSection);
+
+        editor.MacAddress = string.Empty;
+        editor.Name = string.Empty;
+        Assert.Null(editor.Build());
+        Assert.Equal(ConnectionEditorSection.General, editor.SelectedSection);
+
+        editor.SelectedGatewayUsage = editor.GatewayUsageOptions[1];
+        Assert.True(editor.HasNetworkSettings);
+
+        editor.SelectedSection = ConnectionEditorSection.Display;
+        editor.Protocol = ProtocolType.Ssh;
+        Assert.Equal(ConnectionEditorSection.General, editor.SelectedSection);
+        Assert.False(editor.HasNetworkSettings);
+    }
+
     // ── 辅助 ───────────────────────────────────────────────────
 
     private SessionRouteResolver Resolver() => new(_connections, _credentials, _routes);
@@ -415,7 +496,7 @@ public sealed class ConnectionCapabilityTests : IDisposable
 
     private async Task<ConnectionProfile> AddJumpAsync(ProtocolType protocol, string? password, bool withCredential = true)
     {
-        var jump = new ConnectionProfile { Name = "跳板", Host = "jump", Port = 22, Protocol = protocol };
+        var jump = new ConnectionProfile { Name = "跳转主机", Host = "jump", Port = 22, Protocol = protocol };
         if (withCredential)
         {
             var credential = await _credentials.CreateAsync(

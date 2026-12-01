@@ -53,7 +53,7 @@ public sealed class DeviceTypeCatalogTests
         });
 
         Assert.Equal("DeviceIcon.DomainController", item.DeviceIconKey);
-        Assert.Equal("域控", item.DeviceTypeDisplay);
+        Assert.Equal("域控制器", item.DeviceTypeDisplay);
     }
 
     [Theory]

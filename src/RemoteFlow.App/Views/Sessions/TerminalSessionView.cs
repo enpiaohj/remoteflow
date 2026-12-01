@@ -141,7 +141,7 @@ public sealed partial class TerminalSessionView : ContentControl, IDisposable
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "保存「不再提示」设置失败");
+                _logger.LogWarning(ex, "保存“不再提示”设置失败");
             }
         };
 

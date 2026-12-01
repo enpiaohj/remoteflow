@@ -47,7 +47,7 @@ public sealed class SessionResourceTracker
         {
             if (_disposed)
             {
-                SafeWarn($"SessionResourceTracker 已释放后仍登记资源「{name}」，已忽略（编程错误）。");
+                SafeWarn($"SessionResourceTracker 已释放后仍登记资源“{name}”，已忽略（编程错误）。");
                 return;
             }
 
@@ -83,7 +83,7 @@ public sealed class SessionResourceTracker
             }
             catch (Exception ex)
             {
-                SafeWarn($"取消资源「{entry.Name}」失败：{ex.Message}");
+                SafeWarn($"取消资源“{entry.Name}”失败：{ex.Message}");
             }
 
             try
@@ -92,7 +92,7 @@ public sealed class SessionResourceTracker
             }
             catch (Exception ex)
             {
-                SafeWarn($"退订资源「{entry.Name}」失败：{ex.Message}");
+                SafeWarn($"退订资源“{entry.Name}”失败：{ex.Message}");
             }
 
             try
@@ -101,7 +101,7 @@ public sealed class SessionResourceTracker
             }
             catch (Exception ex)
             {
-                SafeWarn($"释放资源「{entry.Name}」失败：{ex.Message}");
+                SafeWarn($"释放资源“{entry.Name}”失败：{ex.Message}");
             }
 
             try
@@ -114,7 +114,7 @@ public sealed class SessionResourceTracker
             }
             catch (Exception ex)
             {
-                SafeWarn($"释放 CTS「{entry.Name}」失败：{ex.Message}");
+                SafeWarn($"释放 CTS“{entry.Name}”失败：{ex.Message}");
             }
         }
     }

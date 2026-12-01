@@ -305,12 +305,12 @@ public sealed partial class CredentialsPageViewModel(
 
         // 删除凭据会影响仍在引用它的连接，必须明确告知而不是静默解除引用。
         var impact = item.UsageCount > 0
-            ? $"\n\n有 {item.UsageCount} 个连接正在引用该凭据，删除后这些连接将变为「未指定凭据」，需要重新选择后才能连接。"
+            ? $"\n\n有 {item.UsageCount} 个连接正在引用该凭据，删除后这些连接将变为“未指定凭据”，需要重新选择后才能连接。"
             : string.Empty;
 
         var confirmed = await dialogs.ConfirmAsync(
             "删除凭据",
-            $"确定要删除凭据「{item.Name}」吗？其保存的密码或私钥会被一并从保险库中清除，该操作无法撤销。{impact}",
+            $"确定要删除凭据“{item.Name}”吗？其保存的密码或私钥会被一并从保险库中清除，该操作无法撤销。{impact}",
             "删除",
             isDanger: true);
 
@@ -374,7 +374,7 @@ public sealed partial class CredentialsPageViewModel(
         var names = string.Join("、", selected.Select(i => i.Name));
         var referenced = selected.Sum(i => i.UsageCount);
         var impact = referenced > 0
-            ? $"\n\n其中 {referenced} 个连接引用到这些凭据，删除后它们将变为「未指定凭据」，需要重新选择后才能连接。"
+            ? $"\n\n其中 {referenced} 个连接引用到这些凭据，删除后它们将变为“未指定凭据”，需要重新选择后才能连接。"
             : string.Empty;
 
         var confirmed = await dialogs.ConfirmAsync(
@@ -466,7 +466,7 @@ public sealed partial class CredentialsPageViewModel(
         {
             await dialogs.ShowMessageAsync(
                 "无法更改类型",
-                $"有 {incompatible.Count} 个连接引用到所选凭据，但目标类型「{TypeLabel(target)}」与这些连接的协议不兼容" +
+                $"有 {incompatible.Count} 个连接引用到所选凭据，但目标类型“{TypeLabel(target)}”与这些连接的协议不兼容" +
                 "（如 SSH 连接不能使用 Windows 域账号）。请先处理这些引用，未做任何更改。",
                 DialogKind.Warning);
             return;
@@ -475,7 +475,7 @@ public sealed partial class CredentialsPageViewModel(
         var names = string.Join("、", selected.Select(i => i.Name));
         var confirmed = await dialogs.ConfirmAsync(
             "更改凭据类型",
-            $"把所选 {selected.Count} 个凭据的类型统一改为「{TypeLabel(target)}」？\n\n{names}\n\n" +
+            $"把所选 {selected.Count} 个凭据的类型统一改为“{TypeLabel(target)}”？\n\n{names}\n\n" +
             "只修改类型与元数据，不触碰已保存的密码 / 私钥内容。",
             "更改",
             isDanger: false);
@@ -589,7 +589,7 @@ public sealed partial class CredentialsPageViewModel(
         var count = SelectedUsages.Count;
         if (!await dialogs.ConfirmAsync(
                 "批量更换凭据",
-                $"把用「{source.Name}」的 {count} 台设备改成用「{target.Name}」？\n\n「{source.Name}」本身不会被删除。",
+                $"把用“{source.Name}”的 {count} 台设备改成用“{target.Name}”？\n\n“{source.Name}”本身不会被删除。",
                 "全部更换"))
         {
             return;

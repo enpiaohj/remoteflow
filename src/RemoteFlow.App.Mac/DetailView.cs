@@ -66,7 +66,7 @@ public sealed class DetailView : NSView
     }
 
     public void ShowEmpty()
-        => Swap(EmptyState("选择一个连接", "从左侧列表选择，或用工具栏「＋」新建连接。", "rectangle.connected.to.line.below"));
+        => Swap(EmptyState("选择一个连接", "从左侧列表选择，或用工具栏“＋”新建连接。", "rectangle.connected.to.line.below"));
 
     /// <summary>连接详情。绑 <see cref="ConnectionsPageViewModel"/> 的 SelectedItem 及其
     /// 异步加载的历史 / 迷你图 / 会话状态；相关属性变化时重建。</summary>
@@ -193,9 +193,9 @@ public sealed class DetailView : NSView
         }
         catch (Exception ex)
         {
-            System.Console.Error.WriteLine($"[DetailView] 构造「{what}」失败: {ex}");
+            System.Console.Error.WriteLine($"[DetailView] 构造“{what}”失败: {ex}");
             Swap(Centered(Icon("exclamationmark.triangle", 40, NSColor.SystemOrange),
-                $"「{what}」渲染失败", ex.Message));
+                $"“{what}”渲染失败", ex.Message));
         }
     }
 
@@ -810,7 +810,7 @@ public sealed class DetailView : NSView
         Add("测试连接…", HomeRowActions.Test);
         Add(c.IsFavorite ? "取消收藏" : "收藏", HomeRowActions.Favorite);
         m.AddItem(NSMenuItem.SeparatorItem);
-        Add("在「我的连接」中显示", HomeRowActions.Manage);
+        Add("在“我的连接”中显示", HomeRowActions.Manage);
         return m;
     }
 
@@ -887,7 +887,7 @@ public sealed class DetailView : NSView
         };
         var favCol = HomeColumnCard("收藏", "star",
             vm.HasFavorites ? vm.FavoriteItems.Select(HomeFavRow) : null,
-            "还没有收藏的连接。在「我的连接」里点星标即可加入。",
+            "还没有收藏的连接。在“我的连接”里点星标即可加入。",
             () => vm.ViewAllFavoritesCommand.Execute(null), "管理收藏", "Id.Favorite");
         var actCol = HomeColumnCard("最近活动", "clock.arrow.circlepath",
             vm.HasActivity ? vm.RecentHistory.Select(HomeActivityRow) : null,
@@ -1276,7 +1276,7 @@ public sealed class DetailView : NSView
 
         var t = Big("欢迎使用 RemoteFlow", 15);
         t.Font = NSFont.SystemFontOfSize(15, NSFontWeight.Semibold);
-        var b = Muted("把 RDP、SSH、VNC 连接统一到一个工作台。先新建一个连接，或从设置的「数据与备份」导入既有清单。", 12);
+        var b = Muted("把 RDP、SSH、VNC 连接统一到一个工作台。先新建一个连接，或从设置的“数据与备份”导入既有清单。", 12);
         b.LineBreakMode = NSLineBreakMode.ByWordWrapping;
         b.PreferredMaxLayoutWidth = 760;
         var s = Styled("密码与私钥由 macOS 钥匙串加密保存，不写入连接库，也不随导出文件带走。", 11, NSFontWeight.Regular, NSColor.TertiaryLabel);
@@ -1523,7 +1523,7 @@ public sealed class DetailView : NSView
         }
 
         var empty = Centered(Icon("key", 34, NSColor.TertiaryLabel), "还没有凭据",
-            "点「新建凭据」把常用账号 / 私钥交给钥匙串保管，连接时按需引用。");
+            "点“新建凭据”把常用账号 / 私钥交给钥匙串保管，连接时按需引用。");
 
         // 右键菜单：与「我的连接」保持一致的操作习惯，不用非得双击或去点行内小图标。
         table.Menu = new NSMenu { Delegate = new CredentialRowMenu(table, vm) };

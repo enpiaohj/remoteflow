@@ -32,7 +32,7 @@ public sealed class SessionTabSelectorHeaderRenderTests
                 {
                     ("工作台 · 0 个会话", "Ui.Sessions", "活动连接", null, null),
                     ("工作台 · 5 个会话", "Ui.Sessions", "活动连接", "5", null),
-                    ("选中会话 · 1 个（无角标）", "Ui.ProtocolSsh", "北京-跳板机", null, "已连接"),
+                    ("选中会话 · 1 个（无角标）", "Ui.ProtocolSsh", "北京-跳转主机", null, "已连接"),
                     ("选中会话 · 5 个", "Ui.ProtocolSsh", "web-01.prod.internal", "5", "已连接"),
                     ("选中会话 · 12 个（长名截断）", "Ui.ProtocolRdp", "上海-生产-数据库-主节点-01", "12", "连接中"),
                     ("选中会话 · 99+", "Ui.ProtocolVnc", "db-02.staging", "99+", "已连接"),

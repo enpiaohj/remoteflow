@@ -949,7 +949,7 @@ public sealed class SettingsPaneView : NSView
                 Check("关闭窗口时最小化到菜单栏而非退出", _vm.MinimizeToTrayOnClose, v => _vm.MinimizeToTrayOnClose = v)),
             Card("日期与时间", SectionIcon("Id.DateTime", "calendar"),
                 "日期格式用于首页完整日期、创建时间等；时间格式用于列表与历史；"
-                + "「首页时间行」决定首页标题下方那行的详略程度，下拉项即当前格式下的真实样例。",
+                + "“首页时间行”决定首页标题下方那行的详略程度，下拉项即当前格式下的真实样例。",
                 Row("日期格式", dateFmt),
                 Row("时间格式", timeFmt),
                 Row("首页时间行", homeLine)),
@@ -963,7 +963,7 @@ public sealed class SettingsPaneView : NSView
     private NSView BuildRdp() => Page(
         Card("默认行为", "display",
             "新建 RDP 连接时套用这些默认值。已有连接不受影响，可在各自的编辑页单独调整。",
-            Check("默认「适应窗口」显示模式", _vm.RdpFitToWindow, v => _vm.RdpFitToWindow = v),
+            Check("默认“适应窗口”显示模式", _vm.RdpFitToWindow, v => _vm.RdpFitToWindow = v),
             Check("默认开启剪贴板重定向", _vm.RdpRedirectClipboard, v => _vm.RdpRedirectClipboard = v),
             Check("默认把远端音频播放到本机", _vm.RdpRedirectAudio, v => _vm.RdpRedirectAudio = v),
             Check("默认使用全部显示器", _vm.RdpUseMultimon, v => _vm.RdpUseMultimon = v)));
@@ -1148,8 +1148,8 @@ public sealed class SettingsPaneView : NSView
 
     private NSView BuildVnc() => Page(
         Card("默认行为", "rectangle.on.rectangle",
-            "新建 VNC 连接时套用这些默认值。「共享连接」关闭时会踢掉已连在该桌面上的其他客户端。",
-            Check("默认「适应窗口」缩放", _vm.VncFitToWindow, v => _vm.VncFitToWindow = v),
+            "新建 VNC 连接时套用这些默认值。“共享连接”关闭时会踢掉已连在该桌面上的其他客户端。",
+            Check("默认“适应窗口”缩放", _vm.VncFitToWindow, v => _vm.VncFitToWindow = v),
             Check("默认只读（不发送键鼠）", _vm.VncViewOnly, v => _vm.VncViewOnly = v),
             Check("默认共享连接（不踢掉其他客户端）", _vm.VncSharedConnection, v => _vm.VncSharedConnection = v),
             Check("默认同步远端剪贴板到本机", _vm.VncClipboardToLocal, v => _vm.VncClipboardToLocal = v)));
@@ -1574,7 +1574,7 @@ public sealed class SettingsPaneView : NSView
         Binder.On(c, nameof(c.IsBusy), () => restore.Enabled = !c.IsBusy);
 
         var card = Card("这台设备还需要获得 Vault 访问权", "person.badge.clock",
-            "本账号开启了「新设备需批准」。在另一台已登录的设备上批准本机，然后点「我已被批准」；或用 Recovery Key 恢复。",
+            "本账号开启了“新设备需批准”。在另一台已登录的设备上批准本机，然后点“我已被批准”；或用 Recovery Key 恢复。",
             retry, info,
             SectionLabel("Recovery Key"), rk, CloudErrorLabel(c), restore);
 
@@ -1685,7 +1685,7 @@ public sealed class SettingsPaneView : NSView
         resetRk.BezelStyle = NSBezelStyle.Rounded;
 
         var card = Card("安全", "lock.shield",
-            "开启「新设备需批准」后，即使输入正确主口令，新设备也要等一台已登录设备批准才能同步。",
+            "开启“新设备需批准”后，即使输入正确主口令，新设备也要等一台已登录设备批准才能同步。",
             approval, HStack(8, changePwd, resetRk));
 
         GateByState(c, card, s => s == CloudSyncUiState.Ready);
@@ -1713,7 +1713,7 @@ public sealed class SettingsPaneView : NSView
         var phrase = new NSTextField
         {
             Bezeled = true, Bordered = true, Font = NSFont.SystemFontOfSize(13),
-            PlaceholderString = "输入「清除」以启用下面的按钮",
+            PlaceholderString = "输入“清除”以启用下面的按钮",
             TranslatesAutoresizingMaskIntoConstraints = false,
         };
         phrase.WidthAnchor.ConstraintEqualTo(220).Active = true;
@@ -1735,9 +1735,9 @@ public sealed class SettingsPaneView : NSView
         Binder.On(c, nameof(c.IsBusy), SyncStates);
 
         var card = Card("危险操作（清除数据）", "exclamationmark.triangle",
-            "以下操作删除数据且不可恢复。请先输入「清除」启用按钮。"
-            + "「清除此设备云数据」清同步状态与密钥缓存、保留本地；"
-            + "「清空本机数据并从云端恢复」以云端为准，删除本机全部数据后重新拉取。",
+            "以下操作删除数据且不可恢复。请先输入“清除”启用按钮。"
+            + "“清除此设备云数据”清同步状态与密钥缓存、保留本地；"
+            + "“清空本机数据并从云端恢复”以云端为准，删除本机全部数据后重新拉取。",
             phrase, HStack(8, wipe, restore));
 
         GateByState(c, card, s => s == CloudSyncUiState.Ready);

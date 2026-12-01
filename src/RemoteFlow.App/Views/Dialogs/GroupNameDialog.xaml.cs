@@ -18,7 +18,7 @@ public partial class GroupNameDialog : Window
 
         if (!string.IsNullOrEmpty(prompt.ParentName))
         {
-            SubtitleText.Text = $"将创建在「{prompt.ParentName}」下";
+            SubtitleText.Text = $"将创建在“{prompt.ParentName}”下";
             SubtitleText.Visibility = Visibility.Visible;
         }
 

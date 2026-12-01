@@ -206,7 +206,7 @@ public sealed class PowerShellRemotingEnabler(ILogger<PowerShellRemotingEnabler>
         if (detail.Contains("RF_PUBLIC_NETWORK", StringComparison.Ordinal))
         {
             return new ConnectionException(ConnectionErrorCode.ProtocolNegotiationFailed,
-                "目标电脑有网络处于「公用」类别，未做任何改动。请先在目标电脑上确认网络可信并改为「专用」。");
+                "目标电脑有网络处于“公用”类别，未做任何改动。请先在目标电脑上确认网络可信并改为“专用”。");
         }
 
         if (detail.Contains("RF_START_FAILED", StringComparison.Ordinal))
@@ -231,7 +231,7 @@ public sealed class PowerShellRemotingEnabler(ILogger<PowerShellRemotingEnabler>
         if (Matches("800706BA"))
         {
             return new ConnectionException(ConnectionErrorCode.NetworkUnreachable,
-                "目标电脑不接受远程管理（RPC / WMI 不通，常见原因是防火墙未放行「Windows Management Instrumentation」）。"
+                "目标电脑不接受远程管理（RPC / WMI 不通，常见原因是防火墙未放行“Windows Management Instrumentation”）。"
                 + "请到目标电脑上以管理员运行 Enable-PSRemoting。");
         }
 

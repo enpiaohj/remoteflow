@@ -80,6 +80,10 @@ public sealed class SessionManager : IAsyncDisposable
     public string? GetSessionAccount(Guid sessionId)
         => _sessions.TryGetValue(sessionId, out var entry) ? entry.Account : null;
 
+    /// <summary>本次会话的连接路径说明（经 SSH 跳转主机或 RD 网关）；直接连接返回 null。</summary>
+    public string? GetSessionRoute(Guid sessionId)
+        => _sessions.TryGetValue(sessionId, out var entry) ? entry.RouteDescription : null;
+
     /// <summary>指定 Profile 是否存在于活动集合（含 Connecting / Connected / Failed 尚未移除）。纯内存派生。</summary>
     public bool HasActiveSession(Guid connectionProfileId)
         => _sessions.Values.Any(e => e.Session.Profile.Id == connectionProfileId);
@@ -285,7 +289,7 @@ public sealed class SessionManager : IAsyncDisposable
         {
             credentialOverride?.Dispose();
             throw new ConnectionException(
-                ConnectionErrorCode.ComponentUnavailable, "经跳板机的连接暂不支持 PowerShell 会话。");
+                ConnectionErrorCode.ComponentUnavailable, "经跳转主机的连接暂不支持 PowerShell 会话。");
         }
 
         // 凭据在此刻才解析，且只在会话存续期间持有。
@@ -354,7 +358,14 @@ public sealed class SessionManager : IAsyncDisposable
             throw;
         }
 
-        var entry = new SessionEntry(session, account);
+        var entry = new SessionEntry(session, account)
+        {
+            RouteDescription = route is not null
+                ? $"经 SSH 跳转主机“{route.JumpName}”"
+                : kind == SessionKind.Default && profile.Protocol == ProtocolType.Rdp && profile.Rdp.UsesGateway
+                    ? $"经 RD 网关 {profile.Rdp.GatewayHost.Trim()}"
+                    : null,
+        };
         _sessions[session.SessionId] = entry;
 
         session.StateChanged += OnSessionStateChanged;
@@ -729,6 +740,8 @@ public sealed class SessionManager : IAsyncDisposable
         public IRemoteSession Session { get; } = session;
 
         public string Account { get; } = account;
+
+        public string? RouteDescription { get; init; }
 
         /// <summary>对应的历史记录 Id。会话进入 Connecting 后才产生。</summary>
         public Guid? HistoryId { get; set; }

@@ -18,7 +18,7 @@ public partial class GroupEditorDialog : Window, INotifyPropertyChanged
     {
         Title = prompt.Title;
         GroupName = prompt.InitialName;
-        Subtitle = prompt.ParentName is { Length: > 0 } parent ? $"将创建在「{parent}」下" : string.Empty;
+        Subtitle = prompt.ParentName is { Length: > 0 } parent ? $"将创建在“{parent}”下" : string.Empty;
         IconOptions = GroupIconCatalog.CustomOptions;
         SelectedIcon = IconOptions.FirstOrDefault(x => x.Key == GroupIconCatalog.NormalizeCustom(prompt.InitialIcon))
             ?? IconOptions[0];

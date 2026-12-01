@@ -427,7 +427,7 @@
                                 <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,24,0"
                                             MaxWidth="560" HorizontalAlignment="Left">
                                     <TextBlock Text="连接工作台在线探测" Style="{StaticResource Text.Body}" />
-                                    <TextBlock Text="进入「首页」或「连接工作台」时自动用 TCP 探测主机可达性（并发受限）。关闭后仍可用列表工具条的「探测」手动触发。"
+                                    <TextBlock Text="进入“首页”或“连接工作台”时自动用 TCP 探测主机可达性（并发受限）。关闭后仍可用列表工具条的“探测”手动触发。"
                                                Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,2,0,0" />
                                 </StackPanel>
                                 <CheckBox Grid.Column="1" Style="{StaticResource Toggle.Switch}" VerticalAlignment="Center"
@@ -452,7 +452,7 @@
                                 <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,24,0"
                                             MaxWidth="560" HorizontalAlignment="Left">
                                     <TextBlock Text="会话标签显示方式" Style="{StaticResource Text.Body}" />
-                                    <TextBlock Text="自动折叠：标题栏空间不足时，将会话标签收纳为「当前会话」下拉列表。横向滚动：始终逐个显示标签，空间不足时通过左侧箭头或鼠标滚轮左右滚动（类似 Excel 工作表标签）。"
+                                    <TextBlock Text="自动折叠：标题栏空间不足时，将会话标签收纳为“当前会话”下拉列表。横向滚动：始终逐个显示标签，空间不足时通过左侧箭头或鼠标滚轮左右滚动（类似 Excel 工作表标签）。"
                                                Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,2,0,0" />
                                 </StackPanel>
                                 <ComboBox Grid.Column="1" Style="{StaticResource Input.ComboBox}" VerticalAlignment="Center"
@@ -574,7 +574,7 @@
                                 <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,24,0"
                                             MaxWidth="560" HorizontalAlignment="Left">
                                     <TextBlock Text="窗口最大化档 · 显示延迟" Style="{StaticResource Text.Body}" />
-                                    <TextBlock Text="鼠标移到内容区顶沿需停留多久才唤出工具条；「立即」为旧版行为。" Style="{StaticResource Text.Caption}" Margin="0,2,0,0" />
+                                    <TextBlock Text="鼠标移到内容区顶沿需停留多久才唤出工具条；“立即”为旧版行为。" Style="{StaticResource Text.Caption}" Margin="0,2,0,0" />
                                 </StackPanel>
                                 <ComboBox Grid.Column="1" Style="{StaticResource Input.ComboBox}" VerticalAlignment="Center"
                                           ItemsSource="{Binding PillRevealDelayOptions}" SelectedItem="{Binding SelectedPillRevealDelayWindowFull}">
@@ -596,7 +596,7 @@
                                 <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,24,0"
                                             MaxWidth="560" HorizontalAlignment="Left">
                                     <TextBlock Text="窗口最大化档 · 消失延迟" Style="{StaticResource Text.Body}" />
-                                    <TextBlock Text="鼠标离开工具条后多久自动收起；「立即」为旧版行为。" Style="{StaticResource Text.Caption}" Margin="0,2,0,0" />
+                                    <TextBlock Text="鼠标离开工具条后多久自动收起；“立即”为旧版行为。" Style="{StaticResource Text.Caption}" Margin="0,2,0,0" />
                                 </StackPanel>
                                 <ComboBox Grid.Column="1" Style="{StaticResource Input.ComboBox}" VerticalAlignment="Center"
                                           ItemsSource="{Binding PillHideDelayOptions}" SelectedItem="{Binding SelectedPillHideDelayWindowFull}">
@@ -945,7 +945,7 @@
                                 <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,24,0"
                                             MaxWidth="560" HorizontalAlignment="Left">
                                     <TextBlock Text="粘贴时使用括号模式" Style="{StaticResource Text.Body}" />
-                                    <TextBlock Text="告知远端「这是粘贴」：多行内容不会被逐行执行，bash 5.1+ 会以高亮显示粘贴的内容（按方向键即消失）。关闭后粘贴直接回显、无高亮，但多行内容会被立即逐行执行，有误执行风险。" Style="{StaticResource Text.Caption}"
+                                    <TextBlock Text="告知远端“这是粘贴”：多行内容不会被逐行执行，bash 5.1+ 会以高亮显示粘贴的内容（按方向键即消失）。关闭后粘贴直接回显、无高亮，但多行内容会被立即逐行执行，有误执行风险。" Style="{StaticResource Text.Caption}"
                                                TextWrapping="Wrap" Margin="0,2,0,0" />
                                 </StackPanel>
                                 <CheckBox Grid.Column="1" Style="{StaticResource Toggle.Switch}" VerticalAlignment="Center"
@@ -1279,7 +1279,7 @@
                         <StackPanel>
                             <TextBlock Text="这台设备还需要获得 Vault 访问权" Style="{StaticResource Text.SectionTitle}" />
                             <TextBlock Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,2,0,14"
-                                       Text="本账号开启了「新设备需批准」。在另一台已登录的设备上「设置 → 云同步 → 待批准的设备」里批准本机，然后点「我已被批准」；或用 Recovery Key 恢复。" />
+                                       Text="本账号开启了“新设备需批准”。在另一台已登录的设备上“设置 → 云同步 → 待批准的设备”里批准本机，然后点“我已被批准”；或用 Recovery Key 恢复。" />
                             <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
                                 <Button Content="我已被批准，重试" Style="{StaticResource Button.Primary}"
                                         Command="{Binding RetryUnlockCommand}"
@@ -1441,7 +1441,7 @@
                                     BorderBrush="{DynamicResource Status.Danger}" BorderThickness="1">
                                 <StackPanel>
                                     <TextBlock Style="{StaticResource Text.Caption}" TextWrapping="Wrap"
-                                               Text="以下操作会删除数据且不可恢复。为避免误点，请先在下方输入「清除」以启用按钮。" />
+                                               Text="以下操作会删除数据且不可恢复。为避免误点，请先在下方输入“清除”以启用按钮。" />
                                     <TextBox Style="{StaticResource Input.TextBox}" Margin="0,10,0,0" Width="220"
                                              HorizontalAlignment="Left"
                                              Text="{Binding DangerPhrase, UpdateSourceTrigger=PropertyChanged}" />
@@ -1527,7 +1527,7 @@
                                     </Border>
                                     <StackPanel Grid.Column="1" Margin="14,0,0,0" VerticalAlignment="Center">
                                         <TextBlock Text="导入 SSH 配置" Style="{StaticResource Text.Body}" FontWeight="SemiBold" />
-                                        <TextBlock Text="从 OpenSSH 的 config 文件导入主机和一级跳板机（ProxyJump）" Style="{StaticResource Text.Caption}" Margin="0,2,0,0" />
+                                        <TextBlock Text="从 OpenSSH 的 config 文件导入主机和一级跳转（ProxyJump）" Style="{StaticResource Text.Caption}" Margin="0,2,0,0" />
                                     </StackPanel>
                                     <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.ChevronRight}" Width="15" Height="15" Grid.Column="2" Margin="8,0,4,0" VerticalAlignment="Center" Fill="{DynamicResource Text.Tertiary}" />
                                 </Grid>
@@ -1708,7 +1708,7 @@
                                 </Border>
                                 <StackPanel Grid.Column="1" Margin="14,0,12,0" VerticalAlignment="Center">
                                     <TextBlock Text="日志级别" Style="{StaticResource Text.Body}" FontWeight="SemiBold" />
-                                    <TextBlock Text="默认「信息」。排查连接问题时切到「调试」，会记录连接过程等更多细节（日志文件更大），改动立即生效；日志始终不含密码与密钥。"
+                                    <TextBlock Text="默认“信息”。排查连接问题时切到“调试”，会记录连接过程等更多细节（日志文件更大），改动立即生效；日志始终不含密码与密钥。"
                                                Style="{StaticResource Text.Caption}" Margin="0,2,0,0" TextWrapping="Wrap" />
                                 </StackPanel>
                                 <ComboBox Grid.Column="2" Style="{StaticResource Input.ComboBox}" MinWidth="240" VerticalAlignment="Center"

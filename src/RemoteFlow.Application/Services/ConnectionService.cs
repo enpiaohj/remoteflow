@@ -110,7 +110,7 @@ public sealed class ConnectionService(
         var all = await tags.GetAllAsync(ct);
         if (all.Any(t => string.Equals(t.Name, trimmed, StringComparison.OrdinalIgnoreCase)))
         {
-            throw new InvalidOperationException($"已存在同名标签「{trimmed}」。");
+            throw new InvalidOperationException($"已存在同名标签“{trimmed}”。");
         }
 
         var tag = new Tag
@@ -145,7 +145,7 @@ public sealed class ConnectionService(
 
         if (all.Any(t => t.Id != id && string.Equals(t.Name, trimmed, StringComparison.OrdinalIgnoreCase)))
         {
-            throw new InvalidOperationException($"已存在同名标签「{trimmed}」。");
+            throw new InvalidOperationException($"已存在同名标签“{trimmed}”。");
         }
 
         tag.Name = trimmed;

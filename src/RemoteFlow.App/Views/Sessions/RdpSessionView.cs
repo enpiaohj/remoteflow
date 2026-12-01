@@ -193,7 +193,7 @@ public sealed partial class RdpSessionView : ContentControl, IDisposable
                 catch (Exception ex)
                 {
                     // async void 事件处理器：吞掉并记录异常，避免未观察异常击穿 UI。
-                    _logger.LogWarning(ex, "RDP 会话 {SessionId} 「发送 Ctrl+Alt+Del」失败", _session.SessionId);
+                    _logger.LogWarning(ex, "RDP 会话 {SessionId} “发送 Ctrl+Alt+Del”失败", _session.SessionId);
                 }
                 break;
 
@@ -204,7 +204,7 @@ public sealed partial class RdpSessionView : ContentControl, IDisposable
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogWarning(ex, "RDP 会话 {SessionId} 「启动任务管理器」失败", _session.SessionId);
+                    _logger.LogWarning(ex, "RDP 会话 {SessionId} “启动任务管理器”失败", _session.SessionId);
                 }
                 break;
 
@@ -281,13 +281,13 @@ public sealed partial class RdpSessionView : ContentControl, IDisposable
         }
 
         _logger.LogInformation(
-            "RDP 会话 {SessionId} 收到「{ActionName}」注入请求，当前状态 {State}",
+            "RDP 会话 {SessionId} 收到“{ActionName}”注入请求，当前状态 {State}",
             _session.SessionId, actionName, _session.State);
 
         if (_session.State != ConnectionState.Connected)
         {
             _logger.LogWarning(
-                "RDP 会话 {SessionId} 忽略「{ActionName}」：当前状态 {State}，非已连接",
+                "RDP 会话 {SessionId} 忽略“{ActionName}”：当前状态 {State}，非已连接",
                 _session.SessionId, actionName, _session.State);
             return null;
         }
@@ -296,7 +296,7 @@ public sealed partial class RdpSessionView : ContentControl, IDisposable
         if (control is null)
         {
             _logger.LogWarning(
-                "RDP 会话 {SessionId} 无法「{ActionName}」：RDP 宿主控件为 null",
+                "RDP 会话 {SessionId} 无法“{ActionName}”：RDP 宿主控件为 null",
                 _session.SessionId, actionName);
             return null;
         }
@@ -304,7 +304,7 @@ public sealed partial class RdpSessionView : ContentControl, IDisposable
         if (control.IsDisposed || !control.IsHandleCreated)
         {
             _logger.LogWarning(
-                "RDP 会话 {SessionId} 无法「{ActionName}」：RDP 宿主控件未就绪（IsDisposed={IsDisposed}, IsHandleCreated={IsHandleCreated}）",
+                "RDP 会话 {SessionId} 无法“{ActionName}”：RDP 宿主控件未就绪（IsDisposed={IsDisposed}, IsHandleCreated={IsHandleCreated}）",
                 _session.SessionId, actionName, control.IsDisposed, control.IsHandleCreated);
             return null;
         }
@@ -316,7 +316,7 @@ public sealed partial class RdpSessionView : ContentControl, IDisposable
         //    后续注入前还会用 SetFocus 强制把焦点钉到控件句柄上兜底。
         var focusResult = control.Focus();
         _logger.LogInformation(
-            "RDP 会话 {SessionId} 「{ActionName}」宿主窗口已置前，HostControl.Focus()={FocusResult}",
+            "RDP 会话 {SessionId} “{ActionName}”宿主窗口已置前，HostControl.Focus()={FocusResult}",
             _session.SessionId, actionName, focusResult);
 
         // 3) 焦点稳定后再注入。WPF/WinForms 焦点交接有异步时序，立即注入
@@ -328,7 +328,7 @@ public sealed partial class RdpSessionView : ContentControl, IDisposable
             || control.IsDisposed || !control.IsHandleCreated)
         {
             _logger.LogWarning(
-                "RDP 会话 {SessionId} 取消「{ActionName}」：延时后视图已释放 / 状态已变化 / 控件不可用（State={State}, IsDisposed={IsDisposed}, IsHandleCreated={IsHandleCreated}）",
+                "RDP 会话 {SessionId} 取消“{ActionName}”：延时后视图已释放 / 状态已变化 / 控件不可用（State={State}, IsDisposed={IsDisposed}, IsHandleCreated={IsHandleCreated}）",
                 _session.SessionId, actionName, _session.State, control.IsDisposed, control.IsHandleCreated);
             return null;
         }
@@ -338,13 +338,13 @@ public sealed partial class RdpSessionView : ContentControl, IDisposable
         if (GetFocus() != control.Handle)
         {
             _logger.LogInformation(
-                "RDP 会话 {SessionId} 「{ActionName}」当前焦点不在控件句柄上，执行 SetFocus（控件句柄 {ControlHandle}）",
+                "RDP 会话 {SessionId} “{ActionName}”当前焦点不在控件句柄上，执行 SetFocus（控件句柄 {ControlHandle}）",
                 _session.SessionId, actionName, control.Handle);
             SetFocus(control.Handle);
         }
 
         _logger.LogInformation(
-            "RDP 会话 {SessionId} 「{ActionName}」延时后焦点句柄 {FocusHandle}，控件句柄 {ControlHandle}（两者一致即已聚焦）",
+            "RDP 会话 {SessionId} “{ActionName}”延时后焦点句柄 {FocusHandle}，控件句柄 {ControlHandle}（两者一致即已聚焦）",
             _session.SessionId, actionName, GetFocus(), control.Handle);
 
         return control;
@@ -363,19 +363,19 @@ public sealed partial class RdpSessionView : ContentControl, IDisposable
         }
 
         _logger.LogInformation(
-            "RDP 会话 {SessionId} 开始 SendWait({SendKeysExpression}) 注入「{ActionName}」",
+            "RDP 会话 {SessionId} 开始 SendWait({SendKeysExpression}) 注入“{ActionName}”",
             _session.SessionId, sendKeysExpression, actionName);
         try
         {
             Forms.SendKeys.SendWait(sendKeysExpression);
             _logger.LogInformation(
-                "RDP 会话 {SessionId} SendWait({SendKeysExpression}) 注入「{ActionName}」完成",
+                "RDP 会话 {SessionId} SendWait({SendKeysExpression}) 注入“{ActionName}”完成",
                 _session.SessionId, sendKeysExpression, actionName);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex,
-                "RDP 会话 {SessionId} SendWait({SendKeysExpression}) 注入「{ActionName}」抛出异常",
+                "RDP 会话 {SessionId} SendWait({SendKeysExpression}) 注入“{ActionName}”抛出异常",
                 _session.SessionId, sendKeysExpression, actionName);
         }
     }

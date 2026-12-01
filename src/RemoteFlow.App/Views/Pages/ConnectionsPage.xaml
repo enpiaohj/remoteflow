@@ -204,6 +204,9 @@
                     <TextBlock Text="{Binding Name}" Style="{StaticResource Text.Body}" FontSize="12"
                                Margin="9,0,7,0" MaxWidth="{DynamicResource ConnCol.NameMax}" TextTrimming="CharacterEllipsis"
                                ToolTip="{Binding Name}" />
+                    <ContentControl Content="{Binding}" ContentTemplate="{StaticResource RouteBadge.Template}"
+                                    Visibility="{Binding HasRoute, Converter={StaticResource BoolToVisibility}}"
+                                    Margin="0,0,4,0" VerticalAlignment="Center" Focusable="False" />
                 </StackPanel>
 
                 <TextBlock Grid.Column="2" Visibility="{DynamicResource ConnCol.HostVis}" Text="{Binding HostDisplay}" Style="{StaticResource Text.BodySecondary}"

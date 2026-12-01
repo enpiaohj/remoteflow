@@ -14,7 +14,7 @@
         ResizeMode="NoResize"
         ShowInTaskbar="False"
         Width="720"
-        SizeToContent="Height"
+        Height="660"
         MaxHeight="{Binding Source={x:Static SystemParameters.WorkArea}, Path=Height}"
         WindowStartupLocation="CenterOwner"
         FontFamily="{StaticResource UiFont}"
@@ -24,6 +24,7 @@
         <conv:BoolToVisibilityConverter x:Key="BoolToVisibility" />
         <conv:CountToVisibilityConverter x:Key="CountToVisibility" />
         <conv:EnumToBoolConverter x:Key="EnumToBool" />
+        <conv:EnumToVisibilityConverter x:Key="SectionToVisibility" />
         <conv:ColorStringToBrushConverter x:Key="ColorToBrush" />
         <conv:NullToVisibilityConverter x:Key="NullToVisibility" />
 
@@ -62,7 +63,7 @@
             <Setter Property="Margin" Value="0,0,0,12" />
         </Style>
 
-        <!-- 高级设置展开区的分区小标题（RDP / SSH / VNC 统一使用） -->
+        <!-- 页签内的分区小标题 -->
         <Style x:Key="RdpSectionHeader" TargetType="TextBlock" BasedOn="{StaticResource Text.Label}">
             <Setter Property="FontSize" Value="12" />
             <Setter Property="Foreground" Value="{DynamicResource Text.Primary}" />
@@ -75,6 +76,37 @@
             显示轻量蓝色圆角环。只做对话框内收敛（样式在 Window.Resources 内），
             不扩散到全局。按钮 / 主按钮模板自带键盘焦点环，不重复叠加。
         -->
+        <!-- 页签：选中项加粗并带品牌色下划线 -->
+        <Style x:Key="EditorTab" TargetType="RadioButton">
+            <Setter Property="GroupName" Value="EditorSection" />
+            <Setter Property="Foreground" Value="{DynamicResource Text.Secondary}" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Margin" Value="0,0,24,0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource Nav.FocusVisual}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Grid Background="Transparent">
+                            <ContentPresenter Margin="2,9,2,11" />
+                            <Border x:Name="Underline" Height="2" CornerRadius="1" VerticalAlignment="Bottom"
+                                    Background="{DynamicResource Brand.Default}" Visibility="Hidden" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Foreground" Value="{DynamicResource Text.Primary}" />
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Underline" Property="Visibility" Value="Visible" />
+                                <Setter Property="Foreground" Value="{DynamicResource Text.Primary}" />
+                                <Setter Property="FontWeight" Value="SemiBold" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <Style x:Key="Dialog.CheckBox" TargetType="CheckBox" BasedOn="{StaticResource Input.CheckBox}">
             <Setter Property="FocusVisualStyle" Value="{StaticResource Nav.FocusVisual}" />
         </Style>
@@ -157,12 +189,14 @@
                     <TextBlock Style="{StaticResource Text.Caption}"
                                TextWrapping="Wrap"
                                Margin="12,14,6,0"
-                               Text="VNC 也用于连接 macOS 的「屏幕共享」。" />
+                               Text="VNC 也可用于连接 macOS 的“屏幕共享”。" />
 
                     <!-- 设备类型：决定列表中的设备主图标（图标套系），与协议正交 -->
                     <TextBlock Text="设备类型" Style="{StaticResource Text.Label}" Margin="12,16,0,6" />
                     <ComboBox Style="{StaticResource Input.ComboBox}"
                               MinWidth="124" HorizontalAlignment="Left"
+                              AutomationProperties.Name="设备类型"
+                              ToolTip="决定列表中显示的设备图标。“自动”表示根据协议选择。"
                               ItemsSource="{Binding AvailableDeviceTypes}"
                               SelectedItem="{Binding SelectedDeviceType}">
                         <ComboBox.ItemTemplate>
@@ -184,10 +218,10 @@
                                     <TextBlock VerticalAlignment="Center">
                                         <TextBlock.Style>
                                             <Style TargetType="TextBlock">
-                                                <Setter Property="Text" Value="自动（按协议）" />
+                                                <Setter Property="Text" Value="自动" />
                                                 <Style.Triggers>
                                                     <DataTrigger Binding="{Binding}" Value="WindowsPc">
-                                                        <Setter Property="Text" Value="Windows 电脑" />
+                                                        <Setter Property="Text" Value="Windows 计算机" />
                                                     </DataTrigger>
                                                     <DataTrigger Binding="{Binding}" Value="WindowsServer">
                                                         <Setter Property="Text" Value="Windows 服务器" />
@@ -196,7 +230,7 @@
                                                         <Setter Property="Text" Value="Linux 服务器" />
                                                     </DataTrigger>
                                                     <DataTrigger Binding="{Binding}" Value="DomainController">
-                                                        <Setter Property="Text" Value="域控" />
+                                                        <Setter Property="Text" Value="域控制器" />
                                                     </DataTrigger>
                                                     <DataTrigger Binding="{Binding}" Value="FileServer">
                                                         <Setter Property="Text" Value="文件服务器" />
@@ -205,7 +239,7 @@
                                                         <Setter Property="Text" Value="macOS 设备" />
                                                     </DataTrigger>
                                                     <DataTrigger Binding="{Binding}" Value="WebHost">
-                                                        <Setter Property="Text" Value="Web / 应用主机" />
+                                                        <Setter Property="Text" Value="Web 服务器" />
                                                     </DataTrigger>
                                                     <DataTrigger Binding="{Binding}" Value="Database">
                                                         <Setter Property="Text" Value="数据库服务器" />
@@ -235,371 +269,193 @@
                 <Border Grid.Column="0" Width="1" HorizontalAlignment="Right"
                         Background="{DynamicResource Stroke.Subtle}" />
 
-                <!-- 表单 -->
-                <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto" Padding="20,16,20,16">
-                    <StackPanel>
+                <!-- 表单：页签固定在上方，内容单独滚动 -->
+                <DockPanel Grid.Column="1">
+                    <Border DockPanel.Dock="Top" BorderThickness="0,0,0,1" Margin="20,6,20,0"
+                            BorderBrush="{DynamicResource Stroke.Subtle}">
+                        <StackPanel Orientation="Horizontal">
+                            <RadioButton Style="{StaticResource EditorTab}" Content="常规"
+                                         IsChecked="{Binding SelectedSection, Converter={StaticResource EnumToBool}, ConverterParameter=General, Mode=TwoWay}" />
+                            <RadioButton Style="{StaticResource EditorTab}" AutomationProperties.Name="网络"
+                                         IsChecked="{Binding SelectedSection, Converter={StaticResource EnumToBool}, ConverterParameter=Network, Mode=TwoWay}">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="网络" />
+                                    <!-- 已设置跳转主机或 RD 网关：不用点进来也看得到 -->
+                                    <Ellipse Width="6" Height="6" Margin="5,0,0,0" VerticalAlignment="Center"
+                                             Fill="{DynamicResource Brand.Default}"
+                                             Visibility="{Binding HasNetworkSettings, Converter={StaticResource BoolToVisibility}}" />
+                                </StackPanel>
+                            </RadioButton>
+                            <RadioButton Style="{StaticResource EditorTab}" Content="显示"
+                                         IsChecked="{Binding SelectedSection, Converter={StaticResource EnumToBool}, ConverterParameter=Display, Mode=TwoWay}"
+                                         Visibility="{Binding IsRdp, Converter={StaticResource BoolToVisibility}}" />
+                            <RadioButton Style="{StaticResource EditorTab}" Content="本地资源"
+                                         IsChecked="{Binding SelectedSection, Converter={StaticResource EnumToBool}, ConverterParameter=Resources, Mode=TwoWay}"
+                                         Visibility="{Binding IsRdp, Converter={StaticResource BoolToVisibility}}" />
+                            <RadioButton Style="{StaticResource EditorTab}" Content="高级"
+                                         IsChecked="{Binding SelectedSection, Converter={StaticResource EnumToBool}, ConverterParameter=Advanced, Mode=TwoWay}" />
+                        </StackPanel>
+                    </Border>
 
-                        <Grid Style="{StaticResource FormRow}">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="76" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="名称" Style="{StaticResource Text.FieldLabel}" />
-                            <TextBox Grid.Column="1" x:Name="NameBox"
-                                     Style="{StaticResource Input.TextBox}"
-                                     Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" />
-                        </Grid>
+                    <ScrollViewer x:Name="FormScroll" VerticalScrollBarVisibility="Auto" Padding="20,16,20,16">
+                        <StackPanel>
 
-                        <Grid Style="{StaticResource FormRow}">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="76" />
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="16" />
-                                <ColumnDefinition Width="46" />
-                                <ColumnDefinition Width="92" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="主机 / IP" Style="{StaticResource Text.FieldLabel}" />
-                            <TextBox Grid.Column="1" Style="{StaticResource Input.TextBox}"
-                                     FontFamily="{StaticResource MonoFont}"
-                                     Text="{Binding Host, UpdateSourceTrigger=PropertyChanged}" />
-                            <TextBlock Grid.Column="3" Text="端口" Style="{StaticResource Text.FieldLabel}" Margin="0,0,8,0" />
-                            <TextBox Grid.Column="4" Style="{StaticResource Input.TextBox}"
-                                     FontFamily="{StaticResource MonoFont}"
-                                     Text="{Binding Port, UpdateSourceTrigger=PropertyChanged}" />
-                        </Grid>
+                        <StackPanel Visibility="{Binding SelectedSection, Converter={StaticResource SectionToVisibility}, ConverterParameter=General}">
+                            <Grid Style="{StaticResource FormRow}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="76" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="名称" Style="{StaticResource Text.FieldLabel}" />
+                                <TextBox Grid.Column="1" x:Name="NameBox"
+                                         Style="{StaticResource Input.TextBox}"
+                                         Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" />
+                            </Grid>
 
-                        <Grid Style="{StaticResource FormRow}">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="76" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="凭据" Style="{StaticResource Text.FieldLabel}" />
-                            <ComboBox Grid.Column="1" Style="{StaticResource Dialog.ComboBox}"
-                                      DropDownOpened="OnCredentialDropDownOpened"
-                                      ItemsSource="{Binding CredentialChoices}"
-                                      SelectedItem="{Binding SelectedCredentialChoice}"
-                                      DisplayMemberPath="Name" />
-                        </Grid>
+                            <Grid Style="{StaticResource FormRow}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="76" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="16" />
+                                    <ColumnDefinition Width="46" />
+                                    <ColumnDefinition Width="92" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="主机 / IP" Style="{StaticResource Text.FieldLabel}" />
+                                <TextBox Grid.Column="1" Style="{StaticResource Input.TextBox}"
+                                         FontFamily="{StaticResource MonoFont}"
+                                         Text="{Binding Host, UpdateSourceTrigger=PropertyChanged}" />
+                                <TextBlock Grid.Column="3" Text="端口" Style="{StaticResource Text.FieldLabel}" Margin="0,0,8,0" />
+                                <TextBox Grid.Column="4" Style="{StaticResource Input.TextBox}"
+                                         FontFamily="{StaticResource MonoFont}"
+                                         Text="{Binding Port, UpdateSourceTrigger=PropertyChanged}" />
+                            </Grid>
 
-                        <Grid Style="{StaticResource FormRow}">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="76" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="分组" Style="{StaticResource Text.FieldLabel}" />
-                            <ComboBox Grid.Column="1" Style="{StaticResource Dialog.ComboBox}"
-                                      ItemsSource="{Binding AvailableGroups}"
-                                      SelectedItem="{Binding SelectedGroup}"
-                                      DisplayMemberPath="Name" />
-                        </Grid>
+                            <Grid Style="{StaticResource FormRow}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="76" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="凭据" Style="{StaticResource Text.FieldLabel}" />
+                                <ComboBox Grid.Column="1" Style="{StaticResource Dialog.ComboBox}"
+                                          DropDownOpened="OnCredentialDropDownOpened"
+                                          ItemsSource="{Binding CredentialChoices}"
+                                          SelectedItem="{Binding SelectedCredentialChoice}"
+                                          DisplayMemberPath="Name" />
+                            </Grid>
 
-                        <!-- 标签行始终显示（哪怕一个标签都还没有）——否则用户永远找不到
-                             新建标签的入口。右键任意标签芯片可编辑 / 删除；末尾的
-                             「+ 管理标签」始终存在，点开完整的标签管理对话框。 -->
-                        <Grid Style="{StaticResource FormRow}">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="76" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="标签" Style="{StaticResource Text.FieldLabel}" VerticalAlignment="Top" Margin="0,6,12,0" />
-                            <WrapPanel Grid.Column="1">
-                                <ItemsControl ItemsSource="{Binding AvailableTags}">
-                                    <ItemsControl.ItemsPanel>
-                                        <ItemsPanelTemplate>
-                                            <WrapPanel />
-                                        </ItemsPanelTemplate>
-                                    </ItemsControl.ItemsPanel>
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate DataType="{x:Type vm:TagSelection}">
-                                            <ToggleButton IsChecked="{Binding IsSelected}"
-                                                          Margin="0,0,6,6" Cursor="Hand"
-                                                          FocusVisualStyle="{StaticResource Nav.FocusVisual}">
-                                                <ToggleButton.Template>
-                                                    <ControlTemplate TargetType="ToggleButton">
-                                                        <Border x:Name="Root" CornerRadius="4" Padding="9,4"
-                                                                Background="{DynamicResource Bg.Subtle}"
-                                                                BorderBrush="{DynamicResource Stroke.Default}"
-                                                                BorderThickness="1">
-                                                            <StackPanel Orientation="Horizontal">
-                                                                <Path x:Name="TagIcon" Style="{StaticResource OrganizationIcon.Path}"
-                                                                      Width="11" Height="11"
-                                                                      Data="{Binding Icon, Converter={StaticResource KeyToGeometry}, ConverterParameter=TagIcon.Tag}"
-                                                                      Fill="{Binding Color, Converter={StaticResource ColorToBrush}}" />
-                                                                <TextBlock x:Name="Label" Text="{Binding Name}" FontSize="12"
-                                                                           Margin="5,0,0,0"
-                                                                           Foreground="{DynamicResource Text.Secondary}" />
-                                                            </StackPanel>
-                                                        </Border>
-                                                        <ControlTemplate.Triggers>
-                                                            <Trigger Property="IsChecked" Value="True">
-                                                                <Setter TargetName="Root" Property="Background"
-                                                                        Value="{Binding Color, Converter={StaticResource ColorToBrush}}" />
-                                                                <Setter TargetName="Root" Property="BorderBrush"
-                                                                        Value="{Binding Color, Converter={StaticResource ColorToBrush}}" />
-                                                                <Setter TargetName="Label" Property="Foreground" Value="White" />
-                                                                <Setter TargetName="TagIcon" Property="Fill" Value="White" />
-                                                            </Trigger>
-                                                        </ControlTemplate.Triggers>
-                                                    </ControlTemplate>
-                                                </ToggleButton.Template>
-                                            </ToggleButton>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
+                            <Grid Style="{StaticResource FormRow}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="76" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="分组" Style="{StaticResource Text.FieldLabel}" />
+                                <ComboBox Grid.Column="1" Style="{StaticResource Dialog.ComboBox}"
+                                          ItemsSource="{Binding AvailableGroups}"
+                                          SelectedItem="{Binding SelectedGroup}"
+                                          DisplayMemberPath="Name" />
+                            </Grid>
 
-                                <Button Content="+ 管理标签" Margin="0,0,6,6" Cursor="Hand"
-                                        FocusVisualStyle="{StaticResource Nav.FocusVisual}"
-                                        Click="OnManageTagsClick">
-                                    <Button.Template>
-                                        <ControlTemplate TargetType="Button">
-                                            <Border CornerRadius="4" Padding="9,4"
-                                                    BorderBrush="{DynamicResource Stroke.Default}"
-                                                    BorderThickness="1" Background="Transparent">
-                                                <TextBlock Text="{TemplateBinding Content}" FontSize="12"
-                                                           Foreground="{DynamicResource Text.Tertiary}" />
-                                            </Border>
-                                        </ControlTemplate>
-                                    </Button.Template>
-                                </Button>
-                            </WrapPanel>
-                        </Grid>
+                            <!-- 标签行始终显示（哪怕一个标签都还没有）——否则用户永远找不到
+                                 新建标签的入口。右键任意标签芯片可编辑 / 删除；末尾的
+                                 「+ 管理标签」始终存在，点开完整的标签管理对话框。 -->
+                            <Grid Style="{StaticResource FormRow}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="76" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="标签" Style="{StaticResource Text.FieldLabel}" VerticalAlignment="Top" Margin="0,6,12,0" />
+                                <WrapPanel Grid.Column="1">
+                                    <ItemsControl ItemsSource="{Binding AvailableTags}">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <WrapPanel />
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate DataType="{x:Type vm:TagSelection}">
+                                                <ToggleButton IsChecked="{Binding IsSelected}"
+                                                              Margin="0,0,6,6" Cursor="Hand"
+                                                              FocusVisualStyle="{StaticResource Nav.FocusVisual}">
+                                                    <ToggleButton.Template>
+                                                        <ControlTemplate TargetType="ToggleButton">
+                                                            <Border x:Name="Root" CornerRadius="4" Padding="9,4"
+                                                                    Background="{DynamicResource Bg.Subtle}"
+                                                                    BorderBrush="{DynamicResource Stroke.Default}"
+                                                                    BorderThickness="1">
+                                                                <StackPanel Orientation="Horizontal">
+                                                                    <Path x:Name="TagIcon" Style="{StaticResource OrganizationIcon.Path}"
+                                                                          Width="11" Height="11"
+                                                                          Data="{Binding Icon, Converter={StaticResource KeyToGeometry}, ConverterParameter=TagIcon.Tag}"
+                                                                          Fill="{Binding Color, Converter={StaticResource ColorToBrush}}" />
+                                                                    <TextBlock x:Name="Label" Text="{Binding Name}" FontSize="12"
+                                                                               Margin="5,0,0,0"
+                                                                               Foreground="{DynamicResource Text.Secondary}" />
+                                                                </StackPanel>
+                                                            </Border>
+                                                            <ControlTemplate.Triggers>
+                                                                <Trigger Property="IsChecked" Value="True">
+                                                                    <Setter TargetName="Root" Property="Background"
+                                                                            Value="{Binding Color, Converter={StaticResource ColorToBrush}}" />
+                                                                    <Setter TargetName="Root" Property="BorderBrush"
+                                                                            Value="{Binding Color, Converter={StaticResource ColorToBrush}}" />
+                                                                    <Setter TargetName="Label" Property="Foreground" Value="White" />
+                                                                    <Setter TargetName="TagIcon" Property="Fill" Value="White" />
+                                                                </Trigger>
+                                                            </ControlTemplate.Triggers>
+                                                        </ControlTemplate>
+                                                    </ToggleButton.Template>
+                                                </ToggleButton>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
 
-                        <Grid Style="{StaticResource FormRow}">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="76" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="备注" Style="{StaticResource Text.FieldLabel}" VerticalAlignment="Top" Margin="0,8,12,0" />
-                            <TextBox Grid.Column="1" Style="{StaticResource Input.TextArea}" MinHeight="56"
-                                     Text="{Binding Notes, UpdateSourceTrigger=PropertyChanged}" />
-                        </Grid>
+                                    <Button Content="+ 管理标签" Margin="0,0,6,6" Cursor="Hand"
+                                            FocusVisualStyle="{StaticResource Nav.FocusVisual}"
+                                            Click="OnManageTagsClick">
+                                        <Button.Template>
+                                            <ControlTemplate TargetType="Button">
+                                                <Border CornerRadius="4" Padding="9,4"
+                                                        BorderBrush="{DynamicResource Stroke.Default}"
+                                                        BorderThickness="1" Background="Transparent">
+                                                    <TextBlock Text="{TemplateBinding Content}" FontSize="12"
+                                                               Foreground="{DynamicResource Text.Tertiary}" />
+                                                </Border>
+                                            </ControlTemplate>
+                                        </Button.Template>
+                                    </Button>
+                                </WrapPanel>
+                            </Grid>
 
-                        <!-- ══ 高级设置：默认收起，避免首屏暴露全部可配置项 ══ -->
-                        <ToggleButton IsChecked="{Binding IsAdvancedExpanded}"
-                                      HorizontalAlignment="Left"
-                                      Margin="0,4,0,0"
-                                      Cursor="Hand"
-                                      FocusVisualStyle="{StaticResource Nav.FocusVisual}">
-                            <ToggleButton.Template>
-                                <ControlTemplate TargetType="ToggleButton">
-                                    <Border Background="Transparent" Padding="0,6">
-                                        <StackPanel Orientation="Horizontal">
-                                            <Path x:Name="Chevron" Data="{StaticResource Ui.ChevronRight}"
-                                                  Width="13" Height="13" Stretch="Uniform"
-                                                  Fill="{DynamicResource Brand.Default}"
-                                                  VerticalAlignment="Center" />
-                                            <TextBlock Text="高级设置" FontSize="13"
-                                                       Foreground="{DynamicResource Brand.Default}"
-                                                       Margin="8,0,0,0" VerticalAlignment="Center" />
-                                        </StackPanel>
-                                    </Border>
-                                    <ControlTemplate.Triggers>
-                                        <Trigger Property="IsChecked" Value="True">
-                                            <Setter TargetName="Chevron" Property="Data" Value="{StaticResource Ui.ChevronDown}" />
-                                        </Trigger>
-                                    </ControlTemplate.Triggers>
-                                </ControlTemplate>
-                            </ToggleButton.Template>
-                        </ToggleButton>
+                            <Grid Style="{StaticResource FormRow}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="76" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="备注" Style="{StaticResource Text.FieldLabel}" VerticalAlignment="Top" Margin="0,8,12,0" />
+                                <TextBox Grid.Column="1" Style="{StaticResource Input.TextArea}" MinHeight="56"
+                                         Text="{Binding Notes, UpdateSourceTrigger=PropertyChanged}" />
+                            </Grid>
+                        </StackPanel>
 
-                        <!--
-                            高级设置展开区：去卡片化，与外部编辑表单同底色（不再垫一块浅灰底板），
-                            层级只靠 Section Title + 很淡的 1px Divider + 组间留白。RDP / SSH / VNC
-                            三套分区统一使用同一轻量视觉语言，功能字段与结构不变。
-                        -->
-                        <StackPanel Margin="0,10,0,0"
-                                    Visibility="{Binding IsAdvancedExpanded, Converter={StaticResource BoolToVisibility}}">
-
-                            <!-- RDP 高级设置 -->
+                        <!-- 网络：跳转主机、RD 网关与网络唤醒（所有协议） -->
+                        <StackPanel Visibility="{Binding SelectedSection, Converter={StaticResource SectionToVisibility}, ConverterParameter=Network}">
+                            <TextBlock Text="连接路径" Style="{StaticResource RdpSectionHeader}" />
+                            <Grid Style="{StaticResource FormRow}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="90" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="跳转主机" Style="{StaticResource Text.FieldLabel}"
+                                           VerticalAlignment="Top" Margin="0,8,12,0" />
+                                <StackPanel Grid.Column="1">
+                                    <ComboBox Style="{StaticResource Dialog.ComboBox}" AutomationProperties.Name="跳转主机"
+                                              ItemsSource="{Binding JumpOptions}" SelectedItem="{Binding SelectedJump}"
+                                              DisplayMemberPath="Name" />
+                                    <TextBlock Style="{StaticResource Text.Caption}" Margin="0,3,0,0" TextWrapping="Wrap"
+                                               Text="先登录所选的 SSH 连接，再由它转发到目标计算机。仅支持一级跳转。通过跳转主机连接时，SMB 文件传输、PowerShell 会话和虚拟机控制台不可用。" />
+                                </StackPanel>
+                            </Grid>
                             <StackPanel Visibility="{Binding IsRdp, Converter={StaticResource BoolToVisibility}}">
-
-                                <!-- 显示 -->
-                                <TextBlock Text="显示" Style="{StaticResource RdpSectionHeader}" />
-                                <Grid Style="{StaticResource FormRow}">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="90" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="显示模式" Style="{StaticResource Text.FieldLabel}"
-                                               VerticalAlignment="Top" Margin="0,8,12,0" />
-                                    <StackPanel Grid.Column="1" Orientation="Horizontal">
-                                        <RadioButton Style="{StaticResource Dialog.Segment}"
-                                                     IsChecked="{Binding RdpDisplayMode, Converter={StaticResource EnumToBool}, ConverterParameter=FitToWindow, Mode=TwoWay}"
-                                                     Content="适应窗口" />
-                                        <RadioButton Style="{StaticResource Dialog.Segment}"
-                                                     IsChecked="{Binding RdpDisplayMode, Converter={StaticResource EnumToBool}, ConverterParameter=FixedResolution, Mode=TwoWay}"
-                                                     Content="固定分辨率" />
-                                    </StackPanel>
-                                </Grid>
-
-                                <!-- 适应窗口 = 远程随会话自适应，分辨率行整体隐藏（不出现“仅固定生效”噪音） -->
-                                <Grid Style="{StaticResource FormRow}"
-                                      Visibility="{Binding IsFixedResolution, Converter={StaticResource BoolToVisibility}}">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="90" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="分辨率" Style="{StaticResource Text.FieldLabel}" />
-                                    <StackPanel Grid.Column="1">
-                                        <ComboBox Style="{StaticResource Dialog.ComboBox}"
-                                                  ItemsSource="{Binding AvailableResolutions}"
-                                                  SelectedItem="{Binding SelectedResolution}"
-                                                  DisplayMemberPath="Label"
-                                                  HorizontalAlignment="Left" MinWidth="220" />
-                                        <TextBlock Style="{StaticResource Text.Caption}" Margin="0,3,0,0"
-                                                   Text="固定分辨率下按所选尺寸显示；超出窗口时提供滚动条。" />
-                                    </StackPanel>
-                                </Grid>
-
-                                <Grid Style="{StaticResource FormRow}"
-                                      Visibility="{Binding IsCustomResolution, Converter={StaticResource BoolToVisibility}}">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="90" />
-                                        <ColumnDefinition Width="96" />
-                                        <ColumnDefinition Width="16" />
-                                        <ColumnDefinition Width="96" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="自定义尺寸" Style="{StaticResource Text.FieldLabel}" />
-                                    <TextBox Grid.Column="1" Style="{StaticResource Input.TextBox}"
-                                             Text="{Binding RdpCustomWidth, UpdateSourceTrigger=PropertyChanged}" />
-                                    <TextBlock Grid.Column="2" Text="×" Style="{StaticResource Text.BodySecondary}"
-                                               HorizontalAlignment="Center" />
-                                    <TextBox Grid.Column="3" Style="{StaticResource Input.TextBox}"
-                                             Text="{Binding RdpCustomHeight, UpdateSourceTrigger=PropertyChanged}" />
-                                </Grid>
-
-                                <CheckBox Style="{StaticResource Dialog.CheckBox}" Content="启动后进入全屏"
-                                          IsChecked="{Binding RdpStartFullScreen}" />
-                                <CheckBox Style="{StaticResource Dialog.CheckBox}" Content="使用全部显示器"
-                                          IsChecked="{Binding RdpUseMultimon}" />
-                                <TextBlock Style="{StaticResource Text.Caption}" TextWrapping="Wrap"
-                                           Margin="28,-2,0,8"
-                                           Visibility="{Binding UseMultimonHint, Converter={StaticResource NullToVisibility}}"
-                                           Text="{Binding UseMultimonHint}" />
-
-                                <Border Style="{StaticResource Surface.Divider}" Margin="0,4,0,14" />
-
-                                <!-- 本地资源 -->
-                                <TextBlock Text="本地资源" Style="{StaticResource RdpSectionHeader}" />
-                                <CheckBox Style="{StaticResource Dialog.CheckBox}" Content="剪贴板重定向"
-                                          IsChecked="{Binding Rdp.RedirectClipboard}" />
-                                <CheckBox Style="{StaticResource Dialog.CheckBox}" Content="音频播放到本机"
-                                          IsChecked="{Binding RdpRedirectAudio}" />
-                                <CheckBox Style="{StaticResource Dialog.CheckBox}"
-                                          IsChecked="{Binding RdpRedirectMicrophone}">
-                                    <StackPanel>
-                                        <TextBlock Text="麦克风重定向" Style="{StaticResource Text.Body}" />
-                                        <TextBlock Text="需同时开启「音频播放到本机」，并依赖本机/远端支持 RDP 音频捕获"
-                                                   Style="{StaticResource Text.Caption}" Margin="0,2,0,0" />
-                                    </StackPanel>
-                                </CheckBox>
-                                <CheckBox Style="{StaticResource Dialog.CheckBox}" Content="打印机重定向"
-                                          IsChecked="{Binding Rdp.RedirectPrinters}" />
-                                <CheckBox Style="{StaticResource Dialog.CheckBox}"
-                                          IsChecked="{Binding Rdp.RedirectDrives}">
-                                    <StackPanel>
-                                        <TextBlock Text="本地驱动器重定向" Style="{StaticResource Text.Body}" />
-                                        <TextBlock Text="会把本机磁盘暴露给远程主机，仅在信任目标时开启"
-                                                   Style="{StaticResource Text.Caption}" Margin="0,2,0,0" />
-                                    </StackPanel>
-                                </CheckBox>
-
-                                <Border Style="{StaticResource Surface.Divider}" Margin="0,4,0,14" />
-
-                                <!-- 文件传输（不建立远程桌面会话，直接对该主机传文件） -->
-                                <TextBlock Text="文件传输" Style="{StaticResource RdpSectionHeader}" />
-                                <Grid Style="{StaticResource FormRow}">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="90" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="传输通道" Style="{StaticResource Text.FieldLabel}" />
-                                    <ComboBox Grid.Column="1" Style="{StaticResource Dialog.ComboBox}"
-                                              ItemsSource="{Binding FileTransferChannelOptions}"
-                                              SelectedItem="{Binding SelectedFileTransferChannel}"
-                                              DisplayMemberPath="Label" />
-                                </Grid>
-                                <Grid Style="{StaticResource FormRow}"
-                                      Visibility="{Binding IsFileTransferSftp, Converter={StaticResource BoolToVisibility}}">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="90" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="SFTP 端口" Style="{StaticResource Text.FieldLabel}" />
-                                    <TextBox Grid.Column="1" Style="{StaticResource Input.TextBox}" Width="100"
-                                             HorizontalAlignment="Left"
-                                             Text="{Binding FileTransfer.SftpPort, UpdateSourceTrigger=PropertyChanged}" />
-                                </Grid>
-                                <TextBlock Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,2,0,14"
-                                           Text="RDP 本身没有文件传输通道。SMB 通道使用本连接保存的 Windows 账号访问管理共享（需 445 端口可达、未禁用管理共享），通常仅适用于局域网 / VPN；SFTP 通道需要目标主机运行 OpenSSH Server。仅 Windows 版提供。" />
-
-                                <Border Style="{StaticResource Surface.Divider}" Margin="0,4,0,14" />
-
-                                <!-- 体验 -->
-                                <TextBlock Text="体验" Style="{StaticResource RdpSectionHeader}" />
-                                <Grid Style="{StaticResource FormRow}">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="90" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="颜色深度" Style="{StaticResource Text.FieldLabel}" />
-                                    <StackPanel Grid.Column="1">
-                                        <ComboBox Style="{StaticResource Dialog.ComboBox}"
-                                                  ItemsSource="{Binding ColorDepthOptions}"
-                                                  SelectedItem="{Binding SelectedColorDepth}"
-                                                  DisplayMemberPath="Label"
-                                                  HorizontalAlignment="Left" MinWidth="220" />
-                                        <TextBlock Style="{StaticResource Text.Caption}" Margin="0,3,0,0"
-                                                   Text="默认 32 位；远端不支持时会自动协商为它支持的最高值。较老的系统或低带宽下可手动降低。" />
-                                    </StackPanel>
-                                </Grid>
-                                <Grid Style="{StaticResource FormRow}">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="90" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="连接质量" Style="{StaticResource Text.FieldLabel}" />
-                                    <StackPanel Grid.Column="1">
-                                        <ComboBox Style="{StaticResource Dialog.ComboBox}"
-                                                  ItemsSource="{Binding ConnectionQualityOptions}"
-                                                  SelectedItem="{Binding SelectedConnectionQuality}"
-                                                  DisplayMemberPath="Label"
-                                                  HorizontalAlignment="Left" MinWidth="220" />
-                                        <TextBlock Style="{StaticResource Text.Caption}" Margin="0,3,0,0"
-                                                   Text="把所选网络类型发给远端，远端据此调整画面体验；自动表示不主动指定。" />
-                                    </StackPanel>
-                                </Grid>
-
-                                <Border Style="{StaticResource Surface.Divider}" Margin="0,4,0,14" />
-
-                                <!-- 连接与安全 -->
-                                <TextBlock Text="连接与安全" Style="{StaticResource RdpSectionHeader}" />
-                                <Grid Style="{StaticResource FormRow}">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="90" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="域" Style="{StaticResource Text.FieldLabel}" />
-                                    <TextBox Grid.Column="1" Style="{StaticResource Input.TextBox}"
-                                             Text="{Binding Rdp.Domain, UpdateSourceTrigger=PropertyChanged}" />
-                                </Grid>
-                                <CheckBox Style="{StaticResource Dialog.CheckBox}"
-                                          IsChecked="{Binding Rdp.EnableNla}">
-                                    <StackPanel>
-                                        <TextBlock Text="启用网络级别身份验证（NLA）" Style="{StaticResource Text.Body}" />
-                                        <TextBlock Text="建议保持开启；关闭会降低连接的安全性"
-                                                   Style="{StaticResource Text.Caption}" Margin="0,2,0,0" />
-                                    </StackPanel>
-                                </CheckBox>
-                                <CheckBox Style="{StaticResource Dialog.CheckBox}" Margin="0,8,0,8"
-                                          IsChecked="{Binding Rdp.AdminSession}">
-                                    <StackPanel>
-                                        <TextBlock Text="连接到管理员会话" Style="{StaticResource Text.Body}" />
-                                        <TextBlock Text="等同于 mstsc /admin；用于服务器会话数已满或需要控制台会话时"
-                                                   Style="{StaticResource Text.Caption}" Margin="0,2,0,0" TextWrapping="Wrap" />
-                                    </StackPanel>
-                                </CheckBox>
                                 <Grid Style="{StaticResource FormRow}">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="90" />
@@ -640,7 +496,228 @@
                                 </Grid>
                             </StackPanel>
 
-                            <!-- SSH 高级设置 -->
+                            <Border Style="{StaticResource Surface.Divider}" Margin="0,4,0,14" />
+                            <TextBlock Text="网络唤醒" Style="{StaticResource RdpSectionHeader}" />
+                            <Grid Style="{StaticResource FormRow}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="90" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="物理地址" Style="{StaticResource Text.FieldLabel}"
+                                           VerticalAlignment="Top" Margin="0,8,12,0" />
+                                <StackPanel Grid.Column="1">
+                                    <DockPanel>
+                                        <Button DockPanel.Dock="Right" Style="{StaticResource Button.Secondary}" Content="从网络读取"
+                                                Margin="8,0,0,0" Command="{Binding ReadMacCommand}"
+                                                Visibility="{Binding CanReadMac, Converter={StaticResource BoolToVisibility}}" />
+                                        <TextBox Style="{StaticResource Input.TextBox}" AutomationProperties.Name="物理地址"
+                                                 Text="{Binding MacAddress, UpdateSourceTrigger=PropertyChanged}" />
+                                    </DockPanel>
+                                    <TextBlock Style="{StaticResource Text.Caption}" Margin="0,3,0,0" TextWrapping="Wrap"
+                                               Text="网卡的 MAC 地址，用于网络唤醒。可留空。" />
+                                    <TextBlock Style="{StaticResource Text.Caption}" Margin="0,3,0,0" TextWrapping="Wrap"
+                                               Text="{Binding MacStatus}" />
+                                </StackPanel>
+                            </Grid>
+                        </StackPanel>
+
+                        <!-- 显示与体验（RDP） -->
+                        <StackPanel Visibility="{Binding SelectedSection, Converter={StaticResource SectionToVisibility}, ConverterParameter=Display}">
+                            <!-- 显示 -->
+                            <TextBlock Text="分辨率与全屏" Style="{StaticResource RdpSectionHeader}" />
+                            <Grid Style="{StaticResource FormRow}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="90" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="显示模式" Style="{StaticResource Text.FieldLabel}"
+                                           VerticalAlignment="Top" Margin="0,8,12,0" />
+                                <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                    <RadioButton Style="{StaticResource Dialog.Segment}"
+                                                 IsChecked="{Binding RdpDisplayMode, Converter={StaticResource EnumToBool}, ConverterParameter=FitToWindow, Mode=TwoWay}"
+                                                 Content="适应窗口" />
+                                    <RadioButton Style="{StaticResource Dialog.Segment}"
+                                                 IsChecked="{Binding RdpDisplayMode, Converter={StaticResource EnumToBool}, ConverterParameter=FixedResolution, Mode=TwoWay}"
+                                                 Content="固定分辨率" />
+                                </StackPanel>
+                            </Grid>
+
+                            <!-- 适应窗口 = 远程随会话自适应，分辨率行整体隐藏（不出现“仅固定生效”噪音） -->
+                            <Grid Style="{StaticResource FormRow}"
+                                  Visibility="{Binding IsFixedResolution, Converter={StaticResource BoolToVisibility}}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="90" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="分辨率" Style="{StaticResource Text.FieldLabel}" />
+                                <StackPanel Grid.Column="1">
+                                    <ComboBox Style="{StaticResource Dialog.ComboBox}"
+                                              ItemsSource="{Binding AvailableResolutions}"
+                                              SelectedItem="{Binding SelectedResolution}"
+                                              DisplayMemberPath="Label"
+                                              HorizontalAlignment="Left" MinWidth="220" />
+                                    <TextBlock Style="{StaticResource Text.Caption}" Margin="0,3,0,0"
+                                               Text="固定分辨率下按所选尺寸显示；超出窗口时提供滚动条。" />
+                                </StackPanel>
+                            </Grid>
+
+                            <Grid Style="{StaticResource FormRow}"
+                                  Visibility="{Binding IsCustomResolution, Converter={StaticResource BoolToVisibility}}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="90" />
+                                    <ColumnDefinition Width="96" />
+                                    <ColumnDefinition Width="16" />
+                                    <ColumnDefinition Width="96" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="自定义尺寸" Style="{StaticResource Text.FieldLabel}" />
+                                <TextBox Grid.Column="1" Style="{StaticResource Input.TextBox}"
+                                         Text="{Binding RdpCustomWidth, UpdateSourceTrigger=PropertyChanged}" />
+                                <TextBlock Grid.Column="2" Text="×" Style="{StaticResource Text.BodySecondary}"
+                                           HorizontalAlignment="Center" />
+                                <TextBox Grid.Column="3" Style="{StaticResource Input.TextBox}"
+                                         Text="{Binding RdpCustomHeight, UpdateSourceTrigger=PropertyChanged}" />
+                            </Grid>
+
+                            <CheckBox Style="{StaticResource Dialog.CheckBox}" Content="连接后进入全屏模式"
+                                      IsChecked="{Binding RdpStartFullScreen}" />
+                            <CheckBox Style="{StaticResource Dialog.CheckBox}" Content="使用全部显示器"
+                                      IsChecked="{Binding RdpUseMultimon}" />
+                            <TextBlock Style="{StaticResource Text.Caption}" TextWrapping="Wrap"
+                                       Margin="28,-2,0,8"
+                                       Visibility="{Binding UseMultimonHint, Converter={StaticResource NullToVisibility}}"
+                                       Text="{Binding UseMultimonHint}" />
+
+                            <Border Style="{StaticResource Surface.Divider}" Margin="0,4,0,14" />
+
+                            <!-- 体验 -->
+                            <TextBlock Text="体验" Style="{StaticResource RdpSectionHeader}" />
+                            <Grid Style="{StaticResource FormRow}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="90" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="颜色深度" Style="{StaticResource Text.FieldLabel}" />
+                                <StackPanel Grid.Column="1">
+                                    <ComboBox Style="{StaticResource Dialog.ComboBox}"
+                                              ItemsSource="{Binding ColorDepthOptions}"
+                                              SelectedItem="{Binding SelectedColorDepth}"
+                                              DisplayMemberPath="Label"
+                                              HorizontalAlignment="Left" MinWidth="220" />
+                                    <TextBlock Style="{StaticResource Text.Caption}" Margin="0,3,0,0"
+                                               TextWrapping="Wrap"
+                                                   Text="默认 32 位；远端不支持时会自动协商为它支持的最高值。较老的系统或低带宽下可手动降低。" />
+                                </StackPanel>
+                            </Grid>
+                            <Grid Style="{StaticResource FormRow}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="90" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="连接质量" Style="{StaticResource Text.FieldLabel}" />
+                                <StackPanel Grid.Column="1">
+                                    <ComboBox Style="{StaticResource Dialog.ComboBox}"
+                                              ItemsSource="{Binding ConnectionQualityOptions}"
+                                              SelectedItem="{Binding SelectedConnectionQuality}"
+                                              DisplayMemberPath="Label"
+                                              HorizontalAlignment="Left" MinWidth="220" />
+                                    <TextBlock Style="{StaticResource Text.Caption}" Margin="0,3,0,0"
+                                               TextWrapping="Wrap"
+                                                   Text="把所选网络类型发给远端，远端据此调整画面体验；自动表示不主动指定。" />
+                                </StackPanel>
+                            </Grid>
+                        </StackPanel>
+
+                        <!-- 本地资源与文件传输（RDP） -->
+                        <StackPanel Visibility="{Binding SelectedSection, Converter={StaticResource SectionToVisibility}, ConverterParameter=Resources}">
+                            <!-- 本地资源 -->
+                            <TextBlock Text="设备和资源重定向" Style="{StaticResource RdpSectionHeader}" />
+                            <CheckBox Style="{StaticResource Dialog.CheckBox}" Content="剪贴板重定向"
+                                      IsChecked="{Binding Rdp.RedirectClipboard}" />
+                            <CheckBox Style="{StaticResource Dialog.CheckBox}" Content="音频播放到本机"
+                                      IsChecked="{Binding RdpRedirectAudio}" />
+                            <CheckBox Style="{StaticResource Dialog.CheckBox}"
+                                      IsChecked="{Binding RdpRedirectMicrophone}">
+                                <StackPanel>
+                                    <TextBlock Text="麦克风重定向" Style="{StaticResource Text.Body}" />
+                                    <TextBlock Text="需同时开启“音频播放到本机”，并依赖本机/远端支持 RDP 音频捕获"
+                                               Style="{StaticResource Text.Caption}" Margin="0,2,0,0" />
+                                </StackPanel>
+                            </CheckBox>
+                            <CheckBox Style="{StaticResource Dialog.CheckBox}" Content="打印机重定向"
+                                      IsChecked="{Binding Rdp.RedirectPrinters}" />
+                            <CheckBox Style="{StaticResource Dialog.CheckBox}"
+                                      IsChecked="{Binding Rdp.RedirectDrives}">
+                                <StackPanel>
+                                    <TextBlock Text="本地驱动器重定向" Style="{StaticResource Text.Body}" />
+                                    <TextBlock Text="会把本机磁盘暴露给远程主机，仅在信任目标时开启"
+                                               Style="{StaticResource Text.Caption}" Margin="0,2,0,0" />
+                                </StackPanel>
+                            </CheckBox>
+
+                            <Border Style="{StaticResource Surface.Divider}" Margin="0,4,0,14" />
+
+                            <!-- 文件传输（不建立远程桌面会话，直接对该主机传文件） -->
+                            <TextBlock Text="文件传输" Style="{StaticResource RdpSectionHeader}" />
+                            <Grid Style="{StaticResource FormRow}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="90" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="传输通道" Style="{StaticResource Text.FieldLabel}" />
+                                <ComboBox Grid.Column="1" Style="{StaticResource Dialog.ComboBox}"
+                                          ItemsSource="{Binding FileTransferChannelOptions}"
+                                          SelectedItem="{Binding SelectedFileTransferChannel}"
+                                          DisplayMemberPath="Label" />
+                            </Grid>
+                            <Grid Style="{StaticResource FormRow}"
+                                  Visibility="{Binding IsFileTransferSftp, Converter={StaticResource BoolToVisibility}}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="90" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="SFTP 端口" Style="{StaticResource Text.FieldLabel}" />
+                                <TextBox Grid.Column="1" Style="{StaticResource Input.TextBox}" Width="100"
+                                         HorizontalAlignment="Left"
+                                         Text="{Binding FileTransfer.SftpPort, UpdateSourceTrigger=PropertyChanged}" />
+                            </Grid>
+                            <TextBlock Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,2,0,14"
+                                       Text="RDP 本身没有文件传输通道。SMB 通道使用本连接保存的 Windows 账号访问管理共享（需 445 端口可达、未禁用管理共享），通常仅适用于局域网 / VPN；SFTP 通道需要目标主机运行 OpenSSH Server。仅 Windows 版提供。" />
+                        </StackPanel>
+
+                        <!-- 高级：按协议 -->
+                        <StackPanel Visibility="{Binding SelectedSection, Converter={StaticResource SectionToVisibility}, ConverterParameter=Advanced}">
+                            <StackPanel Visibility="{Binding IsRdp, Converter={StaticResource BoolToVisibility}}">
+                                <!-- 身份验证与会话 -->
+                                <TextBlock Text="身份验证与会话" Style="{StaticResource RdpSectionHeader}" />
+                                <Grid Style="{StaticResource FormRow}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="90" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="域" Style="{StaticResource Text.FieldLabel}" />
+                                    <TextBox Grid.Column="1" Style="{StaticResource Input.TextBox}"
+                                             Text="{Binding Rdp.Domain, UpdateSourceTrigger=PropertyChanged}" />
+                                </Grid>
+                                <CheckBox Style="{StaticResource Dialog.CheckBox}"
+                                          IsChecked="{Binding Rdp.EnableNla}">
+                                    <StackPanel>
+                                        <TextBlock Text="启用网络级别身份验证（NLA）" Style="{StaticResource Text.Body}" />
+                                        <TextBlock Text="建议保持开启；关闭会降低连接的安全性"
+                                                   Style="{StaticResource Text.Caption}" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                </CheckBox>
+                                <CheckBox Style="{StaticResource Dialog.CheckBox}" Margin="0,8,0,8"
+                                          IsChecked="{Binding Rdp.AdminSession}">
+                                    <StackPanel>
+                                        <TextBlock Text="连接到管理员会话" Style="{StaticResource Text.Body}" />
+                                        <TextBlock Text="等同于 mstsc /admin；用于服务器会话数已满或需要控制台会话时"
+                                                   Style="{StaticResource Text.Caption}" Margin="0,2,0,0" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </CheckBox>
+                            </StackPanel>
+
+                            <!-- SSH -->
                             <StackPanel Visibility="{Binding IsSsh, Converter={StaticResource BoolToVisibility}}">
                                 <TextBlock Text="会话" Style="{StaticResource RdpSectionHeader}" />
                                 <Grid Style="{StaticResource FormRow}">
@@ -668,9 +745,12 @@
                                         <ColumnDefinition Width="90" />
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="KeepAlive" Style="{StaticResource Text.FieldLabel}" />
-                                    <TextBox Grid.Column="1" Style="{StaticResource Input.TextBox}"
-                                             Text="{Binding Ssh.KeepAliveSeconds, UpdateSourceTrigger=PropertyChanged}" />
+                                    <TextBlock Grid.Column="0" Text="保活间隔" Style="{StaticResource Text.FieldLabel}" />
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                        <TextBox Style="{StaticResource Input.TextBox}" Width="100" AutomationProperties.Name="保活间隔（秒）"
+                                                 Text="{Binding Ssh.KeepAliveSeconds, UpdateSourceTrigger=PropertyChanged}" />
+                                        <TextBlock Text="秒" Style="{StaticResource Text.BodySecondary}" Margin="8,0,0,0" VerticalAlignment="Center" />
+                                    </StackPanel>
                                 </Grid>
                                 <Grid Style="{StaticResource FormRow}">
                                     <Grid.ColumnDefinitions>
@@ -684,7 +764,7 @@
                                 </Grid>
                             </StackPanel>
 
-                            <!-- VNC 高级设置 -->
+                            <!-- VNC -->
                             <StackPanel Visibility="{Binding IsVnc, Converter={StaticResource BoolToVisibility}}">
                                 <TextBlock Text="会话" Style="{StaticResource RdpSectionHeader}" />
                                 <CheckBox Style="{StaticResource Dialog.CheckBox}"
@@ -695,7 +775,7 @@
                                                    Style="{StaticResource Text.Caption}" Margin="0,2,0,0" />
                                     </StackPanel>
                                 </CheckBox>
-                                <CheckBox Style="{StaticResource Dialog.CheckBox}" Content="只读模式（不发送键盘鼠标）"
+                                <CheckBox Style="{StaticResource Dialog.CheckBox}" Content="仅查看（不发送键盘和鼠标输入）"
                                           IsChecked="{Binding Vnc.ViewOnly}" />
                                 <CheckBox Style="{StaticResource Dialog.CheckBox}" Margin="0,8,0,0"
                                           IsChecked="{Binding Vnc.ClipboardToLocal}">
@@ -723,49 +803,10 @@
                                     </StackPanel>
                                 </Border>
                             </StackPanel>
-
-                            <!-- 网络（所有协议通用） -->
-                            <Border Style="{StaticResource Surface.Divider}" Margin="0,14,0,14" />
-                            <TextBlock Text="网络" Style="{StaticResource RdpSectionHeader}" />
-                                <Grid Style="{StaticResource FormRow}">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="90" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="跳板机" Style="{StaticResource Text.FieldLabel}"
-                                               VerticalAlignment="Top" Margin="0,8,12,0" />
-                                    <StackPanel Grid.Column="1">
-                                        <ComboBox Style="{StaticResource Dialog.ComboBox}" AutomationProperties.Name="跳板机"
-                                                  ItemsSource="{Binding JumpOptions}" SelectedItem="{Binding SelectedJump}"
-                                                  DisplayMemberPath="Name" />
-                                        <TextBlock Style="{StaticResource Text.Caption}" Margin="0,3,0,0" TextWrapping="Wrap"
-                                                   Text="先登录所选的 SSH 连接，再经它转发到本计算机。只支持一级；经跳板机时不支持 SMB 文件传输和 PowerShell 会话。" />
-                                    </StackPanel>
-                                </Grid>
-                                <Grid Style="{StaticResource FormRow}">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="90" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="物理地址" Style="{StaticResource Text.FieldLabel}"
-                                               VerticalAlignment="Top" Margin="0,8,12,0" />
-                                    <StackPanel Grid.Column="1">
-                                        <DockPanel>
-                                            <Button DockPanel.Dock="Right" Style="{StaticResource Button.Secondary}" Content="从网络读取"
-                                                    Margin="8,0,0,0" Command="{Binding ReadMacCommand}"
-                                                    Visibility="{Binding CanReadMac, Converter={StaticResource BoolToVisibility}}" />
-                                            <TextBox Style="{StaticResource Input.TextBox}" AutomationProperties.Name="物理地址"
-                                                     Text="{Binding MacAddress, UpdateSourceTrigger=PropertyChanged}" />
-                                        </DockPanel>
-                                        <TextBlock Style="{StaticResource Text.Caption}" Margin="0,3,0,0" TextWrapping="Wrap"
-                                                   Text="网卡的 MAC 地址，用于网络唤醒。可留空。" />
-                                        <TextBlock Style="{StaticResource Text.Caption}" Margin="0,3,0,0" TextWrapping="Wrap"
-                                                   Text="{Binding MacStatus}" />
-                                    </StackPanel>
-                                </Grid>
                         </StackPanel>
                     </StackPanel>
-                </ScrollViewer>
+                    </ScrollViewer>
+                </DockPanel>
             </Grid>
 
             <!-- 底部操作区 -->
@@ -774,16 +815,20 @@
                     CornerRadius="0,0,11,11"
                     Padding="20,14">
                 <Grid>
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center"
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <DockPanel VerticalAlignment="Center" Margin="0,0,16,0"
                                 Visibility="{Binding HasValidationMessage, Converter={StaticResource BoolToVisibility}}">
                         <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.Error}" Width="15" Height="15" Fill="{DynamicResource Status.Danger}" VerticalAlignment="Center" />
-                        <TextBlock Text="{Binding ValidationMessage}"
+                        <TextBlock Text="{Binding ValidationMessage}" TextWrapping="Wrap" VerticalAlignment="Center"
                                    Style="{StaticResource Text.Body}"
                                    Foreground="{DynamicResource Status.Danger}"
                                    Margin="8,0,0,0" />
-                    </StackPanel>
+                    </DockPanel>
 
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right">
                         <!-- 按钮模板自带键盘焦点蓝环（IsKeyboardFocused），这里关掉系统默认虚线即可 -->
                         <Button Style="{StaticResource Button.Secondary}" Content="取消"
                                 IsCancel="True" Click="OnCancelClick"

@@ -130,7 +130,7 @@ public sealed class ImportExportService(
                 if (!seenConnections.Add(ConnectionKey(name, host, port, protocol)))
                 {
                     skipped++;
-                    errors.Add($"第 {displayRow} 行：连接「{name}」（{host}:{port}）已存在，已跳过。");
+                    errors.Add($"第 {displayRow} 行：连接“{name}”（{host}:{port}）已存在，已跳过。");
                     continue;
                 }
 

@@ -918,7 +918,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             _logger.LogError(ex, "加载页面数据失败：{Page}", page);
             if (version == _pageReloadVersion && CurrentPage == page)
             {
-                PageLoadError = "页面数据加载失败——数据库可能被占用或损坏。点「重试」；若持续，关闭所有 RemoteFlow 窗口后重开。";
+                PageLoadError = "页面数据加载失败——数据库可能被占用或损坏。点“重试”；若持续，关闭所有 RemoteFlow 窗口后重开。";
             }
         }
         finally
@@ -1303,6 +1303,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 session, CloseSessionAsync, profile => ReconnectAsync(profile, kind), _ui, _timerFactory, _dialogs, _logger,
                 _fileTransferLauncher is null ? null : _fileTransferLauncher.Open,
                 account: _sessions.GetSessionAccount(session.SessionId),
+                route: _sessions.GetSessionRoute(session.SessionId),
                 openPowerShell: _sessions.SupportsSessionKind(session.Profile, SessionKind.PowerShell) ? OpenPowerShellAsync : null,
                 enableRemoting: _remotingEnabler is null || kind != SessionKind.PowerShell ? null : EnableRemotingAsync);
 
@@ -1520,7 +1521,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             return true;
         }
 
-        var what = live.Count == 1 ? $"「{live[0].Title}」" : $"{live.Count} 个会话";
+        var what = live.Count == 1 ? $"“{live[0].Title}”" : $"{live.Count} 个会话";
         return await _dialogs.ConfirmAsync(
             "关闭当前会话",
             $"关闭后将断开与远端主机的连接：{what}。\n\n是否关闭当前会话？",
@@ -1843,7 +1844,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 lines.Add($"…另有 {failures.Count - MaxListed} 台，详见各自的会话标签页。");
             }
 
-            lines.Add("连接失败的会话保留在标签页里，可在其中点「重新连接」。");
+            lines.Add("连接失败的会话保留在标签页里，可在其中点“重新连接”。");
         }
 
         if (notOpened.Count > 0)

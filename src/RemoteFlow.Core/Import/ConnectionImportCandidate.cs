@@ -16,7 +16,7 @@ public sealed class ConnectionImportCandidate
     /// <summary>来源里记录的账户名（可能带 <c>域\</c> 前缀）。</summary>
     public string? UserName { get; init; }
 
-    /// <summary>跳板机：另一条待导入或已有连接的名称。</summary>
+    /// <summary>跳转主机：另一条待导入或已有连接的名称。</summary>
     public string? JumpName { get; init; }
 
     /// <summary>RDP 专项设置；null 表示使用默认值。</summary>

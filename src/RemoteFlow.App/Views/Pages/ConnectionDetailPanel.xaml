@@ -290,6 +290,18 @@
                         <TextBlock Grid.Column="1" Text="{Binding PortDisplay}" Style="{StaticResource Text.Body}" />
                     </Grid>
 
+                    <!-- 连接路径：只在经跳转主机或 RD 网关时显示 -->
+                    <Grid Style="{StaticResource FieldRow}"
+                          Visibility="{Binding HasRoute, Converter={StaticResource BoolToVisibility}}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="76" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="连接路径" Style="{StaticResource Text.Label}" VerticalAlignment="Top" />
+                        <TextBlock Grid.Column="1" Text="{Binding RouteSummary}" ToolTip="{Binding RouteToolTip}"
+                                   Style="{StaticResource Text.Body}" FontSize="12" TextWrapping="Wrap" />
+                    </Grid>
+
                     <Grid Style="{StaticResource FieldRow}">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="76" />

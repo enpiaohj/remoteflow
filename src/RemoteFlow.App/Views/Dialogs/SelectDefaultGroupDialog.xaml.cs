@@ -13,7 +13,7 @@ public partial class SelectDefaultGroupDialog : Window
         InitializeComponent();
         WindowBackdrop.PrepareDialog(this);
         TitleText.Text = "选择新的默认分组";
-        SubtitleText.Text = $"即将删除默认分组「{deletedDefaultName}」，请选择新的默认新建连接分组：";
+        SubtitleText.Text = $"即将删除默认分组“{deletedDefaultName}”，请选择新的默认新建连接分组：";
         GroupList.ItemsSource = options;
         GroupList.SelectedIndex = 0;
 

@@ -42,7 +42,7 @@ public sealed class RdpSession : IRemoteSession, IMsTscAxEvents
     private ResolvedCredential? _credential;
     private ResolvedCredential? _gatewayCredential;
 
-    /// <summary>实际交给控件的服务器地址：直接连接时即目标本身，经跳板机时是本机的转发端口。</summary>
+    /// <summary>实际交给控件的服务器地址：直接连接时即目标本身，经跳转主机时是本机的转发端口。</summary>
     private RouteEndpoint? _endpoint;
     private volatile bool _disposed;
     private RdpDisplaySettings? _displaySettings;
@@ -133,7 +133,7 @@ public sealed class RdpSession : IRemoteSession, IMsTscAxEvents
                     ConnectionErrorCode.ComponentUnavailable,
                     "远程桌面控件未能初始化，请确认本机的远程桌面客户端组件完整。");
 
-            // 经跳板机：连本机转发端口。经 RD 网关：本机到目标未必直接可达，由控件经网关连接。
+            // 经跳转主机：连本机转发端口。经 RD 网关：本机到目标未必直接可达，由控件经网关连接。
             // 两种情况下直接探测目标都没有意义。
             if (_request.Route is { } route)
             {
@@ -289,7 +289,7 @@ public sealed class RdpSession : IRemoteSession, IMsTscAxEvents
         if (_disposed || State != ConnectionState.Connected)
         {
             _logger.LogWarning(
-                "RDP 会话 {SessionId} 忽略「启动任务管理器」：当前状态 {State}",
+                "RDP 会话 {SessionId} 忽略“启动任务管理器”：当前状态 {State}",
                 SessionId,
                 State);
             return false;
@@ -584,7 +584,7 @@ public sealed class RdpSession : IRemoteSession, IMsTscAxEvents
             return;
         }
 
-        // 端口设不上时不能退回默认端口：经跳板机时会连到本机别的服务上。
+        // 端口设不上时不能退回默认端口：经跳转主机时会连到本机别的服务上。
         if (_endpoint is { } routed)
         {
             advanced.RDPPort = routed.Port;
@@ -736,7 +736,7 @@ public sealed class RdpSession : IRemoteSession, IMsTscAxEvents
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "RDP 会话 {SessionId} 执行「{Operation}」失败", SessionId, operation);
+            _logger.LogWarning(ex, "RDP 会话 {SessionId} 执行“{Operation}”失败", SessionId, operation);
         }
     }
 
@@ -834,7 +834,7 @@ public sealed class RdpSession : IRemoteSession, IMsTscAxEvents
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "RDP 会话 {SessionId} 执行「断开连接」失败", SessionId);
+            _logger.LogWarning(ex, "RDP 会话 {SessionId} 执行“断开连接”失败", SessionId);
         }
     }
 

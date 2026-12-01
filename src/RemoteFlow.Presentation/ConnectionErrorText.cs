@@ -35,12 +35,12 @@ public static class ConnectionErrorText
         ConnectionErrorCode.Timeout =>
             "在超时时间内没有响应。多见于未连 VPN、跨网段不通，或对方负载过高。",
         ConnectionErrorCode.AuthenticationFailed =>
-            "用户名、密码、私钥或域不正确。到「凭据」里核对后重试。",
+            "用户名、密码、私钥或域不正确。到“凭据”里核对后重试。",
         ConnectionErrorCode.CredentialMissing =>
             "这条连接引用的凭据不存在或已被删除。编辑连接重新选一个凭据。",
         ConnectionErrorCode.HostKeyMismatch =>
             "服务器指纹与上次记录的不一致。可能是对方重装或换了证书，也可能是中间人攻击。"
-            + "确认无误后到「设置 → 安全」移除旧记录再连。",
+            + "确认无误后到“设置 → 安全”移除旧记录再连。",
         ConnectionErrorCode.HostKeyRejected =>
             "你拒绝了该主机密钥，连接已中止。",
         ConnectionErrorCode.ProtocolNegotiationFailed =>

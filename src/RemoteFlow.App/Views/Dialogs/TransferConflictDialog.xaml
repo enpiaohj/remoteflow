@@ -100,7 +100,7 @@
                                 Content="保留两者"
                                 IsDefault="True"
                                 Margin="8,0,0,0"
-                                ToolTip="新文件自动改名为「名称 (1)」，两个都保留"
+                                ToolTip="新文件自动改名为“名称 (1)”，两个都保留"
                                 Click="OnRenameClick" />
                         <Button x:Name="OverwriteButton"
                                 Style="{StaticResource Button.Danger}"

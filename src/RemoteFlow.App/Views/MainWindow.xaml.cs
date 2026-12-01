@@ -1755,7 +1755,7 @@ public partial class MainWindow : Window
                     this,
                     "退出 RemoteFlow？",
                     $"当前还开着 {openSessions} 个会话。退出会关闭全部会话，并断开与远端的连接。\n" +
-                    "若想保留会话，请选择「最小化到托盘」——应用会继续在后台运行。",
+                    "若想保留会话，请选择“最小化到托盘”——应用会继续在后台运行。",
                     "退出",
                     "最小化到托盘",
                     isDanger: true);

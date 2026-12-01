@@ -72,7 +72,7 @@ public static class SshConfigParser
             {
                 if (proxy.Contains(','))
                 {
-                    notes.Add($"原配置使用多级跳板（ProxyJump {proxy}），未自动设置；RemoteFlow 只支持一级跳板。");
+                    notes.Add($"原配置使用多级跳转（ProxyJump {proxy}），未自动设置；RemoteFlow 只支持一级跳转。");
                 }
                 else
                 {

@@ -3,17 +3,17 @@ using RemoteFlow.Core.Models;
 namespace RemoteFlow.Core.Sessions;
 
 /// <summary>
-/// 会话到达目标的网络路径（经跳板机转发）。由会话持有：连接前打开，会话关闭时释放。
+/// 会话到达目标的网络路径（经跳转主机转发）。由会话持有：连接前打开，会话关闭时释放。
 /// 直接连接的会话没有路由。
 /// </summary>
 public interface ISessionRoute : IAsyncDisposable
 {
-    /// <summary>跳板机连接的名称，用于提示。</summary>
+    /// <summary>跳转主机连接的名称，用于提示。</summary>
     string JumpName { get; }
 
     /// <summary>
     /// 建立到目标的转发，返回本机应当连接的地址。同一路由重复调用同一目标返回已有转发。
-    /// 失败抛 <see cref="ConnectionException"/>，消息里说明是跳板机这一段出的问题。
+    /// 失败抛 <see cref="ConnectionException"/>，消息里说明是跳转主机这一段出的问题。
     /// </summary>
     Task<RouteEndpoint> OpenAsync(string targetHost, int targetPort, CancellationToken cancellationToken);
 }
@@ -21,11 +21,11 @@ public interface ISessionRoute : IAsyncDisposable
 /// <summary>经路由连接时本机应当连接的地址。协议层的身份校验仍须以真实目标为准。</summary>
 public sealed record RouteEndpoint(string Host, int Port);
 
-/// <summary>创建经 SSH 跳板机的路由。平台未注册时，设置了跳板机的连接会明确报错。</summary>
+/// <summary>创建经 SSH 跳转主机的路由。平台未注册时，设置了跳转主机的连接会明确报错。</summary>
 public interface ISessionRouteFactory
 {
-    /// <param name="jump">作为跳板机的 SSH 连接。</param>
-    /// <param name="credential">跳板机凭据；由返回的路由接管并释放。</param>
+    /// <param name="jump">作为跳转主机的 SSH 连接。</param>
+    /// <param name="credential">跳转主机凭据；由返回的路由接管并释放。</param>
     ISessionRoute Create(
         ConnectionProfile jump, ResolvedCredential credential,
         ISshHostKeyPolicy? hostKeyPolicy, ISshInteractiveAuthPrompt? authPrompt);

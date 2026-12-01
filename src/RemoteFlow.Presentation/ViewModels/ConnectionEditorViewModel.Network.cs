@@ -4,12 +4,12 @@ using RemoteFlow.Core.Models;
 
 namespace RemoteFlow.Presentation.ViewModels;
 
-/// <summary>连接编辑器中的跳板机、网络唤醒与 RD 网关设置。</summary>
+/// <summary>连接编辑器中的跳转主机、网络唤醒与 RD 网关设置。</summary>
 public sealed partial class ConnectionEditorViewModel
 {
     private Func<string, Task<string?>>? _resolveMac;
 
-    /// <summary>调用方是否提供了可选的跳板机清单；没提供时（该平台不支持设置）原样保留已有设置。</summary>
+    /// <summary>调用方是否提供了可选的跳转主机清单；没提供时（该平台不支持设置）原样保留已有设置。</summary>
     private bool _canEditJump;
 
     public IReadOnlyList<JumpOption> JumpOptions { get; private set; } = [];
@@ -23,11 +23,20 @@ public sealed partial class ConnectionEditorViewModel
 
     public IReadOnlyList<CredentialOption> GatewayCredentialOptions { get; private set; } = [];
 
+    /// <summary>编辑器当前显示的页签。</summary>
     [ObservableProperty]
+    private ConnectionEditorSection _selectedSection = ConnectionEditorSection.General;
+
+    /// <summary>“网络”页签里是否设置了跳转主机或 RD 网关（页签上显示圆点）。</summary>
+    public bool HasNetworkSettings => SelectedJump is { Id: not null } || (IsRdp && UsesRdGateway);
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasNetworkSettings))]
     private JumpOption? _selectedJump;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(UsesRdGateway))]
+    [NotifyPropertyChangedFor(nameof(HasNetworkSettings))]
     private GatewayUsageOption? _selectedGatewayUsage;
 
     [ObservableProperty]
@@ -67,8 +76,8 @@ public sealed partial class ConnectionEditorViewModel
         var selected = options.FirstOrDefault(o => o.Id == current);
         if (selected is null)
         {
-            // 原来的跳板机已删除或不再可用：保留引用并标出来，避免保存时无声地变成直接连接。
-            selected = new JumpOption(current, "原跳板机已不可用（请重新选择）", false);
+            // 原来的跳转主机已删除或不再可用：保留引用并标出来，避免保存时无声地变成直接连接。
+            selected = new JumpOption(current, "原跳转主机已不可用（请重新选择）", false);
             options.Add(selected);
         }
 
@@ -118,26 +127,30 @@ public sealed partial class ConnectionEditorViewModel
         var mac = string.Empty;
         if (!string.IsNullOrWhiteSpace(MacAddress) && !WakeOnLan.TryNormalizeMac(MacAddress, out mac))
         {
+            SelectedSection = ConnectionEditorSection.Network;
             ValidationMessage = "物理地址格式不正确，应为 12 位十六进制数，例如 3C:52:82:1A:2B:3C。";
             return false;
         }
 
         if (_canEditJump && SelectedJump is { IsAvailable: false })
         {
-            ValidationMessage = "原跳板机已不可用，请在高级设置中重新选择。";
+            SelectedSection = ConnectionEditorSection.Network;
+            ValidationMessage = "原跳转主机已不可用，请重新选择。";
             return false;
         }
 
         var usesGateway = IsRdp && UsesRdGateway;
         if (usesGateway && string.IsNullOrWhiteSpace(GatewayHost))
         {
+            SelectedSection = ConnectionEditorSection.Network;
             ValidationMessage = "请填写 RD 网关服务器地址。";
             return false;
         }
 
         if (usesGateway && SelectedJump?.Id is not null)
         {
-            ValidationMessage = "不能同时使用 RD 网关和 SSH 跳板机，请只保留一种。";
+            SelectedSection = ConnectionEditorSection.Network;
+            ValidationMessage = "不能同时使用 RD 网关和 SSH 跳转主机，请只保留一种。";
             return false;
         }
 
@@ -150,7 +163,17 @@ public sealed partial class ConnectionEditorViewModel
     }
 }
 
-/// <summary>跳板机下拉项。</summary>
+/// <summary>连接编辑器的页签。</summary>
+public enum ConnectionEditorSection
+{
+    General,
+    Network,
+    Display,
+    Resources,
+    Advanced
+}
+
+/// <summary>跳转主机下拉项。</summary>
 public sealed record JumpOption(Guid? Id, string Name, bool IsAvailable)
 {
     public override string ToString() => Name;

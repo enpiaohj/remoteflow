@@ -64,7 +64,7 @@ public sealed class FileTransferConnector : IFileTransferConnector
 
         if (profile.Network.JumpConnectionId is not null && channel.Value != FileTransferChannel.Sftp)
         {
-            return new FileTransferSupport(false, channel, "经跳板机的连接只支持 SFTP 文件传输，不支持 SMB。");
+            return new FileTransferSupport(false, channel, "经跳转主机的连接只支持 SFTP 文件传输，不支持 SMB。");
         }
 
         if (!_factories.TryGetValue(channel.Value, out var factory))
@@ -109,7 +109,7 @@ public sealed class FileTransferConnector : IFileTransferConnector
             if (profile.Network.JumpConnectionId is not null)
             {
                 route = _routes is null
-                    ? throw new ConnectionException(ConnectionErrorCode.ComponentUnavailable, "本平台版本暂不支持经跳板机连接。")
+                    ? throw new ConnectionException(ConnectionErrorCode.ComponentUnavailable, "本平台版本暂不支持经跳转主机连接。")
                     : await _routes.CreateAsync(profile, _hostKeyPolicy, _authPrompt, cancellationToken).ConfigureAwait(false);
             }
 

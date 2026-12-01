@@ -105,7 +105,7 @@ public sealed partial class TagManagerViewModel : ObservableObject
 
         var confirmed = await _dialogs.ConfirmAsync(
             "删除标签",
-            $"确定删除标签「{row.Name}」吗？已应用到连接上的这个标签会一并移除，连接本身不受影响。",
+            $"确定删除标签“{row.Name}”吗？已应用到连接上的这个标签会一并移除，连接本身不受影响。",
             "删除",
             isDanger: true);
 

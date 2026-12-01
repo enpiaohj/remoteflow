@@ -60,7 +60,7 @@ public sealed class SessionTabSelectorHeaderLayoutTests
                 var desired = selector.DesiredSize.Width;
                 Assert.True(
                     desired <= 380 + 0.5,
-                    $"角标为「{count ?? "无"}」时头部需求宽度 {desired} 超出 380 上限");
+                    $"角标为“{count ?? "无"}”时头部需求宽度 {desired} 超出 380 上限");
             }
             finally
             {
@@ -134,7 +134,7 @@ public sealed class SessionTabSelectorHeaderLayoutTests
                 var natural = header.DesiredSize.Width - header.Margin.Left - header.Margin.Right; // DesiredSize 含外边距，ActualWidth 不含
                 Assert.True(
                     header.ActualWidth + 0.5 >= natural,
-                    $"会话名「{title}」被截断：实际宽度 {header.ActualWidth}，完整需要 {natural}");
+                    $"会话名“{title}”被截断：实际宽度 {header.ActualWidth}，完整需要 {natural}");
             }
             finally
             {

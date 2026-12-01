@@ -80,7 +80,7 @@ public sealed partial class ConnectionItemViewModel(ConnectionProfile profile) :
     /// <summary>设备类型配色资源键。列表 / 详情 / 首页共用。</summary>
     public string DeviceBrushKey => _deviceVisual.AccentBrushKey;
 
-    /// <summary>设备类型显示名（详情面板）。未指定时显示「自动（按协议）」。</summary>
+    /// <summary>设备类型显示名（详情面板）。未指定时显示“自动”。</summary>
     public string DeviceTypeDisplay => DeviceTypeCatalog.DisplayName(Profile.DeviceType);
 
     public string Notes => Profile.Notes;
@@ -182,8 +182,9 @@ public sealed partial class ConnectionItemViewModel(ConnectionProfile profile) :
     public string PresenceDisplay => Presence switch
     {
         PresenceState.Probing => "探测中",
-        PresenceState.Online => "在线",
-        PresenceState.Offline => "离线",
+        // 经跳转主机时探测的是跳转主机，文字里写明，避免被当成目标计算机在线。
+        PresenceState.Online => UsesJump ? "跳转主机在线" : "在线",
+        PresenceState.Offline => UsesJump ? "跳转主机离线" : "离线",
         _ => "—"
     };
 
@@ -234,8 +235,11 @@ public sealed partial class ConnectionItemViewModel(ConnectionProfile profile) :
     {
         PresenceState.Probing => "正在探测…",
         PresenceState.Online or PresenceState.Offline when _lastProbedAt is { } at
-            => $"探测于 {DateTimeDisplay.Compact(at)}",
-        _ => "尚未探测，点击工具条「探测」立即检查"
+            => Jump is { } jump
+                ? $"SSH 跳转主机“{jump.Name}”{(Presence == PresenceState.Online ? "可以访问" : "无法访问")}"
+                  + $"（探测于 {DateTimeDisplay.Compact(at)}）\n目标计算机无法从本机直接检测。"
+                : $"探测于 {DateTimeDisplay.Compact(at)}",
+        _ => HasRoute && ProbeTarget is null ? "此连接无法从本机检测在线状态" : "尚未探测，点击工具条“探测”立即检查"
     };
 
     private void RaisePresenceDisplays()

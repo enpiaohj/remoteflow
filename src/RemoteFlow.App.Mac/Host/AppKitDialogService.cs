@@ -202,7 +202,7 @@ public sealed class AppKitDialogService : IDialogService
             var alert = new NSAlert
             {
                 MessageText = "选择新的默认分组",
-                InformativeText = $"「{deletedDefaultName}」是当前默认新建连接分组，删除后新连接将进入所选分组。",
+                InformativeText = $"“{deletedDefaultName}”是当前默认新建连接分组，删除后新连接将进入所选分组。",
                 AccessoryView = popup,
             };
             alert.AddButton("确定");

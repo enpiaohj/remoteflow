@@ -45,7 +45,7 @@ public sealed class CredentialsPageActionsTests : IDisposable
         await _credentials.CreateAsync(
             new Credential { Name = "域账号", Type = CredentialType.WindowsDomain, Domain = "CORP", Username = "ops" }, "pw", null);
         await _credentials.CreateAsync(
-            new Credential { Name = "跳板机", Type = CredentialType.SshPassword, Username = "root" }, "pw", null);
+            new Credential { Name = "跳转主机", Type = CredentialType.SshPassword, Username = "root" }, "pw", null);
         await _page.LoadAsync();
         Assert.False(_page.HasActiveFilters);
 
@@ -55,7 +55,7 @@ public sealed class CredentialsPageActionsTests : IDisposable
         _page.TypeOption = _page.TypeOptions.Single(o => o.Value == CredentialTypeFilter.SshPassword);
         Assert.True(_page.HasActiveFilters);
         Assert.Contains(nameof(_page.HasActiveFilters), raised);
-        Assert.Equal("跳板机", _page.Items.Single().Name);
+        Assert.Equal("跳转主机", _page.Items.Single().Name);
 
         _page.SearchText = "跳";
         _page.ClearFiltersCommand.Execute(null);
@@ -122,7 +122,7 @@ public sealed class CredentialsPageActionsTests : IDisposable
     public async Task 引用名称时连接名预填为凭据名称()
     {
         var credential = await _credentials.CreateAsync(
-            new Credential { Name = "生产跳板机", Type = CredentialType.SshPassword, Username = "root" }, "pw", null);
+            new Credential { Name = "生产跳转主机", Type = CredentialType.SshPassword, Username = "root" }, "pw", null);
         await _page.LoadAsync();
 
         ConnectionEditorSeed? requested = null;
@@ -131,7 +131,7 @@ public sealed class CredentialsPageActionsTests : IDisposable
         _page.CreateConnectionFromCredential(_page.Items.Single(), useAccountAsName: false);
 
         Assert.Equal(credential.Id, requested!.CredentialId);
-        Assert.Equal("生产跳板机", requested.Name);
+        Assert.Equal("生产跳转主机", requested.Name);
         Assert.Equal(ProtocolType.Ssh, requested.Protocol);
     }
 

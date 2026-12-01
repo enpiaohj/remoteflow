@@ -191,6 +191,7 @@ public sealed partial class HomePageViewModel : ObservableObject
         RefreshHeader();
 
         var profiles = await _connections.GetAllAsync(ct);
+        _profilesById = profiles.ToDictionary(p => p.Id);
         var groupList = await _connections.GetGroupsAsync(ct);
         var groups = groupList.ToDictionary(g => g.Id, g => g.Name);
 
@@ -290,7 +291,7 @@ public sealed partial class HomePageViewModel : ObservableObject
         }
 
         var targets = PresenceItems
-            .Where(item => item.Profile.IsDirectlyReachable)
+            .Where(item => item.ProbeTarget is not null)
             .GroupBy(item => item.Id)
             .Select(group => group.First())
             .ToArray();
@@ -303,7 +304,7 @@ public sealed partial class HomePageViewModel : ObservableObject
         _probeCts = batchCts;
         var ct = batchCts.Token;
 
-        foreach (var item in PresenceItems.Where(i => i.Profile.IsDirectlyReachable))
+        foreach (var item in PresenceItems.Where(i => i.ProbeTarget is not null))
         {
             item.MarkProbing();
             _probingIds.Add(item.Id);
@@ -317,9 +318,10 @@ public sealed partial class HomePageViewModel : ObservableObject
             {
                 await gate.WaitAsync(ct);
                 acquired = true;
+                var (probeHost, probePort) = target.ProbeTarget!.Value;
                 var state = await _probe.ProbeAsync(
-                    target.Host,
-                    target.Profile.Port,
+                    probeHost,
+                    probePort,
                     PresenceProbeService.DefaultTimeout,
                     ct);
 
@@ -818,11 +820,18 @@ public sealed partial class HomePageViewModel : ObservableObject
         OnPropertyChanged(nameof(ShowRestoreCard));
     }
 
-    private static ConnectionItemViewModel BuildItem(ConnectionProfile profile, IReadOnlyDictionary<Guid, string> groups)
-        => new(profile)
+    /// <summary>本次加载的全部连接，用来解析各行使用的跳转主机。</summary>
+    private IReadOnlyDictionary<Guid, ConnectionProfile> _profilesById = new Dictionary<Guid, ConnectionProfile>();
+
+    private ConnectionItemViewModel BuildItem(ConnectionProfile profile, IReadOnlyDictionary<Guid, string> groups)
+    {
+        var item = new ConnectionItemViewModel(profile)
         {
             GroupName = profile.GroupId is { } gid && groups.TryGetValue(gid, out var name) ? name : "未分组"
         };
+        item.ApplyRoute(_profilesById);
+        return item;
+    }
 
     [RelayCommand]
     private void Connect(ConnectionItemViewModel? item)

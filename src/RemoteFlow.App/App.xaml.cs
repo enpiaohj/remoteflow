@@ -550,7 +550,7 @@ public partial class App : System.Windows.Application
             MessageDialog.ShowMessage(
                 MainWindow,
                 "更新未完成",
-                "上次退出时没能完成更新（磁盘空间不足、文件被占用或所在目录没有写入权限），当前仍是原版本。\n\n可以在「关于」里重试，或打开下载页手动更新。",
+                "上次退出时没能完成更新（磁盘空间不足、文件被占用或所在目录没有写入权限），当前仍是原版本。\n\n可以在“关于”里重试，或打开下载页手动更新。",
                 DialogKind.Warning);
             afterUpdate = false;
         }
