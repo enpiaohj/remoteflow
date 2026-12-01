@@ -1392,8 +1392,18 @@ public sealed class NavigationRefreshTests : IDisposable
 
         public Dictionary<Guid, Credential> Items { get; } = [];
 
-        public Task<Credential?> GetByIdAsync(Guid id, CancellationToken ct = default)
-            => Task.FromResult(Items.GetValueOrDefault(id));
+        /// <summary>非 null 时按 Id 读取前先等待它（模拟创建会话时的慢查询）。</summary>
+        public Func<Task>? BeforeGet { get; set; }
+
+        public async Task<Credential?> GetByIdAsync(Guid id, CancellationToken ct = default)
+        {
+            if (BeforeGet is { } wait)
+            {
+                await wait();
+            }
+
+            return Items.GetValueOrDefault(id);
+        }
 
         public Task AddAsync(Credential credential, CancellationToken ct = default) => Task.CompletedTask;
 
@@ -1558,6 +1568,58 @@ public sealed class NavigationRefreshTests : IDisposable
         Assert.Equal(1, replacement.AutoReconnectAttempt);
         Assert.Same(secondTab, _main.SelectedTab);
         Assert.Equal(2, _main.Tabs.OfType<SessionTabViewModel>().Count());
+    }
+
+    [Theory]
+    [InlineData(0, 1)] // 先发起的先建好
+    [InlineData(1, 0)] // 后发起的先建好
+    public async Task 多个会话同时重连且建立过程交错时_标签顺序不变(int releaseFirst, int releaseSecond)
+    {
+        var (first, firstTab) = await OpenDroppableAsync("a");
+        var (second, secondTab) = await OpenDroppableAsync("b");
+        var (_, thirdTab) = await OpenDroppableAsync("c");
+        _main.SelectedTab = thirdTab;
+        _provider.Factory = p => new DroppableSession(p);
+
+        var before = _timers.Created.Count;
+        first.Drop();
+        second.Drop();
+        var countdowns = _timers.Created.Skip(before).ToList();
+
+        // 让新会话创建途中（读取凭据）挂起：两个重连都进行到一半，再按相反顺序放行。
+        foreach (var tab in new[] { firstTab, secondTab })
+        {
+            var credential = new Credential { Name = "c", Username = "u" };
+            _credentialRepository.Items[credential.Id] = credential;
+            tab.Profile.CredentialId = credential.Id;
+        }
+
+        var gates = new List<TaskCompletionSource>();
+        _credentialRepository.BeforeGet = () =>
+        {
+            var gate = new TaskCompletionSource();
+            gates.Add(gate);
+            return gate.Task;
+        };
+        foreach (var countdown in countdowns)
+        {
+            countdown.Fire();
+            countdown.Fire();
+        }
+
+        _credentialRepository.BeforeGet = null;
+        Assert.Equal(2, gates.Count);
+        gates[releaseFirst].SetResult();
+        await Task.Delay(30);
+        gates[releaseSecond].SetResult();
+        for (var i = 0; i < 100 && (_main.Tabs.Contains(firstTab) || _main.Tabs.Contains(secondTab)); i++)
+        {
+            await Task.Delay(10);
+        }
+
+        Assert.Equal(["a", "b", "c"], _main.Tabs.OfType<SessionTabViewModel>().Select(t => t.Profile.Name));
+        Assert.DoesNotContain(firstTab, _main.Tabs);
+        Assert.Same(thirdTab, _main.SelectedTab);
     }
 
     [Fact]

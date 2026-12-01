@@ -10,10 +10,11 @@ namespace RemoteFlow.Presentation.ViewModels;
 public sealed partial class MainViewModel
 {
     /// <summary>
-    /// 自动重连正在新建的会话要放回的位置。自动重连<b>不能抢走当前选中的标签</b>——
-    /// 用户可能正在另一个会话里输入。
+    /// 自动重连正在新建的会话要替换哪个标签。旧标签<b>保留到新标签建好为止</b>再原地换掉：
+    /// 多个会话同时重连时，先关后建会让记下的序号失效、标签顺序错乱。
+    /// 自动重连也<b>不能抢走当前选中的标签</b>——用户可能正在另一个会话里输入。
     /// </summary>
-    private readonly Dictionary<(Guid ProfileId, SessionKind Kind), (int Index, bool Select, int Attempt)>
+    private readonly Dictionary<(Guid ProfileId, SessionKind Kind), (SessionTabViewModel Old, int Attempt)>
         _reconnectPlacements = [];
 
     private void OnSessionStateForReconnect(object? sender, SessionStateChangedAggregatedEventArgs e)
@@ -97,26 +98,12 @@ public sealed partial class MainViewModel
             }
 
             // 查询期间标签可能已被关闭。
-            var index = Tabs.IndexOf(tab);
-            if (index < 0)
+            if (!Tabs.Contains(tab) || !_openingProfileIds.Add(key))
             {
                 return;
             }
 
-            if (!_openingProfileIds.Add(key))
-            {
-                return;
-            }
-
-            var wasSelected = ReferenceEquals(SelectedTab, tab);
-            var selected = SelectedTab;
-            await CloseSessionAsync(tab.Session.SessionId);
-            if (!wasSelected && selected is not null && Tabs.Contains(selected))
-            {
-                SelectedTab = selected;
-            }
-
-            _reconnectPlacements[key] = (index, wasSelected, attempt);
+            _reconnectPlacements[key] = (tab, attempt);
             await _sessions.CreateSessionAsync(profile, kind: kind);
         }
         catch (Exception ex)
@@ -128,7 +115,7 @@ public sealed partial class MainViewModel
         }
     }
 
-    /// <summary>把新会话的标签放进工作区。自动重连建出来的放回原位置，且不改变用户当前的选择。</summary>
+    /// <summary>把新会话的标签放进工作区。自动重连建出来的原地替换旧标签，且不改变用户当前的选择。</summary>
     private void PlaceSessionTab(SessionTabViewModel tab)
     {
         var key = (tab.Session.Profile.Id, tab.Session.Kind);
@@ -140,10 +127,22 @@ public sealed partial class MainViewModel
         }
 
         tab.AutoReconnectAttempt = placement.Attempt;
-        Tabs.Insert(Math.Clamp(placement.Index, 1, Tabs.Count), tab);
-        if (placement.Select)
+        var index = Tabs.IndexOf(placement.Old);
+        if (index < 0)
+        {
+            // 新会话建立期间用户关掉了旧标签：说明不想要它了。
+            tab.Dispose();
+            _ = CloseOrphanSessionAsync(tab.Session.SessionId);
+            return;
+        }
+
+        var wasSelected = ReferenceEquals(SelectedTab, placement.Old);
+        Tabs.Insert(index, tab);
+        if (wasSelected)
         {
             SelectedTab = tab;
         }
+
+        _ = CloseSessionAsync(placement.Old.Session.SessionId);
     }
 }
