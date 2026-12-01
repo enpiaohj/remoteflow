@@ -356,7 +356,12 @@ public sealed class AppsCloudClient(
 
             response.EnsureSuccessStatusCode();
             var tokens = await ReadAsync<TokenDto>(response, ct);
-            await tokenStore.SetAsync(session with { RefreshToken = tokens.RefreshToken }, ct);
+            // 刷新令牌未轮换时不重写保险库：每次刷新访问令牌都整份重写 vault.dat 没有意义。
+            if (!string.Equals(tokens.RefreshToken, session.RefreshToken, StringComparison.Ordinal))
+            {
+                await tokenStore.SetAsync(session with { RefreshToken = tokens.RefreshToken }, ct);
+            }
+
             SetAccessToken(tokens);
             return _accessToken!;
         }
