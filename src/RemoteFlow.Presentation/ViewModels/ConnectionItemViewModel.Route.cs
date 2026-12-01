@@ -30,7 +30,10 @@ public sealed partial class ConnectionItemViewModel
     /// <summary>设置了跳转主机但它已不可用：标记改用警告色。</summary>
     public bool IsRouteBroken => !UsesGateway && UsesJump && Jump is null;
 
-    /// <summary>列表里的短标记。</summary>
+    /// <summary>列表里路径标记的图标资源键。</summary>
+    public string RouteIconKey => UsesGateway ? "Id.RouteGateway" : IsRouteBroken ? "Id.RouteBroken" : "Id.RouteJump";
+
+    /// <summary>标记的名称（读屏读出的就是它）。</summary>
     public string RouteBadge => UsesGateway ? "网关" : Jump is null ? "跳转不可用" : "跳转";
 
     /// <summary>详情面板里的一行说明。</summary>

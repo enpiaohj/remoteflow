@@ -139,13 +139,13 @@
         </Border>
     </DataTemplate>
 
-    <!-- 会话标签上的连接路径小标记（跳转 / 网关）。DataContext = SessionTabViewModel。 -->
+    <!-- 会话标签上的连接路径小图标（跳转 / 网关）。DataContext = SessionTabViewModel。 -->
     <DataTemplate x:Key="SessionRouteBadge.Template">
-        <Border CornerRadius="4" Padding="3,0,3,1" BorderThickness="1" Background="Transparent"
-                BorderBrush="{DynamicResource Brand.Default}" ToolTip="{Binding RouteDescription}">
-            <TextBlock Text="{Binding RouteBadge}" FontSize="9.5"
-                       Foreground="{DynamicResource Brand.Default}"
-                       AutomationProperties.HelpText="{Binding RouteDescription}" />
+        <Border Background="Transparent" ToolTip="{Binding RouteDescription}">
+            <Image Width="14" Height="14" RenderOptions.BitmapScalingMode="HighQuality"
+                   Source="{Binding RouteIconKey, Converter={StaticResource Controls.KeyToImageSource}, ConverterParameter=Id.RouteJump}"
+                   AutomationProperties.Name="{Binding RouteBadge}"
+                   AutomationProperties.HelpText="{Binding RouteDescription}" />
         </Border>
     </DataTemplate>
 
@@ -171,32 +171,14 @@
         </Border>
     </DataTemplate>
 
-    <!-- 连接路径标记（经跳转主机 / RD 网关）：只在非直接连接时显示，悬停看详情。 -->
+    <!-- 连接路径标记（经跳转主机 / RD 网关 / 跳转主机不可用）：立体小图标，只在非直接连接时显示，悬停看详情。 -->
     <DataTemplate x:Key="RouteBadge.Template">
-        <Border CornerRadius="4" Padding="5,0,5,1" BorderThickness="1" Background="Transparent"
-                VerticalAlignment="Center" ToolTip="{Binding RouteToolTip}">
-            <Border.Style>
-                <Style TargetType="Border">
-                    <Setter Property="BorderBrush" Value="{DynamicResource Brand.Default}" />
-                    <Style.Triggers>
-                        <DataTrigger Binding="{Binding IsRouteBroken}" Value="True">
-                            <Setter Property="BorderBrush" Value="{DynamicResource Status.Warning}" />
-                        </DataTrigger>
-                    </Style.Triggers>
-                </Style>
-            </Border.Style>
-            <TextBlock Text="{Binding RouteBadge}" FontSize="10" AutomationProperties.HelpText="{Binding RouteToolTip}">
-                <TextBlock.Style>
-                    <Style TargetType="TextBlock">
-                        <Setter Property="Foreground" Value="{DynamicResource Brand.Default}" />
-                        <Style.Triggers>
-                            <DataTrigger Binding="{Binding IsRouteBroken}" Value="True">
-                                <Setter Property="Foreground" Value="{DynamicResource Status.Warning}" />
-                            </DataTrigger>
-                        </Style.Triggers>
-                    </Style>
-                </TextBlock.Style>
-            </TextBlock>
+        <!-- 透明底色让图标的空白处也能触发悬停提示 -->
+        <Border Background="Transparent" VerticalAlignment="Center" ToolTip="{Binding RouteToolTip}">
+            <Image Width="16" Height="16" RenderOptions.BitmapScalingMode="HighQuality"
+                   Source="{Binding RouteIconKey, Converter={StaticResource Controls.KeyToImageSource}, ConverterParameter=Id.RouteJump}"
+                   AutomationProperties.Name="{Binding RouteBadge}"
+                   AutomationProperties.HelpText="{Binding RouteToolTip}" />
         </Border>
     </DataTemplate>
 

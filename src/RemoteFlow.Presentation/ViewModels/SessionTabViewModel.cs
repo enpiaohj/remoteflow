@@ -322,7 +322,10 @@ public sealed partial class SessionTabViewModel : WorkspaceTabViewModel, IDispos
 
     public bool HasRoute => RouteDescription is not null;
 
-    /// <summary>标签上的短标记，与连接列表一致。</summary>
+    /// <summary>标签上路径标记的图标资源键，与连接列表一致。</summary>
+    public string RouteIconKey => Profile.Network.JumpConnectionId is not null ? "Id.RouteJump" : "Id.RouteGateway";
+
+    /// <summary>标记的名称（读屏读出的就是它）。</summary>
     public string RouteBadge => !HasRoute ? string.Empty
         : Profile.Network.JumpConnectionId is not null ? "跳转" : "网关";
 

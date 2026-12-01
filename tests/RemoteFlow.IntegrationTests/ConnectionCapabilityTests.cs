@@ -416,6 +416,7 @@ public sealed class ConnectionCapabilityTests : IDisposable
         Assert.False(item.IsRouteBroken);
         Assert.Equal(("bastion.example.com", 2222), item.ProbeTarget);
         Assert.Equal("跳转", item.RouteBadge);
+        Assert.Equal("Id.RouteJump", item.RouteIconKey);
         Assert.Equal("在线", item.ConnectionStatusDisplay);
         Assert.Contains("bastion", item.RouteSummary, StringComparison.Ordinal);
         Assert.Contains("web.internal.example:22", item.RouteToolTip, StringComparison.Ordinal);
@@ -436,6 +437,7 @@ public sealed class ConnectionCapabilityTests : IDisposable
         Assert.Null(broken.ProbeTarget);
         Assert.True(broken.IsRouteBroken);
         Assert.Equal("跳转不可用", broken.RouteBadge);
+        Assert.Equal("Id.RouteBroken", broken.RouteIconKey);
 
         var viaGateway = new ConnectionProfile { Name = "g", Host = "g", Port = 3389, Protocol = ProtocolType.Rdp };
         viaGateway.Rdp.GatewayUsage = RdGatewayUsage.Always;
@@ -446,6 +448,7 @@ public sealed class ConnectionCapabilityTests : IDisposable
         Assert.Null(gateway.ProbeTarget);
         Assert.False(gateway.IsRouteBroken);
         Assert.Equal("网关", gateway.RouteBadge);
+        Assert.Equal("Id.RouteGateway", gateway.RouteIconKey);
         Assert.Contains("gw.example.com", gateway.RouteSummary, StringComparison.Ordinal);
 
         var direct = new ConnectionItemViewModel(new ConnectionProfile { Host = "d", Port = 22, Protocol = ProtocolType.Ssh });

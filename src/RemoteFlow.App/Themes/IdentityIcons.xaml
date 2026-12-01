@@ -56,6 +56,72 @@
         <GradientStop Color="#E3E9F2" Offset="1" />
     </LinearGradientBrush>
 
+    <!-- ═══════════════ 连接路径（列表与会话标签上的小图标） ═══════════════ -->
+
+    <!-- 经 SSH 跳转主机：弧线箭头从起点越过中间节点 -->
+    <DrawingImage x:Key="Id.RouteJump">
+        <DrawingImage.Drawing>
+            <DrawingGroup>
+                <GeometryDrawing Brush="#00000000" Geometry="M0,0 H64 V64 H0 Z" />
+                <GeometryDrawing Brush="#330B1A4A" Geometry="M20,8 H48 C56,8 61,13 61,21 V49 C61,57 56,62 48,62 H20 C12,62 7,57 7,49 V21 C7,13 12,8 20,8 Z" />
+                <GeometryDrawing Brush="{StaticResource Id.Indigo}" Geometry="M16,4 H44 C52,4 57,9 57,17 V45 C57,53 52,58 44,58 H16 C8,58 3,53 3,45 V17 C3,9 8,4 16,4 Z" />
+                <GeometryDrawing Brush="#38FFFFFF" Geometry="M16,8 H44 C49,8 53,11 53,17 V22 C38,17 22,19 7,28 V17 C7,11 11,8 16,8 Z" />
+                <GeometryDrawing Geometry="M14,41 C16,13 41,12 44,36">
+                    <GeometryDrawing.Pen>
+                        <Pen Brush="#FFFFFF" Thickness="6" StartLineCap="Round" EndLineCap="Round" LineJoin="Round" />
+                    </GeometryDrawing.Pen>
+                </GeometryDrawing>
+                <GeometryDrawing Geometry="M35,31 L44,40 L52,30">
+                    <GeometryDrawing.Pen>
+                        <Pen Brush="#FFFFFF" Thickness="6" StartLineCap="Round" EndLineCap="Round" LineJoin="Round" />
+                    </GeometryDrawing.Pen>
+                </GeometryDrawing>
+                <GeometryDrawing Brush="#FFFFFF" Geometry="M7,43 A7,7 0 1 0 21,43 A7,7 0 1 0 7,43 Z" />
+                <GeometryDrawing Brush="#C8FFFFFF" Geometry="M24,45 A5.5,5.5 0 1 0 35,45 A5.5,5.5 0 1 0 24,45 Z" />
+            </DrawingGroup>
+        </DrawingImage.Drawing>
+    </DrawingImage>
+
+    <!-- 经 RD 网关：盾牌与穿过的箭头 -->
+    <DrawingImage x:Key="Id.RouteGateway">
+        <DrawingImage.Drawing>
+            <DrawingGroup>
+                <GeometryDrawing Brush="#00000000" Geometry="M0,0 H64 V64 H0 Z" />
+                <GeometryDrawing Brush="#33042F3A" Geometry="M34,8 L58,16 V34 C58,48 48,57 34,63 C20,57 10,48 10,34 V16 Z" />
+                <GeometryDrawing Brush="{StaticResource Id.Teal}" Geometry="M30,3 L54,11 V29 C54,43 44,53 30,59 C16,53 6,43 6,29 V11 Z" />
+                <GeometryDrawing Brush="#38FFFFFF" Geometry="M30,7 L50,14 V20 C35,15 22,18 10,26 V14 Z" />
+                <GeometryDrawing Geometry="M17,31 H42">
+                    <GeometryDrawing.Pen>
+                        <Pen Brush="#FFFFFF" Thickness="7" StartLineCap="Round" EndLineCap="Round" LineJoin="Round" />
+                    </GeometryDrawing.Pen>
+                </GeometryDrawing>
+                <GeometryDrawing Geometry="M33,21 L43,31 L33,41">
+                    <GeometryDrawing.Pen>
+                        <Pen Brush="#FFFFFF" Thickness="7" StartLineCap="Round" EndLineCap="Round" LineJoin="Round" />
+                    </GeometryDrawing.Pen>
+                </GeometryDrawing>
+            </DrawingGroup>
+        </DrawingImage.Drawing>
+    </DrawingImage>
+
+    <!-- 跳转主机不可用：警示三角 -->
+    <DrawingImage x:Key="Id.RouteBroken">
+        <DrawingImage.Drawing>
+            <DrawingGroup>
+                <GeometryDrawing Brush="#00000000" Geometry="M0,0 H64 V64 H0 Z" />
+                <GeometryDrawing Brush="#33461A00" Geometry="M34,10 C36,7 40,7 42,10 L62,50 C64,55 61,60 55,60 H19 C13,60 10,55 13,50 Z" />
+                <GeometryDrawing Brush="{StaticResource Id.Orange}" Geometry="M27,6 C29,2 35,2 37,6 L58,47 C60,51 58,56 52,56 H12 C6,56 4,51 6,47 Z" />
+                <GeometryDrawing Brush="#38FFFFFF" Geometry="M28,10 C30,7 34,7 36,10 L45,28 C34,26 25,28 17,34 Z" />
+                <GeometryDrawing Geometry="M32,20 V35">
+                    <GeometryDrawing.Pen>
+                        <Pen Brush="#FFFFFF" Thickness="7" StartLineCap="Round" EndLineCap="Round" LineJoin="Round" />
+                    </GeometryDrawing.Pen>
+                </GeometryDrawing>
+                <GeometryDrawing Brush="#FFFFFF" Geometry="M27.5,46 A4.5,4.5 0 1 0 36.5,46 A4.5,4.5 0 1 0 27.5,46 Z" />
+            </DrawingGroup>
+        </DrawingImage.Drawing>
+    </DrawingImage>
+
     <!-- ═══════════════ 凭据类型 ═══════════════ -->
 
     <!-- Windows 域账号：人物 + 身后的域（楼宇） -->
