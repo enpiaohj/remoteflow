@@ -246,7 +246,7 @@ public sealed partial class SshSession : ITerminalSession, IFileTransferSession,
 
         if (!string.IsNullOrWhiteSpace(Profile.Ssh.InitialCommand))
         {
-            SendInput(Profile.Ssh.InitialCommand + "\n");
+            SendInput(SshInitialCommand.ToTerminalInput(Profile.Ssh.InitialCommand));
         }
     }
 
