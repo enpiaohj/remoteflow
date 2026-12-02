@@ -96,15 +96,8 @@ public partial class ConnectionsPage : UserControl
     // 地址排第一：设备图标已能看出类型，地址却没有别处可看。
     // 阈值按各列在常见内容下的宽度（含 28 的列间距）累加估算，并经 1024 / 1600 / 1920 宽窗口截图核对。
 
-    /// <summary>(资源键前缀, 显示该列需要的最小列表宽度)。阈值按各列默认宽度估算。</summary>
-    private static readonly (string Key, double Threshold)[] AdaptiveColumns =
-    [
-        ("Host", 640),
-        ("Proto", 780),
-        ("Recent", 850),
-        ("Group", 1020),
-        ("Tags", 1220),
-    ];
+    /// <summary>次要列按优先级依次加入：只要加上它之后整行仍放得下就显示。名称、状态与操作始终保留。</summary>
+    private static readonly string[] AdaptiveColumns = ["Host", "Proto", "Recent", "Group", "Tags"];
 
     /// <summary>各列的 (默认宽度, 最小宽度, 最大宽度)。宽度含列间距，固定不随内容变化。</summary>
     internal static readonly IReadOnlyDictionary<string, (double Default, double Min, double Max)> ColumnSpecs =
@@ -112,11 +105,11 @@ public partial class ConnectionsPage : UserControl
         {
             ["Name"] = (230, 150, 640),
             ["Host"] = (200, 100, 560),
-            ["Proto"] = (120, 96, 300),
+            ["Proto"] = (108, 96, 300),
             ["Tags"] = (200, 80, 560),
             ["Group"] = (168, 80, 420),
             ["Presence"] = (104, 90, 300),
-            ["Recent"] = (100, 80, 260),
+            ["Recent"] = (92, 80, 260),
         };
 
     /// <summary>用户调整后的列宽；没有记录的列用默认值。</summary>
@@ -131,7 +124,7 @@ public partial class ConnectionsPage : UserControl
     private readonly Dictionary<string, double> _autoWidths = [];
 
     private static readonly IReadOnlyDictionary<string, double> AutoMaxWidths =
-        new Dictionary<string, double> { ["Name"] = 360, ["Host"] = 300, ["Group"] = 220 };
+        new Dictionary<string, double> { ["Name"] = 360, ["Host"] = 300, ["Group"] = 220, ["Tags"] = 320 };
 
     private double ColumnWidth(string key)
     {
@@ -178,6 +171,26 @@ public partial class ConnectionsPage : UserControl
         });
     }
 
+    /// <summary>
+    /// 一列内容的「典型最大宽度」：列表较短时取最大值；较长时取第 90 百分位，
+    /// 个别特别长的名称或地址不再把整列撑宽（超出部分显示省略号，悬停可看全文）。
+    /// </summary>
+    private static double Typical(List<double> widths)
+    {
+        if (widths.Count == 0)
+        {
+            return 0;
+        }
+
+        if (widths.Count < 20)
+        {
+            return widths.Max();
+        }
+
+        widths.Sort();
+        return widths[(int)Math.Ceiling(widths.Count * 0.9) - 1];
+    }
+
     private void RecomputeAutoWidths()
     {
         if (ViewModel is not { } vm)
@@ -196,20 +209,36 @@ public partial class ConnectionsPage : UserControl
                 : new FormattedText(text, System.Globalization.CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
                     face, size, Brushes.Black, dpi).WidthIncludingTrailingWhitespace;
 
-        double name = 0, host = 0, group = 0;
+        List<double> names = [], hosts = [], groups = [];
+        double tags = 0;
         foreach (var item in vm.Items)
         {
             // 名称列内：设备图标 28 + 间距 16 + 文字（+ 跳转标记）
-            name = Math.Max(name, Measure(item.Name, body, 12) + 44 + (item.HasRoute ? 24 : 0));
-            host = Math.Max(host, Measure(item.HostDisplay, mono, 11));
-            group = Math.Max(group, Measure(item.GroupName, body, 12));
+            names.Add(Measure(item.Name, body, 12) + 44 + (item.HasRoute ? 24 : 0));
+            hosts.Add(Measure(item.HostDisplay, mono, 11));
+            groups.Add(Measure(item.GroupName, body, 12));
+
+            // 标签胶囊：图标 + 文字 + 内边距（单个文字最宽 80）+ 胶囊间距；放不下的显示为「+N」
+            var tagWidth = 0d;
+            foreach (var tag in item.Tags)
+            {
+                tagWidth += Math.Min(Measure(tag.Name, body, 11), 80) + 32;
+            }
+
+            if (item.OverflowTagCount > 0)
+            {
+                tagWidth += Measure($"+{item.OverflowTagCount}", body, 12) + 8;
+            }
+
+            tags = Math.Max(tags, tagWidth);
         }
 
         if (vm.Items.Count > 0)
         {
-            _autoWidths["Name"] = Math.Ceiling(name + 12);
-            _autoWidths["Host"] = Math.Ceiling(host + 28 + 8);
-            _autoWidths["Group"] = Math.Ceiling(group + 28 + 8);
+            _autoWidths["Name"] = Math.Ceiling(Typical(names) + 12);
+            _autoWidths["Host"] = Math.Ceiling(Typical(hosts) + 28 + 8);
+            _autoWidths["Group"] = Math.Ceiling(Typical(groups) + 28 + 8);
+            _autoWidths["Tags"] = tags > 0 ? Math.Ceiling(tags + 28 + 8) : ColumnSpecs["Tags"].Min;
         }
 
         ApplyColumnLayout(_listWidth);
@@ -228,29 +257,27 @@ public partial class ConnectionsPage : UserControl
         => VisibleAdaptiveColumns(listWidth, null);
 
     /// <summary>
-    /// 按列表宽度决定显示哪些次要列。列加宽后占的位置更多，阈值相应上移：
-    /// 阈值是按默认宽度估算的，这里加上「名称、状态与已显示列」比默认宽出的部分。
+    /// 按列表宽度决定显示哪些次要列：名称、状态与操作列加上固定的尾部先占位，
+    /// 然后按优先级逐列加入各列的实际宽度（用户拖过的、按内容算出的或默认的），放不下就停。
     /// </summary>
     internal static IReadOnlyList<string> VisibleAdaptiveColumns(double listWidth, IReadOnlyDictionary<string, double>? widths)
     {
-        double Extra(string key)
+        double Width(string key)
         {
             var spec = ColumnSpecs[key];
-            var w = widths is not null && widths.TryGetValue(key, out var v) ? Math.Clamp(v, spec.Min, spec.Max) : spec.Default;
-            return w - spec.Default;
+            return widths is not null && widths.TryGetValue(key, out var v) ? Math.Clamp(v, spec.Min, spec.Max) : spec.Default;
         }
 
         var visible = new List<string>();
-        var extra = Extra("Name") + Extra("Presence");
-        foreach (var (key, threshold) in AdaptiveColumns)
+        var used = Width("Name") + Width("Presence") + FixedTailWidth;
+        foreach (var key in AdaptiveColumns)
         {
-            var withThis = extra + Extra(key);
-            if (listWidth - withThis < threshold)
+            if (used + Width(key) > listWidth)
             {
                 break;
             }
 
-            extra = withThis;
+            used += Width(key);
             visible.Add(key);
         }
 
@@ -263,12 +290,16 @@ public partial class ConnectionsPage : UserControl
     /// <summary>名称、操作按钮以外固定占用的宽度：四个 26 宽的操作列 + 滚动条与行内边距的余量 + 弹性列的最小宽度（行内“连接”按钮要放得下）。</summary>
     private const double FixedTailWidth = 4 * 26 + 24 + 64;
 
-    /// <summary>窗口有富余时，按权重把空位分给这些文字列（没被用户拖过的才分）；列有各自的放大上限。</summary>
+    /// <summary>窗口有富余时，把空位平均分给各列（没被用户拖过的才分），每列最多放大一点点，让字段之间的间距一致；仍有剩余的留在最右边。</summary>
     private static readonly (string Key, double Weight, double MaxExtra)[] FillColumns =
     [
-        ("Host", 1, 48),
-        ("Group", 1, 48),
-        ("Tags", 1, 120),
+        ("Name", 1, 20),
+        ("Host", 1, 20),
+        ("Proto", 1, 20),
+        ("Tags", 1, 20),
+        ("Group", 1, 20),
+        ("Presence", 1, 20),
+        ("Recent", 1, 20),
     ];
 
     private void ApplyColumnLayout(double listWidth)
@@ -277,7 +308,7 @@ public partial class ConnectionsPage : UserControl
         var narrow = listWidth < NarrowNameThreshold;
 
         var widths = new Dictionary<string, double> { ["Name"] = ColumnWidth("Name"), ["Presence"] = ColumnWidth("Presence") };
-        foreach (var (key, _) in AdaptiveColumns)
+        foreach (var key in AdaptiveColumns)
         {
             widths[key] = visible.Contains(key) ? ColumnWidth(key) : 0;
         }
@@ -311,7 +342,7 @@ public partial class ConnectionsPage : UserControl
         // 文字上限 = 列宽减去图标、间距与跳转标记的位置
         SetResource("ConnCol.NameMax", Math.Max(48d, widths["Name"] - 56));
 
-        foreach (var (key, _) in AdaptiveColumns)
+        foreach (var key in AdaptiveColumns)
         {
             var show = visible.Contains(key);
             SetResource($"ConnCol.{key}Vis", show ? Visibility.Visible : Visibility.Collapsed);
