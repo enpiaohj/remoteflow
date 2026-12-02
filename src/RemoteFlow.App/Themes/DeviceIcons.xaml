@@ -29,6 +29,29 @@
         <GradientStop Color="#56647C" Offset="1" />
     </LinearGradientBrush>
 
+    <LinearGradientBrush x:Key="DeviceIcon.Indigo" StartPoint="0,0" EndPoint="1,1">
+        <GradientStop Color="#8FA4FF" Offset="0" />
+        <GradientStop Color="#4A63DE" Offset="0.5" />
+        <GradientStop Color="#2B3FB0" Offset="1" />
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="DeviceIcon.Green" StartPoint="0,0" EndPoint="1,1">
+        <GradientStop Color="#5BE6A6" Offset="0" />
+        <GradientStop Color="#16A56A" Offset="0.55" />
+        <GradientStop Color="#0B7A4E" Offset="1" />
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="DeviceIcon.Night" StartPoint="0,0" EndPoint="1,1">
+        <GradientStop Color="#3C4B67" Offset="0" />
+        <GradientStop Color="#171E2D" Offset="1" />
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="DeviceIcon.ScreenIndigo" StartPoint="0,0" EndPoint="0,1">
+        <GradientStop Color="#F3F6FF" Offset="0" />
+        <GradientStop Color="#C4D2FF" Offset="1" />
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="DeviceIcon.ScreenPurple" StartPoint="0,0" EndPoint="0,1">
+        <GradientStop Color="#F8F3FF" Offset="0" />
+        <GradientStop Color="#DCCBFA" Offset="1" />
+    </LinearGradientBrush>
+
     <!-- Windows 电脑：四窗格 -->
     <DrawingImage x:Key="DeviceIcon.WindowsPc">
         <DrawingImage.Drawing>
@@ -242,15 +265,19 @@
         </DrawingImage.Drawing>
     </DrawingImage>
 
-    <!-- 协议徽章图标：白色单色矢量放在协议色小方块中，和设备主图标保持职责分离。 -->
+    <!-- 协议图标：与设备图标同一套 64×64 立体多色风格（右下阴影层、左上高光）。RDP 蓝紫显示器 + 双向箭头，SSH 绿色终端窗口，VNC 紫色显示器 + 指针。 -->
     <DrawingImage x:Key="ProtocolIcon.Rdp">
         <DrawingImage.Drawing>
             <DrawingGroup>
-                <GeometryDrawing Brush="{x:Null}">
-                    <GeometryDrawing.Geometry><RectangleGeometry Rect="7,9,50,36" RadiusX="5" RadiusY="5" /></GeometryDrawing.Geometry>
-                    <GeometryDrawing.Pen><Pen Brush="#FFFFFFFF" Thickness="5" LineJoin="Round" /></GeometryDrawing.Pen>
-                </GeometryDrawing>
-                <GeometryDrawing Brush="#FFFFFFFF" Geometry="M29,45 H35 V51 H45 V56 H19 V51 H29 Z" />
+                <GeometryDrawing Brush="#26001A5A"><GeometryDrawing.Geometry><RectangleGeometry Rect="5,10,56,40" RadiusX="8" RadiusY="8" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="{StaticResource DeviceIcon.Indigo}"><GeometryDrawing.Geometry><RectangleGeometry Rect="3,6,56,40" RadiusX="8" RadiusY="8" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="{StaticResource DeviceIcon.ScreenIndigo}"><GeometryDrawing.Geometry><RectangleGeometry Rect="8,11,46,28" RadiusX="4" RadiusY="4" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="#66FFFFFF" Geometry="M8,15 Q8,11 12,11 H33 L17,39 H12 Q8,39 8,35 Z" />
+                <GeometryDrawing Geometry="M15,21 H43 M38,16 L43,21 L38,26"><GeometryDrawing.Pen><Pen Brush="#2B3FB0" Thickness="3.2" StartLineCap="Round" EndLineCap="Round" LineJoin="Round" /></GeometryDrawing.Pen></GeometryDrawing>
+                <GeometryDrawing Geometry="M47,30 H19 M24,25 L19,30 L24,35"><GeometryDrawing.Pen><Pen Brush="#4A63DE" Thickness="3.2" StartLineCap="Round" EndLineCap="Round" LineJoin="Round" /></GeometryDrawing.Pen></GeometryDrawing>
+                <GeometryDrawing Brush="#FF3A4FC0" Geometry="M27,46 H35 V51 H27 Z" />
+                <GeometryDrawing Brush="#26001A5A"><GeometryDrawing.Geometry><RectangleGeometry Rect="14,54,34,5" RadiusX="2.5" RadiusY="2.5" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="{StaticResource DeviceIcon.Indigo}"><GeometryDrawing.Geometry><RectangleGeometry Rect="13,52,34,5" RadiusX="2.5" RadiusY="2.5" /></GeometryDrawing.Geometry></GeometryDrawing>
             </DrawingGroup>
         </DrawingImage.Drawing>
     </DrawingImage>
@@ -258,13 +285,16 @@
     <DrawingImage x:Key="ProtocolIcon.Ssh">
         <DrawingImage.Drawing>
             <DrawingGroup>
-                <GeometryDrawing Brush="{x:Null}">
-                    <GeometryDrawing.Geometry><RectangleGeometry Rect="7,8,50,48" RadiusX="6" RadiusY="6" /></GeometryDrawing.Geometry>
-                    <GeometryDrawing.Pen><Pen Brush="#FFFFFFFF" Thickness="5" LineJoin="Round" /></GeometryDrawing.Pen>
-                </GeometryDrawing>
-                <GeometryDrawing Brush="{x:Null}" Geometry="M17,23 L27,32 L17,41 M31,42 H46">
-                    <GeometryDrawing.Pen><Pen Brush="#FFFFFFFF" Thickness="5" StartLineCap="Round" EndLineCap="Round" LineJoin="Round" /></GeometryDrawing.Pen>
-                </GeometryDrawing>
+                <GeometryDrawing Brush="#26003A22"><GeometryDrawing.Geometry><RectangleGeometry Rect="5,11,56,48" RadiusX="9" RadiusY="9" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="{StaticResource DeviceIcon.Night}"><GeometryDrawing.Geometry><RectangleGeometry Rect="3,8,56,48" RadiusX="9" RadiusY="9" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="{StaticResource DeviceIcon.Green}" Geometry="M12,8 H50 A9,9 0 0 1 59,17 V23 H3 V17 A9,9 0 0 1 12,8 Z" />
+                <GeometryDrawing Brush="#66FFFFFF" Geometry="M12,9.5 H50 A7.5,7.5 0 0 1 57,15 H5 A7.5,7.5 0 0 1 12,9.5 Z" />
+                <GeometryDrawing Brush="#E6FFFFFF"><GeometryDrawing.Geometry><EllipseGeometry Center="11,15.5" RadiusX="2.2" RadiusY="2.2" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="#B3FFFFFF"><GeometryDrawing.Geometry><EllipseGeometry Center="18,15.5" RadiusX="2.2" RadiusY="2.2" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="#80FFFFFF"><GeometryDrawing.Geometry><EllipseGeometry Center="25,15.5" RadiusX="2.2" RadiusY="2.2" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="#12FFFFFF" Geometry="M3,23 H59 V33 C40,29 20,31 3,39 Z" />
+                <GeometryDrawing Geometry="M14,32 L24,39 L14,46"><GeometryDrawing.Pen><Pen Brush="#5BE6A6" Thickness="4.6" StartLineCap="Round" EndLineCap="Round" LineJoin="Round" /></GeometryDrawing.Pen></GeometryDrawing>
+                <GeometryDrawing Geometry="M30,47 H46"><GeometryDrawing.Pen><Pen Brush="#5BE6A6" Thickness="4.6" StartLineCap="Round" EndLineCap="Round" LineJoin="Round" /></GeometryDrawing.Pen></GeometryDrawing>
             </DrawingGroup>
         </DrawingImage.Drawing>
     </DrawingImage>
@@ -272,14 +302,16 @@
     <DrawingImage x:Key="ProtocolIcon.Vnc">
         <DrawingImage.Drawing>
             <DrawingGroup>
-                <GeometryDrawing Brush="{x:Null}">
-                    <GeometryDrawing.Geometry><RectangleGeometry Rect="8,10,48,34" RadiusX="5" RadiusY="5" /></GeometryDrawing.Geometry>
-                    <GeometryDrawing.Pen><Pen Brush="#FFFFFFFF" Thickness="5" LineJoin="Round" /></GeometryDrawing.Pen>
-                </GeometryDrawing>
-                <GeometryDrawing Brush="#FFFFFFFF" Geometry="M28,44 H36 V50 H46 V55 H18 V50 H28 Z" />
-                <GeometryDrawing Brush="{x:Null}" Geometry="M20,22 H44 M20,30 H37">
-                    <GeometryDrawing.Pen><Pen Brush="#FFFFFFFF" Thickness="3.5" StartLineCap="Round" EndLineCap="Round" /></GeometryDrawing.Pen>
-                </GeometryDrawing>
+                <GeometryDrawing Brush="#26260A5A"><GeometryDrawing.Geometry><RectangleGeometry Rect="5,10,56,40" RadiusX="8" RadiusY="8" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="{StaticResource DeviceIcon.Purple}"><GeometryDrawing.Geometry><RectangleGeometry Rect="3,6,56,40" RadiusX="8" RadiusY="8" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="{StaticResource DeviceIcon.ScreenPurple}"><GeometryDrawing.Geometry><RectangleGeometry Rect="8,11,46,28" RadiusX="4" RadiusY="4" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="#A56AF2" Geometry="M12,15 H50 V20 H12 Z" />
+                <GeometryDrawing Brush="#C9B0F5"><GeometryDrawing.Geometry><RectangleGeometry Rect="12,24,20,3.4" RadiusX="1.7" RadiusY="1.7" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="#C9B0F5"><GeometryDrawing.Geometry><RectangleGeometry Rect="12,30,28,3.4" RadiusX="1.7" RadiusY="1.7" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="#FF5A2AB0" Geometry="M27,46 H35 V51 H27 Z" />
+                <GeometryDrawing Brush="#26260A5A"><GeometryDrawing.Geometry><RectangleGeometry Rect="14,54,34,5" RadiusX="2.5" RadiusY="2.5" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="{StaticResource DeviceIcon.Purple}"><GeometryDrawing.Geometry><RectangleGeometry Rect="13,52,34,5" RadiusX="2.5" RadiusY="2.5" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="#FFFFFFFF" Geometry="M39,26 L39,50 L45,44.5 L49.5,54 L54,52 L49.5,43 L57,43 Z"><GeometryDrawing.Pen><Pen Brush="#FF4B2599" Thickness="2.4" LineJoin="Round" /></GeometryDrawing.Pen></GeometryDrawing>
             </DrawingGroup>
         </DrawingImage.Drawing>
     </DrawingImage>

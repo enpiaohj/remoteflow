@@ -272,18 +272,23 @@
                     </ContentControl.Style>
                 </ContentControl>
 
-                <!-- 快捷操作「连接」：常驻显示，省去双击 / 走详情面板。 -->
+                <!-- 快捷操作「连接」：鼠标指向该行时出现（键盘聚焦到按钮时也出现）；平时保留占位，列宽不跳动。
+                     其它行内按钮常驻显示。 -->
                 <StackPanel Grid.Column="8" Orientation="Horizontal" HorizontalAlignment="Right"
                             VerticalAlignment="Center" Margin="0,0,8,0">
                     <StackPanel.Style>
                         <Style TargetType="StackPanel">
-                            <Setter Property="Opacity" Value="1" />
-                            <Setter Property="IsHitTestVisible" Value="True" />
+                            <Setter Property="Opacity" Value="0" />
+                            <Setter Property="IsHitTestVisible" Value="False" />
                             <Style.Triggers>
                                 <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
                                     <Setter Property="Opacity" Value="1" />
                                     <Setter Property="IsHitTestVisible" Value="True" />
                                 </DataTrigger>
+                                <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                                    <Setter Property="Opacity" Value="1" />
+                                    <Setter Property="IsHitTestVisible" Value="True" />
+                                </Trigger>
                             </Style.Triggers>
                         </Style>
                     </StackPanel.Style>

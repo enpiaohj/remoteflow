@@ -164,7 +164,7 @@
                     <RadioButton Style="{StaticResource ProtocolOption}"
                                  IsChecked="{Binding Protocol, Converter={StaticResource EnumToBool}, ConverterParameter=Rdp, Mode=TwoWay}">
                         <StackPanel Orientation="Horizontal">
-                            <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.ProtocolRdp}" Width="16" Height="16" Fill="{DynamicResource Protocol.Rdp}" VerticalAlignment="Center" />
+                            <Image Style="{StaticResource DeviceIcon.Image}" Source="{StaticResource ProtocolIcon.Rdp}" Width="22" Height="22" VerticalAlignment="Center" />
                             <TextBlock Text="RDP" Margin="10,0,0,0" VerticalAlignment="Center" FontSize="13" />
                         </StackPanel>
                     </RadioButton>
@@ -172,7 +172,7 @@
                     <RadioButton Style="{StaticResource ProtocolOption}"
                                  IsChecked="{Binding Protocol, Converter={StaticResource EnumToBool}, ConverterParameter=Ssh, Mode=TwoWay}">
                         <StackPanel Orientation="Horizontal">
-                            <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.ProtocolSsh}" Width="16" Height="16" Fill="{DynamicResource Protocol.Ssh}" VerticalAlignment="Center" />
+                            <Image Style="{StaticResource DeviceIcon.Image}" Source="{StaticResource ProtocolIcon.Ssh}" Width="22" Height="22" VerticalAlignment="Center" />
                             <TextBlock Text="SSH" Margin="10,0,0,0" VerticalAlignment="Center" FontSize="13" />
                         </StackPanel>
                     </RadioButton>
@@ -180,7 +180,7 @@
                     <RadioButton Style="{StaticResource ProtocolOption}"
                                  IsChecked="{Binding Protocol, Converter={StaticResource EnumToBool}, ConverterParameter=Vnc, Mode=TwoWay}">
                         <StackPanel Orientation="Horizontal">
-                            <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.ProtocolVnc}" Width="16" Height="16" Fill="{DynamicResource Protocol.Vnc}" VerticalAlignment="Center" />
+                            <Image Style="{StaticResource DeviceIcon.Image}" Source="{StaticResource ProtocolIcon.Vnc}" Width="22" Height="22" VerticalAlignment="Center" />
                             <TextBlock Text="VNC" Margin="10,0,0,0" VerticalAlignment="Center" FontSize="13" />
                         </StackPanel>
                     </RadioButton>
