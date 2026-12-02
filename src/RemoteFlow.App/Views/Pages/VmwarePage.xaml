@@ -172,7 +172,7 @@
                 <TextBlock Text="虚拟化工作台" Style="{StaticResource Text.SectionTitle}" FontSize="16" />
                 <TextBlock Text="{Binding SummaryText}" Style="{StaticResource Text.Caption}"
                            VerticalAlignment="Center" Margin="12,0,0,0" />
-                <!-- 返回入口（来自工作台或会话） -->
+                <!-- 返回入口跟在页面名称（及统计）后面（来自工作台或会话时出现） -->
                 <Button Style="{StaticResource Page.BackChip}" />
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
@@ -215,7 +215,7 @@
                     <TextBlock Text="VMWARE · 虚拟化资源" Style="{StaticResource Text.Label}" HorizontalAlignment="Center" Margin="0,0,0,22" />
                     <Grid Width="80" Height="80" HorizontalAlignment="Center">
                         <Border CornerRadius="24" Background="{DynamicResource Brand.Default}" Opacity="{StaticResource IconTile.ColorBgOpacity}" />
-                        <ContentControl Style="{StaticResource Vmware.EmptyIcon}" Content="{StaticResource Ui.Server.Filled}" Width="36" Height="36" FontSize="36" />
+                        <Image Style="{StaticResource DeviceIcon.Image}" Source="{StaticResource DeviceIcon.EsxiHost}" Width="52" Height="52" />
                         <Border HorizontalAlignment="Right" VerticalAlignment="Bottom" Width="26" Height="26" CornerRadius="13"
                                 Background="{DynamicResource Bg.Workspace}" BorderBrush="{DynamicResource Stroke.Subtle}" BorderThickness="1">
                             <ContentControl Content="{StaticResource Ui.Add}" Foreground="{DynamicResource Brand.Default}" FontSize="14"
@@ -278,9 +278,8 @@
                                     <Grid Width="32" Height="32" VerticalAlignment="Center">
                                         <Border CornerRadius="{StaticResource Radius.Medium}" Background="{DynamicResource Brand.Default}"
                                                 Opacity="{StaticResource IconTile.ColorBgOpacity}" />
-                                        <ContentControl Content="{StaticResource Ui.Server.Filled}" FontSize="16"
-                                                        Foreground="{DynamicResource Brand.Default}"
-                                                        HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        <Image Style="{StaticResource DeviceIcon.Image}" Width="24" Height="24"
+                                               Source="{Binding IconKey, Converter={StaticResource KeyToImageSource}}" />
                                     </Grid>
                                     <StackPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center">
                                         <TextBlock Text="{Binding Name}" Style="{StaticResource Text.Body}" FontWeight="SemiBold"
@@ -462,7 +461,7 @@
                                       Visibility="{Binding ShowNoVms, Converter={StaticResource BoolToVisibility}}">
                             <Grid Margin="16,28">
                                 <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="320">
-                                    <ContentControl Style="{StaticResource Vmware.EmptyIcon}" Content="{StaticResource Ui.Server.Filled}" />
+                                    <Image Style="{StaticResource DeviceIcon.Image}" Source="{StaticResource DeviceIcon.EsxiHost}" Width="56" Height="56" />
                                     <TextBlock Text="来源已连接，暂无虚拟机" Style="{StaticResource Vmware.EmptyTitle}" />
                                     <TextBlock Text="此来源当前返回 0 台虚拟机。&#x0a;创建或注册虚拟机后，刷新即可查看。" Style="{StaticResource Vmware.EmptyDescription}" />
                                     <Button Style="{StaticResource Button.Secondary}" Content="刷新列表" Command="{Binding RefreshCommand}"
@@ -501,8 +500,7 @@
                                       Visibility="{Binding ShowLoadError, Converter={StaticResource BoolToVisibility}}">
                             <Grid Margin="16,28">
                                 <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="340">
-                                    <ContentControl Style="{StaticResource Vmware.EmptyIcon}" Content="{StaticResource Ui.Server.Filled}"
-                                                    Foreground="{DynamicResource Status.Warning}" />
+                                    <Image Style="{StaticResource DeviceIcon.Image}" Source="{StaticResource DeviceIcon.EsxiHost}" Width="56" Height="56" />
                                     <TextBlock Text="暂时无法读取虚拟机" Style="{StaticResource Vmware.EmptyTitle}" />
                                     <TextBlock Text="请检查网络、来源地址与登录凭据。&#x0a;可重试连接，或编辑来源后重新读取。" Style="{StaticResource Vmware.EmptyDescription}" />
                                     <WrapPanel HorizontalAlignment="Center" Margin="0,16,0,0">

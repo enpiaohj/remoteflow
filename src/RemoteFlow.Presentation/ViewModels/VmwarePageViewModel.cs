@@ -17,6 +17,7 @@ public sealed class VmwareSourceItemViewModel(VmwareSource source)
     public string Name => Source.Name;
     public string Address => Source.Port == 443 ? Source.Host : $"{Source.Host}:{Source.Port}";
     public string KindText => Source.Kind == VmwareSourceKind.VCenter ? "vCenter" : "ESXi 主机";
+    public string IconKey => Source.Kind == VmwareSourceKind.VCenter ? "DeviceIcon.VCenter" : "DeviceIcon.EsxiHost";
 }
 
 public enum VmwareStateFilter

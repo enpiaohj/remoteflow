@@ -142,6 +142,31 @@ public sealed class IconSizeConverter : IValueConverter
         => throw new NotSupportedException();
 }
 
+/// <summary>
+/// 页面标签的图标键（Ui.*，视图模型用它表示“哪个页面”）→ 立体彩色图标。
+/// </summary>
+public sealed class PageIconImageConverter : IValueConverter
+{
+    public static string ImageKey(string? iconKey) => iconKey switch
+    {
+        "Ui.Home" => "ResourceIcon.Home",
+        "Ui.Favorite" => "ResourceIcon.Favorites",
+        "Ui.Recent" => "ResourceIcon.Recent",
+        "Ui.Credential" => "Id.Credential",
+        "Ui.Server" => "DeviceIcon.VirtualMachine",
+        "Ui.Connect" => "ResourceIcon.Tunnel",
+        "Ui.Settings" => "ResourceIcon.Settings",
+        "Ui.Help" => "Id.Info",
+        _ => "ResourceIcon.AllDevices"
+    };
+
+    public object? Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
+        => System.Windows.Application.Current?.TryFindResource(ImageKey(value as string));
+
+    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
+        => throw new NotSupportedException();
+}
+
 /// <summary>后台代码取用 Ui.* 线性图标的统一入口（会话菜单、对话框级别图标等无法写在 XAML 的场景）。</summary>
 public static class UiIconResources
 {

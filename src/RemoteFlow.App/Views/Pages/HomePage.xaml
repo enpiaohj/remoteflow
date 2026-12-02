@@ -355,8 +355,8 @@
                 <TextBlock Style="{StaticResource Text.PageTitle}" VerticalAlignment="Center" Text="{Binding Greeting, Mode=OneWay}" />
                 <TextBlock Text="{Binding DateLine, Mode=OneWay}" Style="{StaticResource Text.Caption}"
                            Foreground="{DynamicResource Text.Tertiary}" Margin="14,4,0,0" VerticalAlignment="Center" />
-                <!-- 从会话切过来时：「← 返回 会话名」（与其它页面同一个入口） -->
-                <Button Style="{StaticResource Page.BackChip}" Margin="14,4,0,0" />
+                <!-- 返回入口跟在页面名称（及统计）后面（来自工作台或会话时出现） -->
+                <Button Style="{StaticResource Page.BackChip}" />
             </StackPanel>
             <!-- 标题栏右上已有同一个入口（Ctrl+K），有设备后不再重复；新用户首页仍给一个显眼的入口 -->
             <Button x:Name="QuickConnectButton" Grid.Column="1" Width="320" Height="34" Cursor="Hand"

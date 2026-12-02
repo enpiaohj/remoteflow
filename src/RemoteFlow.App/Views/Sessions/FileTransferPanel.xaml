@@ -87,8 +87,7 @@
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <Path Grid.Column="0" Style="{StaticResource UiIcon}" Width="18" Height="18"
-                  Data="{StaticResource Ui.FileTransfer}" Fill="{DynamicResource Brand.Default}" />
+            <Image Grid.Column="0" Style="{StaticResource DeviceIcon.Image}" Source="{StaticResource Id.Folder}" Width="20" Height="20" />
             <TextBlock Grid.Column="1" Text="{Binding Title}" Style="{StaticResource Text.Body}" FontWeight="SemiBold"
                        Margin="8,0,0,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
             <Border Grid.Column="2" Padding="7,2" CornerRadius="9" Margin="6,0,0,0" VerticalAlignment="Center"

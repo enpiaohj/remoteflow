@@ -441,7 +441,7 @@
                            VerticalAlignment="Center" />
                 <TextBlock Text="{Binding WorkbenchSubtitle}" FontSize="12"
                            Foreground="{DynamicResource Text.Tertiary}" VerticalAlignment="Center" Margin="10,1,0,0" />
-                <!-- 从会话切过来时：「← 返回 会话名」 -->
+                <!-- 返回入口跟在页面名称（及统计）后面（来自工作台或会话时出现） -->
                 <Button Style="{StaticResource Page.BackChip}" />
                 <!-- 分组浏览提示：来自左树的选择，一键退出 -->
                 <Border Background="{DynamicResource Bg.RowSelected}"

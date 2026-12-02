@@ -21,6 +21,8 @@ public sealed class DeviceIconResourceTests
         "DeviceIcon.Container",
         "DeviceIcon.CloudHost",
         "DeviceIcon.Display", // VNC 未指定设备类型时的通用显示器
+        "DeviceIcon.EsxiHost", // VMware 管理来源
+        "DeviceIcon.VCenter",
     ];
 
     private static readonly string[] ExpectedProtocolKeys =

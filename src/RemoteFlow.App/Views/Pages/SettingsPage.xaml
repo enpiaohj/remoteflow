@@ -121,7 +121,7 @@
 
         <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,16">
             <TextBlock Text="设置" Style="{StaticResource Text.PageTitle}" VerticalAlignment="Center" />
-            <!-- 从会话切过来时：「← 返回 会话名」 -->
+            <!-- 返回入口跟在页面名称（及统计）后面（来自工作台或会话时出现） -->
             <Button Style="{StaticResource Page.BackChip}" />
         </StackPanel>
 
@@ -1501,7 +1501,7 @@
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <Border Grid.Column="0" Style="{StaticResource IconTile.Background}" Background="{DynamicResource Bg.Subtle}">
-                                        <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.Download}" Width="20" Height="20" Fill="{DynamicResource Brand.Default}" HorizontalAlignment="Center" />
+                                        <Image Style="{StaticResource DeviceIcon.Image}" Source="{StaticResource Id.ConnectionData}" Width="26" Height="26" HorizontalAlignment="Center" />
                                     </Border>
                                     <StackPanel Grid.Column="1" Margin="14,0,0,0" VerticalAlignment="Center">
                                         <TextBlock Text="导入连接 CSV" Style="{StaticResource Text.Body}" FontWeight="SemiBold" />
@@ -1523,7 +1523,7 @@
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <Border Grid.Column="0" Style="{StaticResource IconTile.Background}" Background="{DynamicResource Bg.Subtle}">
-                                        <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.Download}" Width="20" Height="20" Fill="{DynamicResource Brand.Default}" HorizontalAlignment="Center" />
+                                        <Image Style="{StaticResource DeviceIcon.Image}" Source="{StaticResource ProtocolIcon.Ssh}" Width="26" Height="26" HorizontalAlignment="Center" />
                                     </Border>
                                     <StackPanel Grid.Column="1" Margin="14,0,0,0" VerticalAlignment="Center">
                                         <TextBlock Text="导入 SSH 配置" Style="{StaticResource Text.Body}" FontWeight="SemiBold" />
@@ -1545,7 +1545,7 @@
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <Border Grid.Column="0" Style="{StaticResource IconTile.Background}" Background="{DynamicResource Bg.Subtle}">
-                                        <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.Download}" Width="20" Height="20" Fill="{DynamicResource Brand.Default}" HorizontalAlignment="Center" />
+                                        <Image Style="{StaticResource DeviceIcon.Image}" Source="{StaticResource ProtocolIcon.Rdp}" Width="26" Height="26" HorizontalAlignment="Center" />
                                     </Border>
                                     <StackPanel Grid.Column="1" Margin="14,0,0,0" VerticalAlignment="Center">
                                         <TextBlock Text="导入 .rdp 文件" Style="{StaticResource Text.Body}" FontWeight="SemiBold" />
@@ -1567,7 +1567,7 @@
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <Border Grid.Column="0" Style="{StaticResource IconTile.Background}" Background="{DynamicResource Bg.Subtle}">
-                                        <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.Download}" Width="20" Height="20" Fill="{DynamicResource Brand.Default}" HorizontalAlignment="Center" />
+                                        <Image Style="{StaticResource DeviceIcon.Image}" Source="{StaticResource ProtocolIcon.Rdp}" Width="26" Height="26" HorizontalAlignment="Center" />
                                     </Border>
                                     <StackPanel Grid.Column="1" Margin="14,0,0,0" VerticalAlignment="Center">
                                         <TextBlock Text="导入远程桌面连接记录" Style="{StaticResource Text.Body}" FontWeight="SemiBold" />
@@ -1588,7 +1588,7 @@
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <Border Grid.Column="0" Style="{StaticResource IconTile.Background}" Background="{DynamicResource Bg.Subtle}">
-                                        <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.Upload}" Width="20" Height="20" Fill="{DynamicResource Brand.Default}" HorizontalAlignment="Center" />
+                                        <Image Style="{StaticResource DeviceIcon.Image}" Source="{StaticResource Id.ConnectionData}" Width="26" Height="26" HorizontalAlignment="Center" />
                                     </Border>
                                     <StackPanel Grid.Column="1" Margin="14,0,0,0" VerticalAlignment="Center">
                                         <TextBlock Text="导出连接 CSV" Style="{StaticResource Text.Body}" FontWeight="SemiBold" />
@@ -1616,7 +1616,7 @@
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <Border Grid.Column="0" Style="{StaticResource IconTile.Background}" Background="{DynamicResource Bg.Subtle}">
-                                        <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.Download}" Width="20" Height="20" Fill="{DynamicResource Status.Success}" HorizontalAlignment="Center" />
+                                        <Image Style="{StaticResource DeviceIcon.Image}" Source="{StaticResource Id.CredentialBackup}" Width="26" Height="26" HorizontalAlignment="Center" />
                                     </Border>
                                     <StackPanel Grid.Column="1" Margin="14,0,0,0" VerticalAlignment="Center">
                                         <TextBlock Text="导入 .rfbackup" Style="{StaticResource Text.Body}" FontWeight="SemiBold" />
@@ -1636,7 +1636,7 @@
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <Border Grid.Column="0" Style="{StaticResource IconTile.Background}" Background="{DynamicResource Bg.Subtle}">
-                                        <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.Upload}" Width="20" Height="20" Fill="{DynamicResource Status.Success}" HorizontalAlignment="Center" />
+                                        <Image Style="{StaticResource DeviceIcon.Image}" Source="{StaticResource Id.CredentialBackup}" Width="26" Height="26" HorizontalAlignment="Center" />
                                     </Border>
                                     <StackPanel Grid.Column="1" Margin="14,0,0,0" VerticalAlignment="Center">
                                         <TextBlock Text="导出 .rfbackup" Style="{StaticResource Text.Body}" FontWeight="SemiBold" />
@@ -1664,7 +1664,7 @@
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <Border Grid.Column="0" Style="{StaticResource IconTile.Background}" Background="{DynamicResource Bg.Subtle}">
-                                        <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.Folder}" Width="20" Height="20" Fill="{DynamicResource Text.Secondary}" HorizontalAlignment="Center" />
+                                        <Image Style="{StaticResource DeviceIcon.Image}" Source="{StaticResource Id.Folder}" Width="26" Height="26" HorizontalAlignment="Center" />
                                     </Border>
                                     <StackPanel Grid.Column="1" Margin="14,0,0,0" VerticalAlignment="Center">
                                         <TextBlock Text="数据存储位置" Style="{StaticResource Text.Body}" FontWeight="SemiBold" />
@@ -1685,7 +1685,7 @@
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <Border Grid.Column="0" Style="{StaticResource IconTile.Background}" Background="{DynamicResource Bg.Subtle}">
-                                        <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.ImportExport}" Width="20" Height="20" Fill="{DynamicResource Text.Secondary}" HorizontalAlignment="Center" />
+                                        <Image Style="{StaticResource DeviceIcon.Image}" Source="{StaticResource Id.ConnectionData}" Width="26" Height="26" HorizontalAlignment="Center" />
                                     </Border>
                                     <StackPanel Grid.Column="1" Margin="14,0,0,0" VerticalAlignment="Center">
                                         <TextBlock Text="打开日志目录" Style="{StaticResource Text.Body}" FontWeight="SemiBold" />
@@ -1704,7 +1704,7 @@
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
                                 <Border Grid.Column="0" Style="{StaticResource IconTile.Background}" Background="{DynamicResource Bg.Subtle}">
-                                    <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.Info}" Width="20" Height="20" Fill="{DynamicResource Text.Secondary}" HorizontalAlignment="Center" />
+                                    <Image Style="{StaticResource DeviceIcon.Image}" Source="{StaticResource Id.Info}" Width="26" Height="26" HorizontalAlignment="Center" />
                                 </Border>
                                 <StackPanel Grid.Column="1" Margin="14,0,12,0" VerticalAlignment="Center">
                                     <TextBlock Text="日志级别" Style="{StaticResource Text.Body}" FontWeight="SemiBold" />
@@ -1730,7 +1730,7 @@
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
                                 <Border Grid.Column="0" Style="{StaticResource IconTile.Background}" Background="{DynamicResource Bg.Subtle}">
-                                    <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.Database}" Width="20" Height="20" Fill="{DynamicResource Text.Secondary}" HorizontalAlignment="Center" />
+                                    <Image Style="{StaticResource DeviceIcon.Image}" Source="{StaticResource Id.AppData}" Width="26" Height="26" HorizontalAlignment="Center" />
                                 </Border>
                                 <StackPanel Grid.Column="1" Margin="14,0,12,0" VerticalAlignment="Center">
                                     <TextBlock Text="备份数据" Style="{StaticResource Text.Body}" FontWeight="SemiBold" />
@@ -1751,7 +1751,7 @@
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
                                 <Border Grid.Column="0" Style="{StaticResource IconTile.Background}" Background="{DynamicResource Bg.Subtle}">
-                                    <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.Delete}" Width="20" Height="20" Fill="{DynamicResource Status.Danger}" HorizontalAlignment="Center" />
+                                    <Image Style="{StaticResource DeviceIcon.Image}" Source="{StaticResource Id.History}" Width="26" Height="26" HorizontalAlignment="Center" />
                                 </Border>
                                 <StackPanel Grid.Column="1" Margin="14,0,12,0" VerticalAlignment="Center">
                                     <TextBlock Text="清理连接历史" Style="{StaticResource Text.Body}" FontWeight="SemiBold" />

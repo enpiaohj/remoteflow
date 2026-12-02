@@ -75,9 +75,7 @@
                     <Grid Width="44" Height="44" VerticalAlignment="Top">
                         <Border CornerRadius="{StaticResource Radius.Medium}" Background="{DynamicResource Brand.Default}"
                                 Opacity="{StaticResource IconTile.ColorBgOpacity}" />
-                        <ContentControl Content="{StaticResource Ui.Server.Filled}" FontSize="22"
-                                        Foreground="{DynamicResource Brand.Default}"
-                                        HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        <Image Style="{StaticResource DeviceIcon.Image}" Source="{StaticResource DeviceIcon.EsxiHost}" Width="32" Height="32" />
                     </Grid>
                     <StackPanel Grid.Column="1" Margin="14,0,0,0" VerticalAlignment="Center">
                         <TextBlock x:Name="TitleBar" Text="{Binding Title}" Style="{StaticResource Text.SectionTitle}" />

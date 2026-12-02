@@ -45,6 +45,7 @@
             </Grid.ColumnDefinitions>
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,16,0">
                 <TextBlock Text="反向隧道" Style="{StaticResource Text.SectionTitle}" FontSize="16" />
+                <!-- 返回入口跟在页面名称（及统计）后面（来自工作台或会话时出现） -->
                 <Button Style="{StaticResource Page.BackChip}" />
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal">

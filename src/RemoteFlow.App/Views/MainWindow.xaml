@@ -33,6 +33,7 @@
         <conv:NullToVisibilityConverter x:Key="NullToVisibility" />
         <conv:CountToVisibilityConverter x:Key="CountToVisibility" />
         <conv:ResourceKeyToBrushConverter x:Key="KeyToBrush" />
+        <conv:PageIconImageConverter x:Key="PageIconImage" />
         <conv:ColorStringToBrushConverter x:Key="ColorToBrush" />
         <conv:MaximizedPaddingConverter x:Key="MaximizedPadding" />
         <conv:EnumToBoolConverter x:Key="EnumToBool" />
@@ -301,17 +302,16 @@
             <Setter Property="shell:WindowChrome.IsHitTestVisibleInChrome" Value="True" />
         </Style>
 
-        <!-- 页面 Tab 图标（DataContext = PageTabViewModel）：常态线性、当前 Tab 填充并用品牌色 -->
-        <Style x:Key="Workspace.PageTabIcon" TargetType="Path" BasedOn="{StaticResource UiIcon}">
-            <Setter Property="Width" Value="16" />
-            <Setter Property="Height" Value="16" />
-            <Setter Property="Margin" Value="13,0" />
-            <Setter Property="Fill" Value="{DynamicResource Text.Secondary}" />
-            <Setter Property="Data" Value="{Binding IconKey, Converter={StaticResource UiIconGeometry}}" />
+        <!-- 页面 Tab 图标（DataContext = PageTabViewModel）：与连接资源栏、会话标签同一套立体图标；非当前页略淡 -->
+        <Style x:Key="Workspace.PageTabIcon" TargetType="Image" BasedOn="{StaticResource DeviceIcon.Image}">
+            <Setter Property="Width" Value="18" />
+            <Setter Property="Height" Value="18" />
+            <Setter Property="Margin" Value="12,0" />
+            <Setter Property="Opacity" Value="0.8" />
+            <Setter Property="Source" Value="{Binding IconKey, Converter={StaticResource PageIconImage}}" />
             <Style.Triggers>
                 <DataTrigger Binding="{Binding IsActive}" Value="True">
-                    <Setter Property="Fill" Value="{DynamicResource Brand.Default}" />
-                    <Setter Property="Data" Value="{Binding IconKey, Converter={StaticResource UiIconGeometry}, ConverterParameter=.Filled}" />
+                    <Setter Property="Opacity" Value="1" />
                 </DataTrigger>
             </Style.Triggers>
         </Style>
@@ -398,33 +398,11 @@
                             </ControlTemplate>
                         </Button.Template>
                     </Button>
-                    <!-- 更新提示：品牌色胶囊（图标 + 「新版本」+ 关闭；版本号在悬停提示里），出现时发光脉动 3 次后静止。
-                         单击主体直接做当前这一步（下载 → 重启；失败时重试）；右侧 ✕ 表示本次不更新；
-                         次要操作在右键菜单。主窗口里常驻、有文字、有颜色、不弹模态框抢焦点。 -->
-                    <Border x:Name="UpdateHintPill" Height="26" Margin="10,0,0,0" CornerRadius="13"
-                            Background="{DynamicResource Brand.Default}" SnapsToDevicePixels="True"
+                    <!-- 更新提示：浅底细边的小胶囊（箭头 + 「新版本」+ 关闭；版本号在悬停提示里），不发光不闪动，不抢注意力。
+                         单击主体直接做当前这一步（下载 → 重启；失败时重试）；右侧 ✕ 表示本次不更新；次要操作在右键菜单。 -->
+                    <Border x:Name="UpdateHintPill" Height="24" Margin="10,0,0,0" CornerRadius="12" SnapsToDevicePixels="True"
+                            Background="{DynamicResource Bg.Layer}" BorderBrush="{DynamicResource Stroke.Subtle}" BorderThickness="1"
                             Visibility="{Binding Update.ShowUpdateHint, Converter={StaticResource BoolToVisibility}, FallbackValue=Collapsed, TargetNullValue=Collapsed}">
-                        <Border.Effect>
-                            <DropShadowEffect Color="#3352CE" BlurRadius="0" ShadowDepth="0" Opacity="0" />
-                        </Border.Effect>
-                        <Border.Style>
-                            <Style TargetType="Border">
-                                <Style.Triggers>
-                                    <Trigger Property="IsVisible" Value="True">
-                                        <Trigger.EnterActions>
-                                            <BeginStoryboard>
-                                                <Storyboard RepeatBehavior="3x" AutoReverse="True">
-                                                    <DoubleAnimation Storyboard.TargetProperty="(UIElement.Effect).(DropShadowEffect.BlurRadius)"
-                                                                     From="0" To="16" Duration="0:0:0.7" />
-                                                    <DoubleAnimation Storyboard.TargetProperty="(UIElement.Effect).(DropShadowEffect.Opacity)"
-                                                                     From="0" To="0.85" Duration="0:0:0.7" />
-                                                </Storyboard>
-                                            </BeginStoryboard>
-                                        </Trigger.EnterActions>
-                                    </Trigger>
-                                </Style.Triggers>
-                            </Style>
-                        </Border.Style>
                         <StackPanel Orientation="Horizontal">
                             <Button x:Name="UpdateHintButton" Cursor="Hand" Focusable="False"
                                     ToolTip="{Binding Update.HintToolTip}"
@@ -434,21 +412,21 @@
                                     Command="{Binding Update.PrimaryHintCommand}">
                                 <Button.Template>
                                     <ControlTemplate TargetType="Button">
-                                        <Border x:Name="Hover" CornerRadius="13" Background="Transparent" Padding="10,0,10,0">
+                                        <Border x:Name="Hover" CornerRadius="11" Background="Transparent" Padding="9,0,9,0">
                                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                <Path Data="{StaticResource Ui.Download}" Style="{StaticResource UiIcon}"
-                                                      Width="13" Height="13" Margin="0,0,6,0"
-                                                      Fill="{DynamicResource Text.OnAccent}" VerticalAlignment="Center" />
-                                                <TextBlock Text="{Binding Update.HintLabel}" FontSize="12" FontWeight="SemiBold"
-                                                           Foreground="{DynamicResource Text.OnAccent}" VerticalAlignment="Center" />
+                                                <Path Data="M4,10 V1 M0.5,4.5 L4,1 L7.5,4.5" Width="8" Height="11" Margin="0,0,6,0"
+                                                      VerticalAlignment="Center" Stroke="{DynamicResource Brand.Default}" StrokeThickness="1.6"
+                                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+                                                <TextBlock Text="{Binding Update.HintLabel}" FontSize="11.5" VerticalAlignment="Center" Margin="0,0,0,1"
+                                                           Foreground="{DynamicResource Text.Secondary}" />
                                             </StackPanel>
                                         </Border>
                                         <ControlTemplate.Triggers>
                                             <Trigger Property="IsMouseOver" Value="True">
-                                                <Setter TargetName="Hover" Property="Background" Value="#24FFFFFF" />
+                                                <Setter TargetName="Hover" Property="Background" Value="{DynamicResource Brand.Subtle}" />
                                             </Trigger>
                                             <Trigger Property="IsPressed" Value="True">
-                                                <Setter TargetName="Hover" Property="Background" Value="#33000000" />
+                                                <Setter TargetName="Hover" Property="Background" Value="{DynamicResource Bg.Hover}" />
                                             </Trigger>
                                         </ControlTemplate.Triggers>
                                     </ControlTemplate>
@@ -473,16 +451,16 @@
                                         <Grid Background="Transparent">
                                             <!-- 与主体之间的细分隔线 -->
                                             <Rectangle Width="1" Height="14" HorizontalAlignment="Left"
-                                                       Fill="{DynamicResource Text.OnAccent}" Opacity="0.35" />
-                                            <Border x:Name="Hover" Width="20" Height="20" CornerRadius="10" Background="Transparent">
-                                                <Path Data="M 0,0 L 7,7 M 7,0 L 0,7" Stroke="{DynamicResource Text.OnAccent}"
+                                                       Fill="{DynamicResource Text.Tertiary}" Opacity="0.35" />
+                                            <Border x:Name="Hover" Width="18" Height="18" CornerRadius="9" Background="Transparent">
+                                                <Path Data="M 0,0 L 6,6 M 6,0 L 0,6" Stroke="{DynamicResource Text.Tertiary}"
                                                       StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
                                             </Border>
                                         </Grid>
                                         <ControlTemplate.Triggers>
                                             <Trigger Property="IsMouseOver" Value="True">
-                                                <Setter TargetName="Hover" Property="Background" Value="#33FFFFFF" />
+                                                <Setter TargetName="Hover" Property="Background" Value="{DynamicResource Bg.Hover}" />
                                             </Trigger>
                                         </ControlTemplate.Triggers>
                                     </ControlTemplate>
@@ -565,7 +543,7 @@
                                                              ToolTip="切换页面"
                                                              AutomationProperties.Name="{Binding Title}">
                                                     <StackPanel Orientation="Horizontal" Margin="12,0,8,0">
-                                                        <Path Style="{StaticResource Workspace.PageTabIcon}" Margin="0" />
+                                                        <Image Style="{StaticResource Workspace.PageTabIcon}" Margin="0" />
                                                         <TextBlock Text="{Binding Title}" Style="{StaticResource Workspace.TabTitle}"
                                                                    Margin="8,0,0,0" FontSize="13" FontWeight="SemiBold"
                                                                    VerticalAlignment="Center" />
@@ -721,7 +699,7 @@
                                                  AutomationProperties.Name="{Binding Title}">
                                         <!-- DockPanel 而非 StackPanel：本区块不放 StackPanel（见 CompactTabStrip_GivesSelectorRealWidth） -->
                                         <DockPanel LastChildFill="False" Margin="12,0,8,0">
-                                            <Path Style="{StaticResource Workspace.PageTabIcon}" Margin="0" />
+                                            <Image Style="{StaticResource Workspace.PageTabIcon}" Margin="0" />
                                             <TextBlock Text="{Binding Title}" Style="{StaticResource Workspace.TabTitle}"
                                                        Margin="8,0,0,0" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
                                             <Button Style="{StaticResource Workspace.PageMenuArrow}" Click="OnPageMenuArrowClick" />

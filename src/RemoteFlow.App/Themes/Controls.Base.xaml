@@ -942,16 +942,47 @@
          只显示最近的一个来处；没有可返回的地方时不显示。Alt+← / 鼠标侧键「后退」同效。
          绑定的是主窗口的 MainViewModel（BackLabel / GoBackCommand）。 -->
     <Style x:Key="Page.BackChip" TargetType="Button" BasedOn="{StaticResource Button.Subtle}">
-        <Setter Property="MinHeight" Value="26" />
-        <Setter Property="Padding" Value="8,0" />
-        <Setter Property="Margin" Value="12,0,0,0" />
+        <Setter Property="MinHeight" Value="28" />
+        <Setter Property="Height" Value="28" />
+        <Setter Property="Margin" Value="14,0,0,0" />
         <Setter Property="FontSize" Value="12" />
+        <Setter Property="Cursor" Value="Hand" />
         <Setter Property="VerticalAlignment" Value="Center" />
         <Setter Property="ToolTip" Value="返回（Alt+←）" />
-        <Setter Property="Content" Value="{Binding DataContext.BackLabel, RelativeSource={RelativeSource AncestorType=Window}}" />
+        <Setter Property="Content" Value="{Binding DataContext.BackText, RelativeSource={RelativeSource AncestorType=Window}}" />
         <Setter Property="AutomationProperties.Name" Value="{Binding DataContext.BackAutomationName, RelativeSource={RelativeSource AncestorType=Window}}" />
         <Setter Property="Command" Value="{Binding DataContext.GoBackCommand, RelativeSource={RelativeSource AncestorType=Window}}" />
         <Setter Property="Visibility" Value="{Binding DataContext.BackLabel, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource Controls.NullToVisibility}}" />
+        <!-- 浅底胶囊：返回箭头 + 目的地的同系立体图标 + 名称；指向时描边与淡色底提示可点 -->
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="Root" CornerRadius="14" BorderThickness="1" Padding="9,0,12,0"
+                            Background="{DynamicResource Bg.Layer}" BorderBrush="{DynamicResource Stroke.Subtle}">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Path Data="M5,0 L0,5 L5,10" Width="6" Height="11" VerticalAlignment="Center"
+                                  Stroke="{DynamicResource Brand.Default}" StrokeThickness="2"
+                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+                            <Image Width="18" Height="18" Margin="7,0,0,0" VerticalAlignment="Center"
+                                   RenderOptions.BitmapScalingMode="HighQuality"
+                                   Source="{Binding DataContext.BackIconKey, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource Controls.KeyToImageSource}}" />
+                            <TextBlock Text="{TemplateBinding Content}" Margin="6,0,0,1" FontWeight="SemiBold"
+                                       MaxWidth="220" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource Text.Primary}" />
+                        </StackPanel>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Root" Property="Background" Value="{DynamicResource Brand.Subtle}" />
+                            <Setter TargetName="Root" Property="BorderBrush" Value="{DynamicResource Brand.Default}" />
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Root" Property="Background" Value="{DynamicResource Bg.Hover}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
     </Style>
 
 </ResourceDictionary>

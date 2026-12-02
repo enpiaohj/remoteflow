@@ -353,6 +353,80 @@
         </DrawingImage.Drawing>
     </DrawingImage>
 
+    <!-- VMware 管理来源：双层机箱 + 角标（紫色虚拟机窗口＝ESXi 主机，青绿节点＝vCenter） -->
+    <DrawingImage x:Key="DeviceIcon.EsxiHost">
+        <DrawingImage.Drawing>
+            <DrawingGroup>
+                <GeometryDrawing Brush="#26001845"><GeometryDrawing.Geometry><RectangleGeometry Rect="6,10,42,16" RadiusX="5" RadiusY="5" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="{StaticResource DeviceIcon.BlueDark}"><GeometryDrawing.Geometry><RectangleGeometry Rect="4,7,42,16" RadiusX="4.5" RadiusY="4.5" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="#667FCDFB" Geometry="M8,9 H42 V11 H8 Z" />
+                <GeometryDrawing Brush="#59D1FF"><GeometryDrawing.Geometry><EllipseGeometry Center="11,17" RadiusX="2" RadiusY="2" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="#36D48A"><GeometryDrawing.Geometry><EllipseGeometry Center="18,17" RadiusX="2" RadiusY="2" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="#99FFFFFF" Geometry="M25,16 H39 V18 H25 Z" />
+                <GeometryDrawing Brush="#26001845"><GeometryDrawing.Geometry><RectangleGeometry Rect="6,29,42,16" RadiusX="5" RadiusY="5" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="{StaticResource DeviceIcon.BlueDark}"><GeometryDrawing.Geometry><RectangleGeometry Rect="4,26,42,16" RadiusX="4.5" RadiusY="4.5" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="#667FCDFB" Geometry="M8,28 H42 V30 H8 Z" />
+                <GeometryDrawing Brush="#59D1FF"><GeometryDrawing.Geometry><EllipseGeometry Center="11,36" RadiusX="2" RadiusY="2" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="#36D48A"><GeometryDrawing.Geometry><EllipseGeometry Center="18,36" RadiusX="2" RadiusY="2" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="#99FFFFFF" Geometry="M25,35 H39 V37 H25 Z" />
+                <GeometryDrawing Brush="#26260A5A"><GeometryDrawing.Geometry><RectangleGeometry Rect="30,34,32,28" RadiusX="8" RadiusY="8" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="{StaticResource DeviceIcon.Purple}"><GeometryDrawing.Geometry><RectangleGeometry Rect="28,31,32,28" RadiusX="8" RadiusY="8" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="#80FFFFFF"><GeometryDrawing.Geometry><RectangleGeometry Rect="34,37,15,12" RadiusX="2.5" RadiusY="2.5" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="#FFFFFFFF"><GeometryDrawing.Geometry><RectangleGeometry Rect="40,42,15,12" RadiusX="2.5" RadiusY="2.5" /></GeometryDrawing.Geometry></GeometryDrawing>
+            </DrawingGroup>
+        </DrawingImage.Drawing>
+    </DrawingImage>
+
+    <DrawingImage x:Key="DeviceIcon.VCenter">
+        <DrawingImage.Drawing>
+            <DrawingGroup>
+                <GeometryDrawing Brush="#26001845"><GeometryDrawing.Geometry><RectangleGeometry Rect="6,10,42,16" RadiusX="5" RadiusY="5" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="{StaticResource DeviceIcon.BlueDark}"><GeometryDrawing.Geometry><RectangleGeometry Rect="4,7,42,16" RadiusX="4.5" RadiusY="4.5" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="#667FCDFB" Geometry="M8,9 H42 V11 H8 Z" />
+                <GeometryDrawing Brush="#59D1FF"><GeometryDrawing.Geometry><EllipseGeometry Center="11,17" RadiusX="2" RadiusY="2" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="#36D48A"><GeometryDrawing.Geometry><EllipseGeometry Center="18,17" RadiusX="2" RadiusY="2" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="#99FFFFFF" Geometry="M25,16 H39 V18 H25 Z" />
+                <GeometryDrawing Brush="#26001845"><GeometryDrawing.Geometry><RectangleGeometry Rect="6,29,42,16" RadiusX="5" RadiusY="5" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="{StaticResource DeviceIcon.BlueDark}"><GeometryDrawing.Geometry><RectangleGeometry Rect="4,26,42,16" RadiusX="4.5" RadiusY="4.5" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="#667FCDFB" Geometry="M8,28 H42 V30 H8 Z" />
+                <GeometryDrawing Brush="#59D1FF"><GeometryDrawing.Geometry><EllipseGeometry Center="11,36" RadiusX="2" RadiusY="2" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="#36D48A"><GeometryDrawing.Geometry><EllipseGeometry Center="18,36" RadiusX="2" RadiusY="2" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="#99FFFFFF" Geometry="M25,35 H39 V37 H25 Z" />
+                <GeometryDrawing Brush="#26003A3A"><GeometryDrawing.Geometry><RectangleGeometry Rect="30,34,32,28" RadiusX="8" RadiusY="8" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="{StaticResource DeviceIcon.Teal}"><GeometryDrawing.Geometry><RectangleGeometry Rect="28,31,32,28" RadiusX="8" RadiusY="8" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Geometry="M44,39 L36,51 H52 Z"><GeometryDrawing.Pen><Pen Brush="#CCFFFFFF" Thickness="2.4" LineJoin="Round" /></GeometryDrawing.Pen></GeometryDrawing>
+                <GeometryDrawing Brush="#FFFFFF"><GeometryDrawing.Geometry><EllipseGeometry Center="44,39" RadiusX="4" RadiusY="4" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="#FFFFFF"><GeometryDrawing.Geometry><EllipseGeometry Center="36,51" RadiusX="4" RadiusY="4" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="#FFFFFF"><GeometryDrawing.Geometry><EllipseGeometry Center="52,51" RadiusX="4" RadiusY="4" /></GeometryDrawing.Geometry></GeometryDrawing>
+            </DrawingGroup>
+        </DrawingImage.Drawing>
+    </DrawingImage>
+
+    <!-- 页面标签：首页与设置（其余页面复用连接资源、设备与身份图标） -->
+    <DrawingImage x:Key="ResourceIcon.Home">
+        <DrawingImage.Drawing>
+            <DrawingGroup>
+                <GeometryDrawing Brush="#26001A5A" Geometry="M6,34 L33,11 L60,34 L54,34 V58 H12 V34 Z" />
+                <GeometryDrawing Brush="{StaticResource DeviceIcon.Blue}" Geometry="M10,28 H54 V55 Q54,57 52,57 H12 Q10,57 10,55 Z" />
+                <GeometryDrawing Brush="{StaticResource DeviceIcon.Red}" Geometry="M32,5 L62,31 Q63,33 61,33 H3 Q1,33 2,31 Z" />
+                <GeometryDrawing Brush="#55FFFFFF" Geometry="M32,9 L55,29 H46 L32,16 L15,31 H8 Z" />
+                <GeometryDrawing Brush="#FFF4F8FF"><GeometryDrawing.Geometry><RectangleGeometry Rect="25,38,14,19" RadiusX="3" RadiusY="3" /></GeometryDrawing.Geometry></GeometryDrawing>
+            </DrawingGroup>
+        </DrawingImage.Drawing>
+    </DrawingImage>
+
+    <DrawingImage x:Key="ResourceIcon.Settings">
+        <DrawingImage.Drawing>
+            <DrawingGroup>
+                <GeometryDrawing Brush="#26001839" Geometry="M34,13 A21,21 0 1 0 34.1,13 Z" />
+                <GeometryDrawing Brush="{StaticResource DeviceIcon.Silver}" Geometry="M27,4 H37 L38,14 H26 Z M27,60 H37 L38,50 H26 Z M4,27 V37 L14,38 V26 Z M60,27 V37 L50,38 V26 Z M9,16 L16,9 L24,16 L16,24 Z M48,55 L55,48 L48,40 L40,48 Z M48,9 L55,16 L48,24 L40,16 Z M9,48 L16,55 L24,48 L16,40 Z" />
+                <GeometryDrawing Brush="{StaticResource DeviceIcon.Silver}" Geometry="M32,11 A21,21 0 1 0 32.1,11 Z" />
+                <GeometryDrawing Brush="#4DFFFFFF" Geometry="M32,14 C42,14 49,21 51,28 C40,22 24,22 13,29 C15,21 22,14 32,14 Z" />
+                <GeometryDrawing Brush="#FFF4F7FB" Geometry="M32,23 A9,9 0 1 0 32.1,23 Z" />
+            </DrawingGroup>
+        </DrawingImage.Drawing>
+    </DrawingImage>
+
     <!-- 连接资源智能视图：专用矢量图标，不借用单一设备或字体字符。 -->
     <DrawingImage x:Key="ResourceIcon.AllDevices">
         <DrawingImage.Drawing>

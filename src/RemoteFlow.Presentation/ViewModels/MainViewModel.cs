@@ -499,6 +499,19 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         : CanReturnToSession ? $"← {ReturnTabLabel}"
         : null;
 
+    /// <summary>返回入口上的文字（箭头由界面画成图标，不放在文字里）。</summary>
+    public string? BackText => BackLabel?.TrimStart('←', ' ');
+
+    /// <summary>返回入口上的图标：回页面时用该页面的图标，回会话时用那台设备的图标。</summary>
+    public string? BackIconKey => BackGoesToPage
+        ? ReturnPage == NavigationPage.Home ? "ResourceIcon.Home" : "ResourceIcon.AllDevices"
+        : ReturnTab switch
+        {
+            SessionTabViewModel session => session.DeviceIconKey,
+            FileTransferTabViewModel transfer => transfer.DeviceIconKey,
+            _ => "ResourceIcon.AllDevices"
+        };
+
     /// <summary>「返回」入口的读屏名称（不带箭头）。</summary>
     public string? BackAutomationName => BackGoesToPage ? $"返回{ReturnPageTitle}"
         : CanReturnToSession ? ReturnTabLabel
@@ -507,6 +520,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private void RaiseBackChanged()
     {
         OnPropertyChanged(nameof(BackLabel));
+        OnPropertyChanged(nameof(BackText));
+        OnPropertyChanged(nameof(BackIconKey));
         OnPropertyChanged(nameof(BackAutomationName));
         GoBackCommand.NotifyCanExecuteChanged();
     }
