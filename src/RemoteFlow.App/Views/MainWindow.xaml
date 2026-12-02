@@ -398,13 +398,12 @@
                             </ControlTemplate>
                         </Button.Template>
                     </Button>
-                    <!-- 更新提示：标题栏里只放一个扁平的绿色下载图标（版本号在悬停提示里），不抢注意力；
-                         下载中 / 可重启 / 失败这些需要说明的状态才在图标旁带一行小字。
-                         单击直接做当前这一步（下载 → 重启；失败时重试）；“本次不提示”等次要操作在右键菜单。 -->
-                    <Border x:Name="UpdateHintPill" Height="28" Margin="6,0,0,0" Background="Transparent"
-                            Visibility="{Binding Update.ShowUpdateHint, Converter={StaticResource BoolToVisibility}, FallbackValue=Collapsed, TargetNullValue=Collapsed}">
-                        <StackPanel Orientation="Horizontal">
-                            <Button x:Name="UpdateHintButton" Cursor="Hand" Focusable="False"
+                    <!-- 更新提示：淡色底、细同色描边的小胶囊（上箭头 + 「新版本」，版本号在悬停提示里），指向时填成实色；
+                         指向时右上角出现小 ✕（本次不提示）。不发光不闪动。
+                         单击直接做当前这一步（下载 → 重启；失败时重试）；次要操作在右键菜单。 -->
+                    <Grid x:Name="UpdateHintPill" Margin="8,0,2,0" VerticalAlignment="Center" Background="Transparent"
+                          Visibility="{Binding Update.ShowUpdateHint, Converter={StaticResource BoolToVisibility}, FallbackValue=Collapsed, TargetNullValue=Collapsed}">
+                        <Button x:Name="UpdateHintButton" Cursor="Hand" Focusable="False"
                                     ToolTip="{Binding Update.HintToolTip}"
                                     AutomationProperties.Name="软件更新"
                                     AutomationProperties.HelpText="{Binding Update.HintLabel}"
@@ -412,27 +411,26 @@
                                     Command="{Binding Update.PrimaryHintCommand}">
                                 <Button.Template>
                                     <ControlTemplate TargetType="Button">
-                                        <Border x:Name="Hover" CornerRadius="8" Background="Transparent" Padding="5,0" Height="28">
-                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.Download}" Width="15" Height="15"
-                                                      Fill="{DynamicResource Status.Success}" VerticalAlignment="Center" />
-                                                <TextBlock Text="{Binding Update.HintLabel}" FontSize="11.5" VerticalAlignment="Center" Margin="6,0,2,1">
-                                                    <TextBlock.Style>
-                                                        <Style TargetType="TextBlock">
-                                                            <Setter Property="Foreground" Value="{DynamicResource Text.Secondary}" />
-                                                            <Style.Triggers>
-                                                                <DataTrigger Binding="{Binding Update.HintLabel}" Value="新版本">
-                                                                    <Setter Property="Visibility" Value="Collapsed" />
-                                                                </DataTrigger>
-                                                            </Style.Triggers>
-                                                        </Style>
-                                                    </TextBlock.Style>
-                                                </TextBlock>
+                                        <Grid Height="22">
+                                            <Border x:Name="Fill" CornerRadius="11" Background="{DynamicResource Brand.Subtle}" />
+                                            <Border x:Name="Ring" CornerRadius="11" BorderThickness="1" Opacity="0.35"
+                                                    BorderBrush="{DynamicResource Brand.Default}" />
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,10,0">
+                                                <Path x:Name="Arrow" Data="M4,10.5 V1 M0.5,4.5 L4,1 L7.5,4.5" Width="9" Height="11.5" Margin="0,0,5,0"
+                                                      VerticalAlignment="Center" Stroke="{DynamicResource Brand.Default}" StrokeThickness="1.7"
+                                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+                                                <TextBlock x:Name="Label" Text="{Binding Update.HintLabel}" FontSize="11.5" FontWeight="SemiBold"
+                                                           VerticalAlignment="Center" Margin="0,0,0,1" Foreground="{DynamicResource Brand.Default}" />
                                             </StackPanel>
-                                        </Border>
+                                        </Grid>
                                         <ControlTemplate.Triggers>
                                             <Trigger Property="IsMouseOver" Value="True">
-                                                <Setter TargetName="Hover" Property="Background" Value="{DynamicResource Bg.Hover}" />
+                                                <Setter TargetName="Fill" Property="Background" Value="{DynamicResource Brand.Default}" />
+                                                <Setter TargetName="Arrow" Property="Stroke" Value="{DynamicResource Text.OnAccent}" />
+                                                <Setter TargetName="Label" Property="Foreground" Value="{DynamicResource Text.OnAccent}" />
+                                            </Trigger>
+                                            <Trigger Property="IsPressed" Value="True">
+                                                <Setter TargetName="Fill" Property="Background" Value="{DynamicResource Brand.Pressed}" />
                                             </Trigger>
                                         </ControlTemplate.Triggers>
                                     </ControlTemplate>
@@ -447,9 +445,43 @@
                                                   Visibility="{Binding CanDismissHint, Converter={StaticResource BoolToVisibility}}" />
                                     </ContextMenu>
                                 </Button.ContextMenu>
+                        </Button>
+                        <!-- 右上角的 ✕：只在指向提示时出现 -->
+                        <Grid HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-6,-5,0"
+                              Visibility="{Binding Update.CanDismissHint, Converter={StaticResource BoolToVisibility}, FallbackValue=Collapsed}">
+                            <Button Width="14" Height="14" Cursor="Hand" Focusable="False"
+                                    ToolTip="本次不提示（下次启动时再提示）"
+                                    AutomationProperties.Name="本次不更新"
+                                    shell:WindowChrome.IsHitTestVisibleInChrome="True"
+                                    Command="{Binding Update.DismissUpdateHintCommand}">
+                                <Button.Style>
+                                    <Style TargetType="Button">
+                                        <Setter Property="Opacity" Value="0" />
+                                        <Setter Property="IsHitTestVisible" Value="False" />
+                                        <Setter Property="Template">
+                                            <Setter.Value>
+                                                <ControlTemplate TargetType="Button">
+                                                    <Border CornerRadius="7" Background="{DynamicResource Bg.Popup}"
+                                                            BorderThickness="1" BorderBrush="{DynamicResource Stroke.Default}">
+                                                        <Path Data="M0,0 L5,5 M5,0 L0,5" Width="5" Height="5"
+                                                              HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                              Stroke="{DynamicResource Text.Secondary}" StrokeThickness="1.2"
+                                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                                    </Border>
+                                                </ControlTemplate>
+                                            </Setter.Value>
+                                        </Setter>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsMouseOver, ElementName=UpdateHintPill}" Value="True">
+                                                <Setter Property="Opacity" Value="1" />
+                                                <Setter Property="IsHitTestVisible" Value="True" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Button.Style>
                             </Button>
-                        </StackPanel>
-                    </Border>
+                        </Grid>
+                    </Grid>
                 </StackPanel>
 
 
