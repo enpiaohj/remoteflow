@@ -16,12 +16,15 @@ namespace RemoteFlow.App.Views.Dialogs;
 /// </summary>
 public partial class CredentialEditorDialog : Window
 {
+    private readonly DiscardChangesGuard _discardGuard;
+
     private readonly CredentialEditorViewModel _viewModel;
 
     public CredentialEditorDialog(CredentialEditorViewModel viewModel)
     {
         InitializeComponent();
         WindowBackdrop.PrepareDialog(this);
+        _discardGuard = DiscardChangesGuard.Attach(this, () => OnCancelClick(this, new RoutedEventArgs()));
 
         _viewModel = viewModel;
         DataContext = viewModel;
@@ -100,6 +103,12 @@ public partial class CredentialEditorDialog : Window
 
     private void OnCancelClick(object sender, RoutedEventArgs e)
     {
+        // 先确认再清空密码框：选“继续编辑”时输入的内容要保留。
+        if (!_discardGuard.ConfirmDiscard())
+        {
+            return;
+        }
+
         PasswordInput.Clear();
         PasswordReveal.Clear();
         DialogResult = false;

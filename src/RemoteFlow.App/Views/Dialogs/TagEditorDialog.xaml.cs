@@ -13,6 +13,8 @@ namespace RemoteFlow.App.Views.Dialogs;
 /// <summary>新建 / 编辑标签的小对话框——名称、颜色（预设色板 + 自定义 Hex）、可选描述。</summary>
 public partial class TagEditorDialog : Window, INotifyPropertyChanged
 {
+    private readonly DiscardChangesGuard _discardGuard;
+
     /// <summary>预设色板，覆盖常见的标签语义色，同时给一个可以随手点的选项。</summary>
     private static readonly string[] PresetColors =
     [
@@ -32,6 +34,7 @@ public partial class TagEditorDialog : Window, INotifyPropertyChanged
     {
         InitializeComponent();
         WindowBackdrop.PrepareDialog(this);
+        _discardGuard = DiscardChangesGuard.Attach(this, () => OnCancelClick(this, new RoutedEventArgs()));
 
         IconOptions = TagIconCatalog.All;
         SelectedIcon = IconOptions.FirstOrDefault(x => x.Key == TagIconCatalog.Normalize(prompt.InitialIcon))
@@ -217,6 +220,11 @@ public partial class TagEditorDialog : Window, INotifyPropertyChanged
 
     private void OnCancelClick(object sender, RoutedEventArgs e)
     {
+        if (!_discardGuard.ConfirmDiscard())
+        {
+            return;
+        }
+
         DialogResult = false;
         Close();
     }

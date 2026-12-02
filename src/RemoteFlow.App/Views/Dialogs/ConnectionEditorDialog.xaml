@@ -144,7 +144,6 @@
                         Content="{StaticResource Ui.Close}"
                         HorizontalAlignment="Right"
                         Margin="0,0,12,0"
-                        IsCancel="True"
                         Click="OnCancelClick"
                         FocusVisualStyle="{x:Null}" />
             </Grid>
@@ -831,7 +830,7 @@
                     <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right">
                         <!-- 按钮模板自带键盘焦点蓝环（IsKeyboardFocused），这里关掉系统默认虚线即可 -->
                         <Button Style="{StaticResource Button.Secondary}" Content="取消"
-                                IsCancel="True" Click="OnCancelClick"
+                                Click="OnCancelClick"
                                 FocusVisualStyle="{x:Null}" />
                         <Button Style="{StaticResource Button.Secondary}" Content="保存"
                                 Margin="8,0,0,0" Click="OnSaveClick"

@@ -11,6 +11,8 @@ namespace RemoteFlow.App.Views.Dialogs;
 /// </summary>
 public partial class ConnectionEditorDialog : Window
 {
+    private readonly DiscardChangesGuard _discardGuard;
+
     private readonly ConnectionEditorViewModel _viewModel;
     private readonly Func<Task<IReadOnlyList<Tag>>> _manageTags;
 
@@ -23,6 +25,7 @@ public partial class ConnectionEditorDialog : Window
     {
         InitializeComponent();
         WindowBackdrop.PrepareDialog(this);
+        _discardGuard = DiscardChangesGuard.Attach(this, () => OnCancelClick(this, new RoutedEventArgs()));
 
         _viewModel = viewModel;
         _manageTags = manageTags;
@@ -104,6 +107,11 @@ public partial class ConnectionEditorDialog : Window
 
     private void OnCancelClick(object sender, RoutedEventArgs e)
     {
+        if (!_discardGuard.ConfirmDiscard())
+        {
+            return;
+        }
+
         DialogResult = false;
         Close();
     }

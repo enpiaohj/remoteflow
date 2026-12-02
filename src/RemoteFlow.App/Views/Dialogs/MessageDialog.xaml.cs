@@ -58,10 +58,14 @@ public partial class MessageDialog : Window
 
     /// <summary>显示确认对话框，返回用户是否确认。</summary>
     public static bool ShowConfirm(
-        Window? owner, string title, string message, string confirmText, bool isDanger)
+        Window? owner, string title, string message, string confirmText, bool isDanger, string? cancelText = null)
     {
         var dialog = Create(owner, title, message, isDanger ? DialogKind.Warning : DialogKind.Info);
         dialog.ConfirmButton.Content = confirmText;
+        if (cancelText is not null)
+        {
+            dialog.CancelButton.Content = cancelText;
+        }
 
         if (isDanger)
         {

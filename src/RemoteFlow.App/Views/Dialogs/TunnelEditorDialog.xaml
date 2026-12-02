@@ -146,7 +146,7 @@
                                Foreground="{DynamicResource Status.Danger}"
                                Visibility="{Binding HasValidationMessage, Converter={StaticResource BoolToVisibility}}" />
                     <StackPanel Grid.Column="1" Orientation="Horizontal">
-                        <Button Style="{StaticResource Button.Secondary}" Content="取消" IsCancel="True" Click="OnCancelClick" />
+                        <Button Style="{StaticResource Button.Secondary}" Content="取消" Click="OnCancelClick" />
                         <Button Style="{StaticResource Button.Primary}" Content="保存" IsDefault="True" MinWidth="88" Margin="8,0,0,0" Click="OnSaveClick" />
                     </StackPanel>
                 </Grid>

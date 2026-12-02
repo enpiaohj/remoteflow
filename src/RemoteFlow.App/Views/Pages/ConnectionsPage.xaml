@@ -270,13 +270,13 @@
                     </ContentControl.Style>
                 </ContentControl>
 
-                <!-- 悬停快捷操作：鼠标移到行上时在弹性列里就地浮出「连接」，省去双击 / 走详情面板。 -->
+                <!-- 快捷操作「连接」：常驻显示，省去双击 / 走详情面板。 -->
                 <StackPanel Grid.Column="8" Orientation="Horizontal" HorizontalAlignment="Right"
                             VerticalAlignment="Center" Margin="0,0,8,0">
                     <StackPanel.Style>
                         <Style TargetType="StackPanel">
-                            <Setter Property="Opacity" Value="0" />
-                            <Setter Property="IsHitTestVisible" Value="False" />
+                            <Setter Property="Opacity" Value="1" />
+                            <Setter Property="IsHitTestVisible" Value="True" />
                             <Style.Triggers>
                                 <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
                                     <Setter Property="Opacity" Value="1" />
@@ -296,13 +296,13 @@
                     <TextBlock Text="{Binding LastConnectedCompact}" Style="{StaticResource Text.Caption}" />
                 </StackPanel>
 
-                <!-- 行内快捷入口「编辑 / 文件传输」：悬停或选中时才出现（每行常驻图标太吵）；
+                <!-- 行内快捷入口「编辑 / 文件传输」：常驻显示（藏起来用着不方便）；
                      VNC 没有文件传输通道，按钮由命令 CanExecute 置灰，提示给出原因。 -->
                 <StackPanel Grid.Column="9" Grid.ColumnSpan="2" Orientation="Horizontal">
                     <StackPanel.Style>
                         <Style TargetType="StackPanel">
-                            <Setter Property="Opacity" Value="0" />
-                            <Setter Property="IsHitTestVisible" Value="False" />
+                            <Setter Property="Opacity" Value="1" />
+                            <Setter Property="IsHitTestVisible" Value="True" />
                             <Style.Triggers>
                                 <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
                                     <Setter Property="Opacity" Value="1" />
@@ -334,8 +334,8 @@
                         <Style TargetType="Button" BasedOn="{StaticResource Button.Icon}">
                             <Setter Property="Content" Value="{StaticResource Ui.Favorite}" />
                             <Setter Property="Foreground" Value="{DynamicResource Text.Tertiary}" />
-                            <!-- 已收藏的星标常驻；未收藏的只在悬停 / 选中时出现 -->
-                            <Setter Property="Opacity" Value="0" />
+                            <!-- 星标常驻；已收藏的为实心黄色 -->
+                            <Setter Property="Opacity" Value="1" />
                             <Style.Triggers>
                                 <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
                                     <Setter Property="Opacity" Value="1" />
@@ -360,8 +360,8 @@
                         Content="{StaticResource Ui.More}" ToolTip="更多操作" Click="OnMoreClick">
                     <Button.Style>
                         <Style TargetType="Button" BasedOn="{StaticResource Button.Icon}">
-                            <Setter Property="Opacity" Value="0" />
-                            <Setter Property="IsHitTestVisible" Value="False" />
+                            <Setter Property="Opacity" Value="1" />
+                            <Setter Property="IsHitTestVisible" Value="True" />
                             <Style.Triggers>
                                 <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
                                     <Setter Property="Opacity" Value="1" />

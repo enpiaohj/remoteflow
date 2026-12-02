@@ -113,7 +113,6 @@
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                     <Button Style="{StaticResource Button.Secondary}"
                             Content="取消"
-                            IsCancel="True"
                             Click="OnCancelClick" />
                     <Button Style="{StaticResource Button.Primary}"
                             Content="确定"

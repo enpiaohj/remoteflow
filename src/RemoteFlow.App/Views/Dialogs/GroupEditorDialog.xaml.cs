@@ -11,6 +11,8 @@ namespace RemoteFlow.App.Views.Dialogs;
 /// <summary>自定义分组编辑器：名称与语义图标一次完成。</summary>
 public partial class GroupEditorDialog : Window, INotifyPropertyChanged
 {
+    private readonly DiscardChangesGuard _discardGuard;
+
     private string _groupName = string.Empty;
     private OrganizationIconInfo _selectedIcon = GroupIconCatalog.CustomOptions[0];
 
@@ -25,6 +27,7 @@ public partial class GroupEditorDialog : Window, INotifyPropertyChanged
 
         InitializeComponent();
         WindowBackdrop.PrepareDialog(this);
+        _discardGuard = DiscardChangesGuard.Attach(this, () => OnCancelClick(this, new RoutedEventArgs()));
         DataContext = this;
 
         MouseLeftButtonDown += (_, e) =>
@@ -91,6 +94,11 @@ public partial class GroupEditorDialog : Window, INotifyPropertyChanged
 
     private void OnCancelClick(object sender, RoutedEventArgs e)
     {
+        if (!_discardGuard.ConfirmDiscard())
+        {
+            return;
+        }
+
         DialogResult = false;
         Close();
     }

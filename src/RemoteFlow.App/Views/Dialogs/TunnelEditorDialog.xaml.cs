@@ -8,12 +8,15 @@ namespace RemoteFlow.App.Views.Dialogs;
 /// <summary>新建 / 编辑反向隧道。</summary>
 public partial class TunnelEditorDialog : Window
 {
+    private readonly DiscardChangesGuard _discardGuard;
+
     private readonly TunnelEditorViewModel _viewModel;
 
     public TunnelEditorDialog(TunnelEditorViewModel viewModel)
     {
         InitializeComponent();
         WindowBackdrop.PrepareDialog(this);
+        _discardGuard = DiscardChangesGuard.Attach(this, () => OnCancelClick(this, new RoutedEventArgs()));
         _viewModel = viewModel;
         DataContext = viewModel;
         DialogDrag.EnableWholeWindow(this);
@@ -31,5 +34,11 @@ public partial class TunnelEditorDialog : Window
         }
     }
 
-    private void OnCancelClick(object sender, RoutedEventArgs e) => DialogResult = false;
+    private void OnCancelClick(object sender, RoutedEventArgs e)
+    {
+        if (_discardGuard.ConfirmDiscard())
+        {
+            DialogResult = false;
+        }
+    }
 }

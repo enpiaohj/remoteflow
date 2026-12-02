@@ -80,7 +80,7 @@
             <Border Background="{DynamicResource Bg.Subtle}" CornerRadius="0,0,11,11"
                     Margin="0,20,0,0" Padding="24,16">
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                    <Button Style="{StaticResource Button.Secondary}" Content="取消" IsCancel="True"
+                    <Button Style="{StaticResource Button.Secondary}" Content="取消"
                             Click="OnCancelClick" />
                     <Button Style="{StaticResource Button.Primary}" Content="确定" IsDefault="True"
                             Margin="8,0,0,0" Click="OnConfirmClick" />

@@ -8,6 +8,8 @@ namespace RemoteFlow.App.Views.Dialogs;
 /// <summary>添加 / 编辑 ESXi 主机或 vCenter。逻辑都在 <see cref="VmwareSourceEditorViewModel"/>，这里只做视图。</summary>
 public partial class VmwareSourceEditorDialog : Window
 {
+    private readonly DiscardChangesGuard _discardGuard;
+
     private readonly VmwareSourceEditorViewModel _editor;
 
     private VmwareSourceEditorDialog(VmwareSourceEditorViewModel editor)
@@ -15,6 +17,7 @@ public partial class VmwareSourceEditorDialog : Window
         _editor = editor;
         InitializeComponent();
         WindowBackdrop.PrepareDialog(this);
+        _discardGuard = DiscardChangesGuard.Attach(this, () => OnCancelClick(this, new RoutedEventArgs()));
         DataContext = editor;
 
         // 保存成功后由视图模型通知关闭。
@@ -54,6 +57,11 @@ public partial class VmwareSourceEditorDialog : Window
 
     private void OnCancelClick(object sender, RoutedEventArgs e)
     {
+        if (!_discardGuard.ConfirmDiscard())
+        {
+            return;
+        }
+
         DialogResult = false;
         Close();
     }
