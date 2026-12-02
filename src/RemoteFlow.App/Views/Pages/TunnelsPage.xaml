@@ -208,7 +208,7 @@
                                     </StackPanel>
                                     <TextBlock Text="{Binding Name}" FontSize="14" FontWeight="SemiBold" />
                                 </DockPanel>
-                                <TextBlock Style="{StaticResource Text.Caption}" Margin="0,4,0,8">
+                                <TextBlock Style="{StaticResource Text.Caption}" Margin="0,4,0,8" ToolTip="{Binding RelayHint}">
                                     <Run Text="中转服务器：" /><Run Text="{Binding RelayText, Mode=OneWay}" />
                                 </TextBlock>
                                 <ItemsControl ItemsSource="{Binding ForwardTexts}">

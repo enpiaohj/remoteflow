@@ -111,7 +111,7 @@
                       Tag="{x:Static vm:NavigationPage.Home}" Click="OnLogoMenuNavigate" />
             <MenuItem Header="连接工作台" InputGestureText="Ctrl+2" views:MenuItemAssist.IconKey="Ui.Connections"
                       Tag="{x:Static vm:NavigationPage.Connections}" Click="OnLogoMenuNavigate" />
-            <MenuItem Header="虚拟化（ESXi / vCenter）" InputGestureText="Ctrl+3" views:MenuItemAssist.IconKey="Ui.Server"
+            <MenuItem Header="虚拟化" ToolTip="ESXi / vCenter" InputGestureText="Ctrl+3" views:MenuItemAssist.IconKey="Ui.Server"
                       Tag="{x:Static vm:NavigationPage.Vmware}" Click="OnLogoMenuNavigate" />
             <MenuItem Header="凭据" InputGestureText="Ctrl+4" views:MenuItemAssist.IconKey="Ui.Credential"
                       Tag="{x:Static vm:NavigationPage.Credentials}" Click="OnLogoMenuNavigate" />
@@ -455,7 +455,7 @@
                                 </Button.Template>
                                 <Button.ContextMenu>
                                     <ContextMenu DataContext="{Binding PlacementTarget.DataContext.Update, RelativeSource={RelativeSource Self}}">
-                                        <MenuItem Header="查看更新内容（打开下载页）" Command="{Binding OpenReleasePageCommand}"
+                                        <MenuItem Header="查看更新内容" ToolTip="打开下载页" Command="{Binding OpenReleasePageCommand}"
                                                   Visibility="{Binding CanOpenReleasePage, Converter={StaticResource BoolToVisibility}}" />
                                         <MenuItem Header="取消下载" Command="{Binding CancelDownloadCommand}"
                                                   Visibility="{Binding IsDownloading, Converter={StaticResource BoolToVisibility}}" />
@@ -1100,11 +1100,17 @@
                                                       HorizontalAlignment="Center"
                                                       Data="{Binding IconKey, Converter={StaticResource UiIconGeometry}}"
                                                       Visibility="{Binding IconKey, Converter={StaticResource NullToVisibility}}" />
-                                                <Border Grid.Column="1" Margin="6,0,0,0" CornerRadius="4" Padding="4,0" VerticalAlignment="Center"
-                                                        Background="{DynamicResource Brand.Default}"
-                                                        Visibility="{Binding BadgeText, Converter={StaticResource NullToVisibility}}">
-                                                    <TextBlock Text="{Binding BadgeText}" FontSize="9.5" FontWeight="Bold" Foreground="{DynamicResource Text.OnAccent}" />
-                                                </Border>
+                                                <Grid Grid.Column="1" Margin="6,0,0,0" VerticalAlignment="Center"
+                                                      Visibility="{Binding BadgeText, Converter={StaticResource NullToVisibility}}">
+                                                    <Border CornerRadius="6" Opacity="0.13"
+                                                            Background="{Binding BadgeBrushKey, Converter={StaticResource KeyToBrush}}" />
+                                                    <StackPanel Orientation="Horizontal" Margin="3,1,6,1">
+                                                        <Image Style="{StaticResource DeviceIcon.Image}" Width="16" Height="16"
+                                                               Source="{Binding BadgeIconKey, Converter={StaticResource KeyToImageSource}}" />
+                                                        <TextBlock Text="{Binding BadgeText}" FontSize="10" FontWeight="SemiBold" Margin="4,0,0,0" VerticalAlignment="Center"
+                                                                   Foreground="{Binding BadgeBrushKey, Converter={StaticResource KeyToBrush}}" />
+                                                    </StackPanel>
+                                                </Grid>
                                                 <TextBlock Grid.Column="2" Text="{Binding Title}" Margin="8,0,0,0" VerticalAlignment="Center" FontSize="13" Foreground="{DynamicResource Text.Primary}" />
                                                 <TextBlock Grid.Column="3" Text="{Binding Subtitle}" Margin="10,0,8,0" VerticalAlignment="Center"
                                                            FontFamily="{StaticResource MonoFont}" FontSize="11.5"

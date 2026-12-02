@@ -1291,7 +1291,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             Host = target.Host,
             Port = target.Port ?? ConnectionProfile.GetDefaultPort(protocol),
             Protocol = protocol,
-            Notes = "快速连接（未保存）",
+            Notes = "未保存的快速连接",
         };
         _temporaryProfiles[profile.Id] = target.Username;
         await OpenSessionCoreAsync(profile, forceNew: false, failures: null, target.Kind);
@@ -1685,7 +1685,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         var input = await _dialogs.PromptConnectionCredentialAsync(
             new ConnectionCredentialRequest(profile.Name,
                 // PowerShell 远程不走连接里填的 RDP 端口，别让输入框写错目标。
-                kind == SessionKind.PowerShell ? $"{profile.Host}（PowerShell 远程）" : $"{profile.Host}:{profile.Port}",
+                kind == SessionKind.PowerShell ? $"PowerShell 远程 · {profile.Host}" : $"{profile.Host}:{profile.Port}",
                 requirement, saved,
                 DefaultUsername: temporaryUser,
                 // 临时连接没有保存，不能把凭据记到它身上。

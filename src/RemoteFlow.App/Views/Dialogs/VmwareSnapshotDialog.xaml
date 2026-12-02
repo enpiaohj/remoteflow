@@ -210,7 +210,7 @@
                                 <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
                             <TextBlock Text="名称" Style="{StaticResource Text.Caption}" Margin="0,0,0,6" />
-                            <TextBlock Grid.Column="2" Text="说明（可选）" Style="{StaticResource Text.Caption}" Margin="0,0,0,6" />
+                            <TextBlock Grid.Column="2" Text="说明" ToolTip="可选" Style="{StaticResource Text.Caption}" Margin="0,0,0,6" />
                             <TextBox Grid.Row="1" Style="{StaticResource Input.TextBox}" MaxLength="80"
                                      Text="{Binding NewName, UpdateSourceTrigger=PropertyChanged}" />
                             <TextBox Grid.Row="1" Grid.Column="2" Style="{StaticResource Input.TextBox}" MaxLength="200"

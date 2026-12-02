@@ -1377,7 +1377,7 @@ public sealed class NavigationRefreshTests : IDisposable
         await _main.OpenPowerShellAsync(host);
         await _main.OpenSessionAsync(host);
 
-        Assert.Equal(["win.example.test（PowerShell 远程）", "win.example.test:3389"],
+        Assert.Equal(["PowerShell 远程 · win.example.test", "win.example.test:3389"],
             _dialogs.CredentialRequests.Select(r => r.Target).ToArray());
         Assert.Equal(0, _powerShell.CreatedCount);
     }

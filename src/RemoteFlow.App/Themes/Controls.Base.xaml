@@ -127,16 +127,20 @@
         <Setter Property="SnapsToDevicePixels" Value="False" />
     </Style>
 
-    <!-- 会话标签的类型标记（RDP / SSH / VNC / PS）：同一主机开着几种会话时一眼分清。
-         DataContext = SessionTabViewModel；固定最小宽度、不参与截断。 -->
+    <!-- 会话标签的类型标记（RDP / SSH / VNC / PS / VM）：与连接列表的协议徽章同一套立体图标 + 缩写 + 淡色底，
+         同一主机开着几种会话时一眼分清。DataContext = SessionTabViewModel；不参与截断。 -->
     <DataTemplate x:Key="SessionKindBadge.Template">
-        <!-- 实色底：浅色淡底配小字几乎看不出颜色。文字用弹层底色，深浅两套主题下对比都足够 -->
-        <Border CornerRadius="4" MinWidth="28"
-                Background="{Binding KindBrushKey, Converter={StaticResource Controls.KeyToBrush}}">
-            <TextBlock Text="{Binding KindBadge}" FontSize="9.5" FontWeight="Bold"
-                       Margin="4,1,4,2" HorizontalAlignment="Center"
-                       Foreground="{DynamicResource Bg.Popup}" />
-        </Border>
+        <Grid VerticalAlignment="Center">
+            <Border CornerRadius="6" Opacity="0.13"
+                    Background="{Binding KindBrushKey, Converter={StaticResource Controls.KeyToBrush}}" />
+            <StackPanel Orientation="Horizontal" Margin="3,1,6,1">
+                <Image Style="{StaticResource DeviceIcon.Image}" Width="16" Height="16"
+                       Source="{Binding KindIconKey, Converter={StaticResource Controls.KeyToImageSource}, ConverterParameter=ProtocolIcon.Rdp}" />
+                <TextBlock Text="{Binding KindBadge}" FontSize="10" FontWeight="SemiBold" Margin="4,0,0,0"
+                           VerticalAlignment="Center"
+                           Foreground="{Binding KindBrushKey, Converter={StaticResource Controls.KeyToBrush}}" />
+            </StackPanel>
+        </Grid>
     </DataTemplate>
 
     <!-- 会话标签上的连接路径小图标（跳转 / 网关）。DataContext = SessionTabViewModel。 -->

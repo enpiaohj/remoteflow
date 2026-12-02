@@ -9,7 +9,7 @@ using RemoteFlow.Core.Vmware;
 namespace RemoteFlow.Presentation.ViewModels;
 
 /// <summary>凭据下拉的一项：「新建凭据」或一个已有凭据。</summary>
-public sealed record VmwareCredentialChoice(Guid? CredentialId, string Label);
+public sealed record VmwareCredentialChoice(Guid? CredentialId, string Label, string? Hint = null);
 
 /// <summary>
 /// 添加 / 编辑 ESXi 主机或 vCenter。流程强制两步：先取证书指纹由用户核对，再登录验证并保存。
@@ -35,10 +35,10 @@ public sealed partial class VmwareSourceEditorViewModel : ObservableObject
         _certPin = _source.CertPinSha256;
         _isPinVerified = !string.IsNullOrEmpty(_source.CertPinSha256);
 
-        CredentialChoices.Add(new VmwareCredentialChoice(null, "新建凭据（输入用户名和密码）"));
+        CredentialChoices.Add(new VmwareCredentialChoice(null, "新建凭据", "输入用户名和密码"));
         foreach (var credential in credentials.Where(c => Credential.RequiresUsername(c.Type)))
         {
-            CredentialChoices.Add(new VmwareCredentialChoice(credential.Id, $"{credential.Name}（{credential.Username}）"));
+            CredentialChoices.Add(new VmwareCredentialChoice(credential.Id, credential.Name, credential.Username));
         }
 
         _selectedCredential = CredentialChoices.FirstOrDefault(c => c.CredentialId == _source.CredentialId && c.CredentialId is not null)

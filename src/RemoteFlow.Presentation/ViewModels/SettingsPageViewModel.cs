@@ -357,7 +357,7 @@ public sealed partial class SettingsPageViewModel : ObservableObject
         new(SshTerminalTheme.Navy, "Navy"),
         new(SshTerminalTheme.SolarizedDark, "Solarized Dark"),
         new(SshTerminalTheme.Light, "Light"),
-        new(SshTerminalTheme.Campbell, "Campbell（Windows 终端）"),
+        new(SshTerminalTheme.Campbell, "Campbell"),
     ];
 
     public IReadOnlyList<int> FontSizeOptions { get; } = [11, 12, 13, 14, 15, 16, 18, 20];

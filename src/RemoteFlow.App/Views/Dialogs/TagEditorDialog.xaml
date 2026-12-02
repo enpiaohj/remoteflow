@@ -86,14 +86,14 @@
                     </Border>
                 </Grid>
 
-                <TextBlock Text="自定义 #RRGGBB（可选）" Style="{StaticResource Text.Caption}" Margin="0,10,0,6" />
+                <TextBlock Text="自定义 #RRGGBB" ToolTip="可选" Style="{StaticResource Text.Caption}" Margin="0,10,0,6" />
                 <TextBox x:Name="ColorInput"
                          Style="{StaticResource Input.TextBox}"
                          FontFamily="{StaticResource MonoFont}"
                          MaxLength="7"
                          TextChanged="OnColorInputChanged" />
 
-                <TextBlock Text="描述（可选）" Style="{StaticResource Text.Caption}" Margin="0,14,0,6" />
+                <TextBlock Text="描述" ToolTip="可选" Style="{StaticResource Text.Caption}" Margin="0,14,0,6" />
                 <TextBox x:Name="DescriptionInput"
                          Style="{StaticResource Input.TextBox}"
                          MaxLength="80" />

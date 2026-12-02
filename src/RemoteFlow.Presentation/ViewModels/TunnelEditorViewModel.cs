@@ -14,10 +14,10 @@ public sealed partial class TunnelEditorViewModel : ObservableObject
     /// <summary>常见服务的快捷添加项。</summary>
     public static IReadOnlyList<TunnelServicePreset> Presets { get; } =
     [
-        new("远程桌面（RDP）", 3389),
+        new("远程桌面", 3389),
         new("SSH", 22),
         new("VNC", 5900),
-        new("网页（HTTPS）", 443),
+        new("HTTPS", 443),
         new("自定义", 0),
     ];
 
@@ -30,7 +30,7 @@ public sealed partial class TunnelEditorViewModel : ObservableObject
         RelayOptions = connections
             .Where(c => c.Protocol == ProtocolType.Ssh && c.Network.JumpConnectionId is null && !c.Vmware.Enabled)
             .OrderBy(c => c.Name, StringComparer.CurrentCultureIgnoreCase)
-            .Select(c => new TunnelRelayOption(c.Id, $"{c.Name}（{c.Host}:{c.Port}）"))
+            .Select(c => new TunnelRelayOption(c.Id, c.Name, $"{c.Host}:{c.Port}"))
             .ToList();
         SelectedRelay = RelayOptions.FirstOrDefault(o => o.Id == _tunnel.RelayConnectionId);
 
@@ -145,7 +145,7 @@ public sealed partial class TunnelForwardRow : ObservableObject
     };
 }
 
-public sealed record TunnelRelayOption(Guid Id, string Name)
+public sealed record TunnelRelayOption(Guid Id, string Name, string? Hint = null)
 {
     public override string ToString() => Name;
 }

@@ -287,8 +287,8 @@ public partial class ConnectionsPage : UserControl
     /// <summary>列表窄于此值时缩短名称文字，给状态与操作列留出位置。</summary>
     private const double NarrowNameThreshold = 560;
 
-    /// <summary>名称、操作按钮以外固定占用的宽度：四个 26 宽的操作列 + 滚动条与行内边距的余量 + 弹性列的最小宽度（行内“连接”按钮要放得下）。</summary>
-    private const double FixedTailWidth = 4 * 26 + 24 + 64;
+    /// <summary>名称、操作按钮以外固定占用的宽度：四个 26 宽的操作列 + 滚动条与行内边距的余量 + 弹性列的最小宽度（行内“连接 / 切换到会话”按钮要放得下）。</summary>
+    private const double FixedTailWidth = 4 * 26 + 24 + 90;
 
     /// <summary>窗口有富余时，把空位平均分给各列（没被用户拖过的才分），每列最多放大一点点，让字段之间的间距一致；仍有剩余的留在最右边。</summary>
     private static readonly (string Key, double Weight, double MaxExtra)[] FillColumns =
@@ -723,8 +723,9 @@ public partial class ConnectionsPage : UserControl
     {
         var item = new MenuItem
         {
-            // 当前引用的那项置灰并标注，和「移动到分组」一致。
-            Header = id == current ? $"{name}（当前）" : name,
+            // 当前引用的那项置灰，右侧标注「当前」。
+            Header = name,
+            InputGestureText = id == current ? "当前" : string.Empty,
             Tag = new CredentialChoice(id),
             DataContext = connection,
             IsEnabled = connection is not null && id != current,

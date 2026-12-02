@@ -194,7 +194,7 @@ public sealed partial class ConnectionEditorViewModel : ObservableObject
     private static readonly IReadOnlyList<ConnectionQualityOption> ConnectionQualityOptionItems =
     [
         new(RdpConnectionQuality.Auto, "自动"),
-        new(RdpConnectionQuality.Lan, "局域网（LAN）"),
+        new(RdpConnectionQuality.Lan, "局域网", "LAN"),
         new(RdpConnectionQuality.HighSpeed, "高速宽带"),
         new(RdpConnectionQuality.LowBandwidth, "低带宽")
     ];
@@ -215,8 +215,8 @@ public sealed partial class ConnectionEditorViewModel : ObservableObject
 
     private static readonly IReadOnlyList<FileTransferChannelOption> FileTransferChannelOptionItems =
     [
-        new(FileTransferChannel.Smb, "SMB 管理共享（\\\\主机\\C$）"),
-        new(FileTransferChannel.Sftp, "SFTP（目标需运行 OpenSSH Server）")
+        new(FileTransferChannel.Smb, "SMB 管理共享", "访问 \\\\主机\\C$"),
+        new(FileTransferChannel.Sftp, "SFTP", "目标需运行 OpenSSH Server")
     ];
 
     private static FileTransferChannelOption MatchFileTransferChannel(FileTransferChannel value)
@@ -265,10 +265,10 @@ public sealed partial class ConnectionEditorViewModel : ObservableObject
 
     private static readonly IReadOnlyList<ColorDepthOption> ColorDepthOptionItems =
     [
-        new(32, "最高质量（32 位）"),
-        new(24, "真彩色（24 位）"),
-        new(16, "增强色（16 位）"),
-        new(15, "增强色（15 位）")
+        new(32, "32 位", "最高质量"),
+        new(24, "24 位", "真彩色"),
+        new(16, "16 位", "增强色"),
+        new(15, "15 位", "增强色")
     ];
 
     private static ColorDepthOption MatchColorDepth(int value)
@@ -764,19 +764,19 @@ public sealed record ResolutionOption(RdpDisplayResolution Value, string Label, 
 }
 
 /// <summary>RDP 颜色深度下拉项。</summary>
-public sealed record ColorDepthOption(int Value, string Label)
+public sealed record ColorDepthOption(int Value, string Label, string? Hint = null)
 {
     public override string ToString() => Label;
 }
 
 /// <summary>RDP 连接质量下拉项。</summary>
-public sealed record ConnectionQualityOption(RdpConnectionQuality Value, string Label)
+public sealed record ConnectionQualityOption(RdpConnectionQuality Value, string Label, string? Hint = null)
 {
     public override string ToString() => Label;
 }
 
 /// <summary>文件传输通道下拉项。</summary>
-public sealed record FileTransferChannelOption(FileTransferChannel Value, string Label)
+public sealed record FileTransferChannelOption(FileTransferChannel Value, string Label, string? Hint = null)
 {
     public override string ToString() => Label;
 }

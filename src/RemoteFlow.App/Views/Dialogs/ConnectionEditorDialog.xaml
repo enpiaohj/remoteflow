@@ -448,8 +448,13 @@
                                            VerticalAlignment="Top" Margin="0,8,12,0" />
                                 <StackPanel Grid.Column="1">
                                     <ComboBox Style="{StaticResource Dialog.ComboBox}" AutomationProperties.Name="跳转主机"
-                                              ItemsSource="{Binding JumpOptions}" SelectedItem="{Binding SelectedJump}"
-                                              DisplayMemberPath="Name" />
+                                              ItemsSource="{Binding JumpOptions}" SelectedItem="{Binding SelectedJump}">
+                                        <ComboBox.ItemTemplate>
+                                            <DataTemplate>
+                                                <TextBlock Text="{Binding Name}" ToolTip="{Binding Hint}" TextTrimming="CharacterEllipsis" />
+                                            </DataTemplate>
+                                        </ComboBox.ItemTemplate>
+                                    </ComboBox>
                                     <TextBlock Style="{StaticResource Text.Caption}" Margin="0,3,0,0" TextWrapping="Wrap"
                                                Text="先登录所选的 SSH 连接，再由它转发到目标计算机。仅支持一级跳转。通过跳转主机连接时，SMB 文件传输、PowerShell 会话和虚拟机控制台不可用。" />
                                 </StackPanel>
@@ -601,8 +606,13 @@
                                     <ComboBox Style="{StaticResource Dialog.ComboBox}"
                                               ItemsSource="{Binding ColorDepthOptions}"
                                               SelectedItem="{Binding SelectedColorDepth}"
-                                              DisplayMemberPath="Label"
-                                              HorizontalAlignment="Left" MinWidth="220" />
+                                              HorizontalAlignment="Left" MinWidth="220">
+                                        <ComboBox.ItemTemplate>
+                                            <DataTemplate>
+                                                <TextBlock Text="{Binding Label}" ToolTip="{Binding Hint}" TextTrimming="CharacterEllipsis" />
+                                            </DataTemplate>
+                                        </ComboBox.ItemTemplate>
+                                    </ComboBox>
                                     <TextBlock Style="{StaticResource Text.Caption}" Margin="0,3,0,0"
                                                TextWrapping="Wrap"
                                                    Text="默认 32 位；远端不支持时会自动协商为它支持的最高值。较老的系统或低带宽下可手动降低。" />
@@ -618,8 +628,13 @@
                                     <ComboBox Style="{StaticResource Dialog.ComboBox}"
                                               ItemsSource="{Binding ConnectionQualityOptions}"
                                               SelectedItem="{Binding SelectedConnectionQuality}"
-                                              DisplayMemberPath="Label"
-                                              HorizontalAlignment="Left" MinWidth="220" />
+                                              HorizontalAlignment="Left" MinWidth="220">
+                                        <ComboBox.ItemTemplate>
+                                            <DataTemplate>
+                                                <TextBlock Text="{Binding Label}" ToolTip="{Binding Hint}" TextTrimming="CharacterEllipsis" />
+                                            </DataTemplate>
+                                        </ComboBox.ItemTemplate>
+                                    </ComboBox>
                                     <TextBlock Style="{StaticResource Text.Caption}" Margin="0,3,0,0"
                                                TextWrapping="Wrap"
                                                    Text="把所选网络类型发给远端，远端据此调整画面体验；自动表示不主动指定。" />
@@ -666,8 +681,13 @@
                                 <TextBlock Grid.Column="0" Text="传输通道" Style="{StaticResource Text.FieldLabel}" />
                                 <ComboBox Grid.Column="1" Style="{StaticResource Dialog.ComboBox}"
                                           ItemsSource="{Binding FileTransferChannelOptions}"
-                                          SelectedItem="{Binding SelectedFileTransferChannel}"
-                                          DisplayMemberPath="Label" />
+                                          SelectedItem="{Binding SelectedFileTransferChannel}">
+                                    <ComboBox.ItemTemplate>
+                                        <DataTemplate>
+                                            <TextBlock Text="{Binding Label}" ToolTip="{Binding Hint}" TextTrimming="CharacterEllipsis" />
+                                        </DataTemplate>
+                                    </ComboBox.ItemTemplate>
+                                </ComboBox>
                             </Grid>
                             <Grid Style="{StaticResource FormRow}"
                                   Visibility="{Binding IsFileTransferSftp, Converter={StaticResource BoolToVisibility}}">
@@ -701,7 +721,7 @@
                                 <CheckBox Style="{StaticResource Dialog.CheckBox}"
                                           IsChecked="{Binding Rdp.EnableNla}">
                                     <StackPanel>
-                                        <TextBlock Text="启用网络级别身份验证（NLA）" Style="{StaticResource Text.Body}" />
+                                        <TextBlock Text="启用网络级别身份验证" ToolTip="NLA" Style="{StaticResource Text.Body}" />
                                         <TextBlock Text="建议保持开启；关闭会降低连接的安全性"
                                                    Style="{StaticResource Text.Caption}" Margin="0,2,0,0" />
                                     </StackPanel>
@@ -774,12 +794,12 @@
                                                    Style="{StaticResource Text.Caption}" Margin="0,2,0,0" />
                                     </StackPanel>
                                 </CheckBox>
-                                <CheckBox Style="{StaticResource Dialog.CheckBox}" Content="仅查看（不发送键盘和鼠标输入）"
+                                <CheckBox Style="{StaticResource Dialog.CheckBox}" Content="仅查看" ToolTip="不发送键盘和鼠标输入"
                                           IsChecked="{Binding Vnc.ViewOnly}" />
                                 <CheckBox Style="{StaticResource Dialog.CheckBox}" Margin="0,8,0,0"
                                           IsChecked="{Binding Vnc.ClipboardToLocal}">
                                     <StackPanel>
-                                        <TextBlock Text="剪贴板同步（远端 → 本机）" Style="{StaticResource Text.Body}" />
+                                        <TextBlock Text="剪贴板：远端 → 本机" Style="{StaticResource Text.Body}" />
                                         <TextBlock Text="接收远端复制内容到本机剪贴板"
                                                    Style="{StaticResource Text.Caption}" Margin="0,2,0,0" />
                                     </StackPanel>
@@ -787,7 +807,7 @@
                                 <CheckBox Style="{StaticResource Dialog.CheckBox}" Margin="0,8,0,0"
                                           IsChecked="{Binding Vnc.ClipboardFromLocal}">
                                     <StackPanel>
-                                        <TextBlock Text="剪贴板同步（本机 → 远端）" Style="{StaticResource Text.Body}" />
+                                        <TextBlock Text="剪贴板：本机 → 远端" Style="{StaticResource Text.Body}" />
                                         <TextBlock Text="切换到会话时发送本机剪贴板中的文本；中文等字符无法通过 VNC 剪贴板传送"
                                                    Style="{StaticResource Text.Caption}" Margin="0,2,0,0" TextWrapping="Wrap" />
                                     </StackPanel>

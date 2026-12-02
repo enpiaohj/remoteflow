@@ -285,7 +285,7 @@ public sealed partial class SessionTabViewModel : WorkspaceTabViewModel, IDispos
     /// <summary>设备类型配色资源键。</summary>
     public string DeviceBrushKey => DeviceVisual.AccentBrushKey;
 
-    public string ProtocolName => Session.Kind == SessionKind.PowerShell ? "PowerShell" : IsVmwareConsole ? "VMware 控制台（VNC）" : Protocol switch
+    public string ProtocolName => Session.Kind == SessionKind.PowerShell ? "PowerShell" : IsVmwareConsole ? "VMware 控制台" : Protocol switch
     {
         ProtocolType.Rdp => "RDP",
         ProtocolType.Ssh => "SSH",
@@ -305,6 +305,16 @@ public sealed partial class SessionTabViewModel : WorkspaceTabViewModel, IDispos
         ProtocolType.Ssh => "SSH",
         _ => "VNC"
     };
+
+    /// <summary>类型标记里的立体图标，与连接列表的协议图标一致。</summary>
+    public string KindIconKey => Session.Kind == SessionKind.PowerShell ? "ProtocolIcon.PowerShell"
+        : IsVmwareConsole ? "DeviceIcon.VirtualMachine"
+        : Protocol switch
+        {
+            ProtocolType.Rdp => "ProtocolIcon.Rdp",
+            ProtocolType.Ssh => "ProtocolIcon.Ssh",
+            _ => "ProtocolIcon.Vnc"
+        };
 
     public string KindBrushKey => Session.Kind == SessionKind.PowerShell ? "Protocol.PowerShell" : Protocol switch
     {

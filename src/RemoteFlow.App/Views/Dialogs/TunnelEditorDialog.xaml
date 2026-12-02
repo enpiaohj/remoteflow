@@ -61,8 +61,13 @@
                         <TextBlock Text="中转服务器" Style="{StaticResource Text.FieldLabel}" VerticalAlignment="Top" Margin="0,8,12,0" />
                         <StackPanel Grid.Column="1">
                             <ComboBox Style="{StaticResource Input.ComboBox}" AutomationProperties.Name="中转服务器"
-                                      ItemsSource="{Binding RelayOptions}" SelectedItem="{Binding SelectedRelay}"
-                                      DisplayMemberPath="Name" />
+                                      ItemsSource="{Binding RelayOptions}" SelectedItem="{Binding SelectedRelay}">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding Name}" ToolTip="{Binding Hint}" TextTrimming="CharacterEllipsis" />
+                                    </DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
                             <TextBlock Style="{StaticResource Text.Caption}" Margin="0,3,0,0" TextWrapping="Wrap"
                                        Text="从直接连接的 SSH 连接中选择；服务器地址、账号和密码在那条连接及其凭据中设置。安装时只用它登录一次写入公钥，服务另用本机新生成的专用密钥，不保存密码。建议为隧道单独建一个账号。" />
                             <TextBlock Margin="0,4,0,0" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource Status.Warning}"
@@ -98,7 +103,7 @@
                                         <RowDefinition Height="Auto" />
                                         <RowDefinition Height="Auto" />
                                     </Grid.RowDefinitions>
-                                    <TextBlock Text="说明（可留空）" Style="{StaticResource Text.Caption}" Margin="0,0,0,3" />
+                                    <TextBlock Text="说明" ToolTip="可留空" Style="{StaticResource Text.Caption}" Margin="0,0,0,3" />
                                     <TextBlock Grid.Column="2" Text="内网地址" Style="{StaticResource Text.Caption}" />
                                     <TextBlock Grid.Column="4" Text="内网端口" Style="{StaticResource Text.Caption}" />
                                     <TextBlock Grid.Column="6" Text="中转端口" Style="{StaticResource Text.Caption}" />

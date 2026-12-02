@@ -52,6 +52,11 @@
         <GradientStop Color="#DCCBFA" Offset="1" />
     </LinearGradientBrush>
 
+    <LinearGradientBrush x:Key="DeviceIcon.Teal" StartPoint="0,0" EndPoint="1,1">
+        <GradientStop Color="#4FD8E6" Offset="0" />
+        <GradientStop Color="#0B7F99" Offset="1" />
+    </LinearGradientBrush>
+
     <!-- Windows 电脑：四窗格 -->
     <DrawingImage x:Key="DeviceIcon.WindowsPc">
         <DrawingImage.Drawing>
@@ -299,6 +304,23 @@
         </DrawingImage.Drawing>
     </DrawingImage>
 
+    <DrawingImage x:Key="ProtocolIcon.PowerShell">
+        <DrawingImage.Drawing>
+            <DrawingGroup>
+                <GeometryDrawing Brush="#26001A5A"><GeometryDrawing.Geometry><RectangleGeometry Rect="5,11,56,48" RadiusX="9" RadiusY="9" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="{StaticResource DeviceIcon.BlueDark}"><GeometryDrawing.Geometry><RectangleGeometry Rect="3,8,56,48" RadiusX="9" RadiusY="9" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="{StaticResource DeviceIcon.Blue}" Geometry="M12,8 H50 A9,9 0 0 1 59,17 V23 H3 V17 A9,9 0 0 1 12,8 Z" />
+                <GeometryDrawing Brush="#66FFFFFF" Geometry="M12,9.5 H50 A7.5,7.5 0 0 1 57,15 H5 A7.5,7.5 0 0 1 12,9.5 Z" />
+                <GeometryDrawing Brush="#E6FFFFFF"><GeometryDrawing.Geometry><EllipseGeometry Center="11,15.5" RadiusX="2.2" RadiusY="2.2" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="#B3FFFFFF"><GeometryDrawing.Geometry><EllipseGeometry Center="18,15.5" RadiusX="2.2" RadiusY="2.2" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="#80FFFFFF"><GeometryDrawing.Geometry><EllipseGeometry Center="25,15.5" RadiusX="2.2" RadiusY="2.2" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="#12FFFFFF" Geometry="M3,23 H59 V33 C40,29 20,31 3,39 Z" />
+                <GeometryDrawing Geometry="M14,32 L24,39 L14,46"><GeometryDrawing.Pen><Pen Brush="#FFFFFF" Thickness="4.6" StartLineCap="Round" EndLineCap="Round" LineJoin="Round" /></GeometryDrawing.Pen></GeometryDrawing>
+                <GeometryDrawing Geometry="M30,47 H46"><GeometryDrawing.Pen><Pen Brush="#FFFFFF" Thickness="4.6" StartLineCap="Round" EndLineCap="Round" LineJoin="Round" /></GeometryDrawing.Pen></GeometryDrawing>
+            </DrawingGroup>
+        </DrawingImage.Drawing>
+    </DrawingImage>
+
     <DrawingImage x:Key="ProtocolIcon.Vnc">
         <DrawingImage.Drawing>
             <DrawingGroup>
@@ -312,6 +334,21 @@
                 <GeometryDrawing Brush="#26260A5A"><GeometryDrawing.Geometry><RectangleGeometry Rect="14,54,34,5" RadiusX="2.5" RadiusY="2.5" /></GeometryDrawing.Geometry></GeometryDrawing>
                 <GeometryDrawing Brush="{StaticResource DeviceIcon.Purple}"><GeometryDrawing.Geometry><RectangleGeometry Rect="13,52,34,5" RadiusX="2.5" RadiusY="2.5" /></GeometryDrawing.Geometry></GeometryDrawing>
                 <GeometryDrawing Brush="#FFFFFFFF" Geometry="M39,26 L39,50 L45,44.5 L49.5,54 L54,52 L49.5,43 L57,43 Z"><GeometryDrawing.Pen><Pen Brush="#FF4B2599" Thickness="2.4" LineJoin="Round" /></GeometryDrawing.Pen></GeometryDrawing>
+            </DrawingGroup>
+        </DrawingImage.Drawing>
+    </DrawingImage>
+
+    <!-- 反向隧道：青绿立体方块里的拱形隧道口与向外的箭头 -->
+    <DrawingImage x:Key="ResourceIcon.Tunnel">
+        <DrawingImage.Drawing>
+            <DrawingGroup>
+                <GeometryDrawing Brush="#26003A3A"><GeometryDrawing.Geometry><RectangleGeometry Rect="6,9,55,52" RadiusX="12" RadiusY="12" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="{StaticResource DeviceIcon.Teal}"><GeometryDrawing.Geometry><RectangleGeometry Rect="3,5,55,52" RadiusX="12" RadiusY="12" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="#40FFFFFF" Geometry="M15,9 H46 C51,9 54,12 54,17 V21 C38,16 20,18 7,28 V17 C7,12 10,9 15,9 Z" />
+                <GeometryDrawing Brush="#FFFFFFFF" Geometry="M10,49 V33 C10,22 18,15 26,15 C34,15 42,22 42,33 V49 H34 V33 C34,27 30,23 26,23 C22,23 18,27 18,33 V49 Z" />
+                <GeometryDrawing Geometry="M26,42 H51 M43,34 L51,42 L43,50">
+                    <GeometryDrawing.Pen><Pen Brush="#FFFFE08A" Thickness="5.5" StartLineCap="Round" EndLineCap="Round" LineJoin="Round" /></GeometryDrawing.Pen>
+                </GeometryDrawing>
             </DrawingGroup>
         </DrawingImage.Drawing>
     </DrawingImage>

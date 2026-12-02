@@ -354,7 +354,7 @@
                             <Image Style="{StaticResource Help.Tile.Image}" Source="{StaticResource Id.Sync}" />
                         </Border>
                         <StackPanel Grid.Column="1">
-                            <TextBlock Text="云同步（AppsCloud）" Style="{StaticResource Text.SectionTitle}" Margin="0,0,0,10" />
+                            <TextBlock Text="云同步" ToolTip="AppsCloud" Style="{StaticResource Text.SectionTitle}" Margin="0,0,0,10" />
                             <TextBlock Style="{StaticResource Help.Body}">
                                 <Run Text="设置 →“云同步”" Style="{StaticResource Help.Strong}" />
                                 <Run Text="：登录 / 配对你自己的 AppsCloud 服务器后，连接与凭据可跨设备同步。" />

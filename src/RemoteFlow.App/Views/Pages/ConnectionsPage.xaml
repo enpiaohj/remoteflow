@@ -191,7 +191,7 @@
                     <ColumnDefinition Width="{DynamicResource ConnCol.GroupW}" />
                     <ColumnDefinition Width="{DynamicResource ConnCol.PresenceW}" />
                     <ColumnDefinition Width="{DynamicResource ConnCol.RecentW}" />
-                    <ColumnDefinition Width="*" MinWidth="64" />
+                    <ColumnDefinition Width="*" MinWidth="90" />
                     <ColumnDefinition Width="26" />
                     <ColumnDefinition Width="26" />
                     <ColumnDefinition Width="26" />
@@ -789,7 +789,7 @@
                                 <ColumnDefinition Width="{DynamicResource ConnCol.GroupW}" />
                                 <ColumnDefinition Width="{DynamicResource ConnCol.PresenceW}" />
                                 <ColumnDefinition Width="{DynamicResource ConnCol.RecentW}" />
-                                <ColumnDefinition Width="*" MinWidth="64" />
+                                <ColumnDefinition Width="*" MinWidth="90" />
                                 <ColumnDefinition Width="26" />
                                 <ColumnDefinition Width="26" />
                                 <ColumnDefinition Width="26" />

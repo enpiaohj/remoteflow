@@ -199,8 +199,8 @@
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.Server}" Width="17" Height="17"
-                              Fill="{DynamicResource Protocol.Vnc}" VerticalAlignment="Center" />
+                        <Image Style="{StaticResource DeviceIcon.Image}" Source="{StaticResource DeviceIcon.VirtualMachine}" Width="18" Height="18"
+                               VerticalAlignment="Center" />
                         <TextBlock Grid.Column="1" Text="虚拟化" FontSize="13" Margin="10,0,0,0"
                                    Foreground="{DynamicResource Text.Primary}" VerticalAlignment="Center" />
                         <TextBlock Grid.Column="2" Style="{StaticResource Text.Label}" VerticalAlignment="Center" Margin="8,0,0,0"
@@ -221,8 +221,8 @@
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.Connect}" Width="17" Height="17"
-                              Fill="{DynamicResource Protocol.Ssh}" VerticalAlignment="Center" />
+                        <Image Style="{StaticResource DeviceIcon.Image}" Source="{StaticResource ResourceIcon.Tunnel}" Width="18" Height="18"
+                               VerticalAlignment="Center" />
                         <TextBlock Grid.Column="1" Text="反向隧道" FontSize="13" Margin="10,0,0,0"
                                    Foreground="{DynamicResource Text.Primary}" VerticalAlignment="Center" />
                         <!-- ↗：点了会换到另一个页面（与上面原地筛选的三行区分） -->
@@ -240,8 +240,8 @@
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.Credential}" Width="17" Height="17"
-                              Fill="{DynamicResource Status.Warning}" VerticalAlignment="Center" />
+                        <Image Style="{StaticResource DeviceIcon.Image}" Source="{StaticResource Id.Credential}" Width="18" Height="18"
+                               VerticalAlignment="Center" />
                         <TextBlock Grid.Column="1" Text="凭据" FontSize="13" Margin="10,0,0,0"
                                    Foreground="{DynamicResource Text.Primary}" VerticalAlignment="Center" />
                         <TextBlock Grid.Column="2" Style="{StaticResource Text.Label}" VerticalAlignment="Center" Margin="8,0,0,0"

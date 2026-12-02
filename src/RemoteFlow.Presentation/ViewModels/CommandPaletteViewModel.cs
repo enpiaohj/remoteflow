@@ -46,6 +46,24 @@ public sealed class CommandPaletteItem
     /// <summary>协议标记文字（SSH / RDP / VNC / PS）。</summary>
     public string? BadgeText { get; init; }
 
+    /// <summary>协议标记里的立体图标，与连接列表一致。</summary>
+    public string? BadgeIconKey => BadgeText switch
+    {
+        "RDP" => "ProtocolIcon.Rdp",
+        "SSH" => "ProtocolIcon.Ssh",
+        "VNC" => "ProtocolIcon.Vnc",
+        "PS" => "ProtocolIcon.PowerShell",
+        _ => null
+    };
+
+    public string BadgeBrushKey => BadgeText switch
+    {
+        "SSH" => "Protocol.Ssh",
+        "VNC" => "Protocol.Vnc",
+        "PS" => "Protocol.PowerShell",
+        _ => "Protocol.Rdp"
+    };
+
     public bool IsFirstInGroup { get; set; }
 
     public SessionTabViewModel? Tab { get; init; }

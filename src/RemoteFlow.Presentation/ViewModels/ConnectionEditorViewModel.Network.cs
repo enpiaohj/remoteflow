@@ -65,19 +65,19 @@ public sealed partial class ConnectionEditorViewModel
         _resolveMac = resolveMac;
         _canEditJump = jumpCandidates is not null;
 
-        var options = new List<JumpOption> { new(null, "无（直接连接）", true) };
+        var options = new List<JumpOption> { new(null, "无", true, "直接连接目标，不经跳转主机") };
         options.AddRange((jumpCandidates ?? [])
             .Where(c => c.Protocol == ProtocolType.Ssh && c.Id != _profile.Id
                         && c.Network.JumpConnectionId is null && !c.Vmware.Enabled)
             .OrderBy(c => c.Name, StringComparer.CurrentCultureIgnoreCase)
-            .Select(c => new JumpOption(c.Id, $"{c.Name}（{c.Host}）", true)));
+            .Select(c => new JumpOption(c.Id, c.Name, true, c.Host)));
 
         var current = _profile.Network.JumpConnectionId;
         var selected = options.FirstOrDefault(o => o.Id == current);
         if (selected is null)
         {
             // 原来的跳转主机已删除或不再可用：保留引用并标出来，避免保存时无声地变成直接连接。
-            selected = new JumpOption(current, "原跳转主机已不可用（请重新选择）", false);
+            selected = new JumpOption(current, "原跳转主机已不可用", false, "请重新选择跳转主机");
             options.Add(selected);
         }
 
@@ -174,7 +174,7 @@ public enum ConnectionEditorSection
 }
 
 /// <summary>跳转主机下拉项。</summary>
-public sealed record JumpOption(Guid? Id, string Name, bool IsAvailable)
+public sealed record JumpOption(Guid? Id, string Name, bool IsAvailable, string? Hint = null)
 {
     public override string ToString() => Name;
 }

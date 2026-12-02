@@ -826,7 +826,7 @@
 
                             <!-- 终端外观实时预览：仅用色块与文字近似，不承载真实终端。
                                  背景 / 前景随所选主题刷新，字体与字号直接跟随「终端字体 / 字号」。 -->
-                            <TextBlock Text="实时预览（近似）" Style="{StaticResource Text.Caption}"
+                            <TextBlock Text="实时预览" ToolTip="近似效果" Style="{StaticResource Text.Caption}"
                                        Margin="0,12,0,4" />
                             <Border Padding="14,12"
                                     CornerRadius="8"
@@ -1030,7 +1030,7 @@
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,24,0" MaxWidth="560" HorizontalAlignment="Left">
-                                    <TextBlock Text="剪贴板同步（远端 → 本机）" Style="{StaticResource Text.Body}" />
+                                    <TextBlock Text="剪贴板：远端 → 本机" Style="{StaticResource Text.Body}" />
                                     <TextBlock Text="接收远端复制内容到本机剪贴板" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,2,0,0" />
                                 </StackPanel>
                                 <CheckBox Grid.Column="1" Style="{StaticResource Toggle.Switch}" IsChecked="{Binding VncClipboardToLocal}" AutomationProperties.Name="剪贴板同步（远端 → 本机）" />
@@ -1041,7 +1041,7 @@
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,24,0" MaxWidth="560" HorizontalAlignment="Left">
-                                    <TextBlock Text="剪贴板同步（本机 → 远端）" Style="{StaticResource Text.Body}" />
+                                    <TextBlock Text="剪贴板：本机 → 远端" Style="{StaticResource Text.Body}" />
                                     <TextBlock Text="切换到会话时把本机剪贴板中的文本发送到远端。VNC 剪贴板无法传送中文等字符，这类内容可通过“更多会话操作”菜单作为键盘输入发送。" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,2,0,0" />
                                 </StackPanel>
                                 <CheckBox Grid.Column="1" Style="{StaticResource Toggle.Switch}" IsChecked="{Binding VncClipboardFromLocal}" AutomationProperties.Name="剪贴板同步（本机 → 远端）" />
@@ -1204,7 +1204,7 @@
                                          PasswordChanged="CloudPasswordBox_PasswordChanged" />
 
                             <StackPanel Visibility="{Binding IsRegisterMode, Converter={StaticResource BoolToVisibility}}">
-                                <TextBlock Text="确认主口令（至少 12 位）" Style="{StaticResource Text.FieldLabel}" Margin="0,6,0,0" />
+                                <TextBlock Text="确认主口令" ToolTip="至少 12 位" Style="{StaticResource Text.FieldLabel}" Margin="0,6,0,0" />
                                 <PasswordBox x:Name="CloudPasswordConfirmBox" Style="{StaticResource Input.PasswordBox}" Margin="0,4,0,4"
                                              PasswordChanged="CloudPasswordConfirmBox_PasswordChanged" />
                                 <CheckBox Style="{StaticResource Input.CheckBox}" Margin="0,6,0,0"
@@ -1264,7 +1264,7 @@
                                     Margin="0,12,0,10" Command="{Binding UnlockCommand}"
                                     IsEnabled="{Binding IsBusy, Converter={StaticResource InverseBool}}" />
                             <Border Style="{StaticResource Surface.Divider}" Margin="0,4,0,10" />
-                            <TextBlock Text="Recovery Key（忘记主口令时）" Style="{StaticResource Text.FieldLabel}" />
+                            <TextBlock Text="Recovery Key" ToolTip="忘记主口令时使用" Style="{StaticResource Text.FieldLabel}" />
                             <TextBox Style="{StaticResource Input.TextBox}" Margin="0,4,0,4"
                                      Text="{Binding RecoveryKeyInput, UpdateSourceTrigger=PropertyChanged}" />
                             <Button Content="用 Recovery Key 恢复" Style="{StaticResource Button.Secondary}" HorizontalAlignment="Left"
@@ -1434,7 +1434,7 @@
                         <!-- 危险操作：默认折叠 + 需手动输入「清除」才启用，避免误点 -->
                         <Expander Margin="0,12,0,0" Foreground="{DynamicResource Status.Danger}">
                             <Expander.Header>
-                                <TextBlock Text="危险操作（清除数据）" FontWeight="SemiBold"
+                                <TextBlock Text="危险操作" ToolTip="清除数据" FontWeight="SemiBold"
                                            Foreground="{DynamicResource Status.Danger}" />
                             </Expander.Header>
                             <Border Style="{StaticResource Surface.Card}" Padding="24,20"

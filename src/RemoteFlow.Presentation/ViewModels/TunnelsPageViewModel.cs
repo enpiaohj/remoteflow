@@ -254,7 +254,9 @@ public sealed partial class TunnelItemViewModel(TunnelDefinition tunnel, Connect
 
     public string Name => tunnel.Name;
 
-    public string RelayText => relay is null ? "中转服务器连接已不存在" : $"{relay.Name}（{relay.Host}:{relay.Port}）";
+    public string RelayText => relay is null ? "中转服务器连接已不存在" : relay.Name;
+
+    public string? RelayHint => relay is null ? null : $"{relay.Host}:{relay.Port}";
 
     public IReadOnlyList<string> ForwardTexts => tunnel.Forwards.Select(f =>
         $"127.0.0.1:{f.ListenPort}  →  {f.TargetHost}:{f.TargetPort}"
