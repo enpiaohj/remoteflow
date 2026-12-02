@@ -36,7 +36,9 @@
 - `RemoteFlow-v0.39.1-win-x64.zip`（内含同一份 EXE）
   - Size：85,668,102 bytes
   - SHA-256：`D046D419194D17BF674C332231D045CA772E39D398AF9783DEA6FA919D2FB5AE`
-
+- `RemoteFlow-v0.39.1-source.zip`（由标签 `v0.39.1` 导出，不含 `releases/`）
+  - Size：7,996,656 bytes
+  - SHA-256：`76DFC5C6AE9FF13BB84E79B66D02FA699ECF891BF1AE0FAFA8715624CFEFF729`
 ## [0.39.0] — 2026-12-02
 
 反向隧道（仅 Windows）：内网计算机经 `ssh -R` 把服务发布到一台 Linux 中转服务器，外部计算机以它为跳转主机访问；连接路径标记改为立体图标。
@@ -79,7 +81,9 @@
 - `RemoteFlow-v0.39.0-win-x64.zip`（内含同一份 EXE）
   - Size：85,666,499 bytes
   - SHA-256：`0D4579412A326DA5D8B8B0BCF7DE8FF94D54A27C625C3DC031A9BE5BE431A704`
-
+- `RemoteFlow-v0.39.0-source.zip`（由标签 `v0.39.0` 导出，不含 `releases/`）
+  - Size：7,993,353 bytes
+  - SHA-256：`4C82169539D414CD60CD10E305516CB09699324C3A0B76E8615B655A7A8EB668`
 ## [0.38.0] — 2026-12-02
 
 终端与 VNC 的日常使用增强；新增 SSH 跳转主机、RD 网关、网络唤醒与外部配置导入；连接编辑器改为页签。
