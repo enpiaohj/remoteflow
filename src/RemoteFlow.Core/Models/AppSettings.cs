@@ -200,6 +200,12 @@ public sealed class AppSettings
     /// </summary>
     public List<string> CollapsedGroupIds { get; set; } = [];
 
+    /// <summary>
+    /// 连接工作台列表各列的宽度（键：Name / Host / Proto / Tags / Group / Presence / Recent）。
+    /// 只记录用户拖动调整过的列，没有记录的列用默认宽度。
+    /// </summary>
+    public Dictionary<string, double> ConnectionColumnWidths { get; set; } = [];
+
     /// <summary>是否已完成默认分组种子（首启）。用于区分「真·首次安装」与「用户已删光分组」，
     /// 避免删光后每次启动又自动复活默认组。</summary>
     public bool DefaultGroupSeedDone { get; set; }
@@ -338,6 +344,7 @@ public sealed class AppSettings
     {
         var copy = (AppSettings)MemberwiseClone();
         copy.CollapsedGroupIds = [.. CollapsedGroupIds];
+        copy.ConnectionColumnWidths = new(ConnectionColumnWidths);
         copy.LastSessionProfileIds = [.. LastSessionProfileIds];
         return copy;
     }

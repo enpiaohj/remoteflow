@@ -52,11 +52,11 @@ public sealed partial class ConnectionItemViewModel
     /// <summary>标记的名称（读屏读出的就是它）。</summary>
     public string RouteBadge => UsesGateway ? "网关" : Jump is null ? "跳转不可用" : "跳转";
 
-    /// <summary>详情面板里的一行说明。</summary>
+    /// <summary>详情面板里的一行说明：用箭头表示路径，具体地址留给悬停详情。</summary>
     public string RouteSummary => UsesGateway
-        ? $"RD 网关 {Profile.Rdp.GatewayHost}"
+        ? $"本机 → RD 网关 {Profile.Rdp.GatewayHost} → 目标"
         : Jump is { } jump
-            ? $"SSH 跳转主机“{jump.Name}”（{Endpoint(jump)}）"
+            ? $"本机 → {jump.Name} → 目标"
             : "SSH 跳转主机不可用，请编辑连接后重新选择";
 
     /// <summary>标记的悬停详情。</summary>

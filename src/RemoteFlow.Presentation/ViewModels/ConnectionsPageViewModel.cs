@@ -1645,6 +1645,22 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
         _ = PersistSettingsAsync();
     }
 
+    /// <summary>用户调整过的列表列宽（见 <see cref="AppSettings.ConnectionColumnWidths"/>）。</summary>
+    public IReadOnlyDictionary<string, double> ConnectionColumnWidths
+        => _settings?.ConnectionColumnWidths ?? new Dictionary<string, double>();
+
+    /// <summary>保存列表列宽。由页面在拖动结束时调用。</summary>
+    public void SaveConnectionColumnWidths(IReadOnlyDictionary<string, double> widths)
+    {
+        if (_settings is null)
+        {
+            return;
+        }
+
+        _settings.ConnectionColumnWidths = new Dictionary<string, double>(widths);
+        _ = PersistSettingsAsync();
+    }
+
     private async Task PersistSettingsAsync()
     {
         try

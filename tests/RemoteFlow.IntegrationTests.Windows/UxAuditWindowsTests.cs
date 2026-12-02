@@ -18,6 +18,16 @@ public sealed class UxAuditWindowsTests
         => Assert.Equal(expected, ConnectionsPage.VisibleAdaptiveColumns(width));
 
     [Fact]
+    public void 列加宽后占位变多_次要列按优先级更早收起()
+    {
+        var widened = new Dictionary<string, double> { ["Host"] = 300, ["Name"] = 370 };
+        // 默认宽度下 968 能显示 地址 / 协议 / 最近连接；名称与地址各加宽 100 后，同样宽度只放得下地址
+        Assert.Equal(["Host"], ConnectionsPage.VisibleAdaptiveColumns(968, widened));
+        // 小于最小值的宽度按最小值（名称 150）处理：比默认窄 120，同样 760 宽能多放下协议列
+        Assert.Equal(["Host", "Proto"], ConnectionsPage.VisibleAdaptiveColumns(760, new Dictionary<string, double> { ["Name"] = 1 }));
+    }
+
+    [Fact]
     public void 图标按钮用提示文字作无障碍名称_文字按钮不改()
     {
         Assert.Equal("最小化", AccessibleNames.ResolveName(Geometry.Parse("M0,0 L1,1"), "最小化"));

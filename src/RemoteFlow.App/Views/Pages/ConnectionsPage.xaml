@@ -22,11 +22,44 @@
         <Visibility x:Key="ConnCol.RecentVis">Visible</Visibility>
         <Visibility x:Key="ConnCol.GroupVis">Visible</Visibility>
         <Visibility x:Key="ConnCol.TagsVis">Visible</Visibility>
-        <sys:Double x:Key="ConnCol.ProtoMin">42</sys:Double>
-        <sys:Double x:Key="ConnCol.HostMin">100</sys:Double>
-        <sys:Double x:Key="ConnCol.RecentMin">70</sys:Double>
-        <sys:Double x:Key="ConnCol.GroupMin">72</sys:Double>
-        <sys:Double x:Key="ConnCol.TagsMin">48</sys:Double>
+        <!-- 列宽固定（不随当前行内容变化，滚动时列不跳动）；值由代码后置按用户调整的宽度改写，收起的列为 0。 -->
+        <GridLength x:Key="ConnCol.NameW">270</GridLength>
+        <GridLength x:Key="ConnCol.HostW">200</GridLength>
+        <GridLength x:Key="ConnCol.ProtoW">120</GridLength>
+        <GridLength x:Key="ConnCol.TagsW">200</GridLength>
+        <GridLength x:Key="ConnCol.GroupW">168</GridLength>
+        <GridLength x:Key="ConnCol.PresenceW">120</GridLength>
+        <GridLength x:Key="ConnCol.RecentW">100</GridLength>
+        <!-- 列头右缘的拖动条：平时是一条淡线，指向或拖动时变为强调色 -->
+        <Style x:Key="ConnCol.Grip" TargetType="Thumb">
+            <Setter Property="Width" Value="10" />
+            <Setter Property="HorizontalAlignment" Value="Right" />
+            <Setter Property="Margin" Value="0,7,-5,7" />
+            <Setter Property="Cursor" Value="SizeWE" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="ToolTip" Value="拖动调整列宽，双击恢复默认宽度" />
+            <Setter Property="AutomationProperties.Name" Value="调整列宽" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Thumb">
+                        <Border Background="Transparent">
+                            <Border x:Name="Line" Width="1" HorizontalAlignment="Center"
+                                    Background="{DynamicResource Stroke.Default}" Opacity="0.45" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Line" Property="Background" Value="{DynamicResource Brand.Default}" />
+                                <Setter TargetName="Line" Property="Opacity" Value="1" />
+                            </Trigger>
+                            <Trigger Property="IsDragging" Value="True">
+                                <Setter TargetName="Line" Property="Background" Value="{DynamicResource Brand.Default}" />
+                                <Setter TargetName="Line" Property="Opacity" Value="1" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <!-- 名称文字上限：列表很窄时缩短，保证状态与操作列仍在可视区 -->
         <sys:Double x:Key="ConnCol.NameMax">210</sys:Double>
         <conv:BoolToVisibilityConverter x:Key="BoolToVisibility" />
@@ -151,13 +184,13 @@
                 <Grid.ColumnDefinitions>
                     <!-- 首列已并入名称列（勾选框插在名称列内部，凭据页同款），此列保留为空 → 0 宽 -->
                     <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="Auto" MinWidth="150" MaxWidth="440" SharedSizeGroup="ColName" />
-                    <ColumnDefinition Width="Auto" MinWidth="{DynamicResource ConnCol.HostMin}" SharedSizeGroup="ColHost" />
-                    <ColumnDefinition Width="Auto" MinWidth="{DynamicResource ConnCol.ProtoMin}" SharedSizeGroup="ColProto" />
-                    <ColumnDefinition Width="Auto" MinWidth="{DynamicResource ConnCol.TagsMin}" SharedSizeGroup="ColTags" />
-                    <ColumnDefinition Width="Auto" MinWidth="{DynamicResource ConnCol.GroupMin}" MaxWidth="160" SharedSizeGroup="ColGroup" />
-                    <ColumnDefinition Width="Auto" MinWidth="58" SharedSizeGroup="ColPresence" />
-                    <ColumnDefinition Width="Auto" MinWidth="{DynamicResource ConnCol.RecentMin}" SharedSizeGroup="ColRecent" />
+                    <ColumnDefinition Width="{DynamicResource ConnCol.NameW}" />
+                    <ColumnDefinition Width="{DynamicResource ConnCol.HostW}" />
+                    <ColumnDefinition Width="{DynamicResource ConnCol.ProtoW}" />
+                    <ColumnDefinition Width="{DynamicResource ConnCol.TagsW}" />
+                    <ColumnDefinition Width="{DynamicResource ConnCol.GroupW}" />
+                    <ColumnDefinition Width="{DynamicResource ConnCol.PresenceW}" />
+                    <ColumnDefinition Width="{DynamicResource ConnCol.RecentW}" />
                     <ColumnDefinition Width="*" MinWidth="0" />
                     <ColumnDefinition Width="26" />
                     <ColumnDefinition Width="26" />
@@ -165,7 +198,7 @@
                     <ColumnDefinition Width="26" />
                 </Grid.ColumnDefinitions>
 
-                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" ClipToBounds="True">
                     <!-- 多选行勾选框：插在名称列内部——出现时吃名称列富余宽度，只推动名称，
                          后续字段不位移（凭据页同款效果） -->
                     <CheckBox Width="26" Height="26" Margin="0,0,6,0"
@@ -213,13 +246,13 @@
 
                 <TextBlock Grid.Column="2" Visibility="{DynamicResource ConnCol.HostVis}" Text="{Binding HostDisplay}" Style="{StaticResource Text.BodySecondary}"
                            FontFamily="{StaticResource MonoFont}" FontSize="11" Margin="28,0,0,0"
-                           MaxWidth="170" TextTrimming="CharacterEllipsis" />
+                           TextTrimming="CharacterEllipsis" />
                 <!-- 统一协议徽章：协议色图标 + 协议缩写。 -->
                 <ContentControl Grid.Column="3" Content="{Binding}" Visibility="{DynamicResource ConnCol.ProtoVis}"
                                 ContentTemplate="{StaticResource ProtocolBadge.Template}"
                                 VerticalAlignment="Center" HorizontalAlignment="Left" Margin="28,0,0,0" />
 
-                <StackPanel Grid.Column="4" Visibility="{DynamicResource ConnCol.TagsVis}" Orientation="Horizontal" VerticalAlignment="Center" Margin="28,0,0,0">
+                <StackPanel Grid.Column="4" Visibility="{DynamicResource ConnCol.TagsVis}" Orientation="Horizontal" VerticalAlignment="Center" Margin="28,0,0,0" ClipToBounds="True">
                     <ItemsControl ItemsSource="{Binding Tags}">
                         <ItemsControl.ItemsPanel>
                             <ItemsPanelTemplate><StackPanel Orientation="Horizontal" /></ItemsPanelTemplate>
@@ -248,7 +281,7 @@
                 <!-- 分组：次级灰文字，超长截断，tooltip 给出完整分组路径 -->
                 <TextBlock Grid.Column="5" Visibility="{DynamicResource ConnCol.GroupVis}" Text="{Binding GroupName}" ToolTip="{Binding GroupPath}"
                            Style="{StaticResource Text.BodySecondary}" FontSize="12" Margin="28,0,0,0"
-                           VerticalAlignment="Center" MaxWidth="140" TextTrimming="CharacterEllipsis" />
+                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
 
                 <!-- 统一状态指示：在线绿 / 已连接蓝 / 离线灰 / 异常红 / 连接中琥珀。 -->
                 <!-- 右侧留 14 与「最近连接」拉开，避免状态胶囊与时间文字贴在一起；左 8 与列头「在线」对齐 -->
@@ -394,7 +427,7 @@
 
     <!-- 连接工作台：上下文条（标题 + 统计 + 动作）→ 筛选条（搜索 + 筛选）→
          工作台（资源树 | 列表）。分区用发丝线，不再套卡片（概念设计 v0.2）。 -->
-    <Grid Grid.IsSharedSizeScope="True" Background="{DynamicResource Bg.Workspace}">
+    <Grid Background="{DynamicResource Bg.Workspace}">
         <Grid.RowDefinitions>
             <RowDefinition Height="50" />
             <RowDefinition Height="Auto" />
@@ -749,13 +782,13 @@
 
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="Auto" MinWidth="150" MaxWidth="440" SharedSizeGroup="ColName" />
-                                <ColumnDefinition Width="Auto" MinWidth="{DynamicResource ConnCol.HostMin}" SharedSizeGroup="ColHost" />
-                                <ColumnDefinition Width="Auto" MinWidth="{DynamicResource ConnCol.ProtoMin}" SharedSizeGroup="ColProto" />
-                                <ColumnDefinition Width="Auto" MinWidth="{DynamicResource ConnCol.TagsMin}" SharedSizeGroup="ColTags" />
-                                <ColumnDefinition Width="Auto" MinWidth="{DynamicResource ConnCol.GroupMin}" MaxWidth="160" SharedSizeGroup="ColGroup" />
-                                <ColumnDefinition Width="Auto" MinWidth="58" SharedSizeGroup="ColPresence" />
-                                <ColumnDefinition Width="Auto" MinWidth="{DynamicResource ConnCol.RecentMin}" SharedSizeGroup="ColRecent" />
+                                <ColumnDefinition Width="{DynamicResource ConnCol.NameW}" />
+                                <ColumnDefinition Width="{DynamicResource ConnCol.HostW}" />
+                                <ColumnDefinition Width="{DynamicResource ConnCol.ProtoW}" />
+                                <ColumnDefinition Width="{DynamicResource ConnCol.TagsW}" />
+                                <ColumnDefinition Width="{DynamicResource ConnCol.GroupW}" />
+                                <ColumnDefinition Width="{DynamicResource ConnCol.PresenceW}" />
+                                <ColumnDefinition Width="{DynamicResource ConnCol.RecentW}" />
                                 <ColumnDefinition Width="*" MinWidth="8" />
                                 <ColumnDefinition Width="26" />
                                 <ColumnDefinition Width="26" />
@@ -808,6 +841,15 @@
                                        Background="Transparent" Cursor="Hand" ToolTip="按最近连接排序" Tag="LastConnected"
                                        MouseLeftButtonUp="OnSortHeaderClick" />
                             <TextBlock Grid.Column="9" Grid.ColumnSpan="4" Text="操作" HorizontalAlignment="Center" Style="{StaticResource Text.Label}" />
+
+                            <!-- 列宽拖动条（放在最后，盖在列头之上）；收起的列不显示 -->
+                            <Thumb Grid.Column="1" Tag="Name" Style="{StaticResource ConnCol.Grip}" DragDelta="OnColumnGripDelta" DragCompleted="OnColumnGripCompleted" MouseDoubleClick="OnColumnGripReset" />
+                            <Thumb Grid.Column="2" Tag="Host" Visibility="{DynamicResource ConnCol.HostVis}" Style="{StaticResource ConnCol.Grip}" DragDelta="OnColumnGripDelta" DragCompleted="OnColumnGripCompleted" MouseDoubleClick="OnColumnGripReset" />
+                            <Thumb Grid.Column="3" Tag="Proto" Visibility="{DynamicResource ConnCol.ProtoVis}" Style="{StaticResource ConnCol.Grip}" DragDelta="OnColumnGripDelta" DragCompleted="OnColumnGripCompleted" MouseDoubleClick="OnColumnGripReset" />
+                            <Thumb Grid.Column="4" Tag="Tags" Visibility="{DynamicResource ConnCol.TagsVis}" Style="{StaticResource ConnCol.Grip}" DragDelta="OnColumnGripDelta" DragCompleted="OnColumnGripCompleted" MouseDoubleClick="OnColumnGripReset" />
+                            <Thumb Grid.Column="5" Tag="Group" Visibility="{DynamicResource ConnCol.GroupVis}" Style="{StaticResource ConnCol.Grip}" DragDelta="OnColumnGripDelta" DragCompleted="OnColumnGripCompleted" MouseDoubleClick="OnColumnGripReset" />
+                            <Thumb Grid.Column="6" Tag="Presence" Style="{StaticResource ConnCol.Grip}" DragDelta="OnColumnGripDelta" DragCompleted="OnColumnGripCompleted" MouseDoubleClick="OnColumnGripReset" />
+                            <Thumb Grid.Column="7" Tag="Recent" Visibility="{DynamicResource ConnCol.RecentVis}" Style="{StaticResource ConnCol.Grip}" DragDelta="OnColumnGripDelta" DragCompleted="OnColumnGripCompleted" MouseDoubleClick="OnColumnGripReset" />
                         </Grid>
 
                         <!-- 批量操作栏（勾选 ≥1 项时替换列头） -->
