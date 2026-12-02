@@ -398,7 +398,7 @@
                             </ControlTemplate>
                         </Button.Template>
                     </Button>
-                    <!-- 更新提示：标题栏里只放一个与其它图标同系的立体图标（版本号在悬停提示里），不抢注意力；
+                    <!-- 更新提示：标题栏里只放一个扁平的绿色下载图标（版本号在悬停提示里），不抢注意力；
                          下载中 / 可重启 / 失败这些需要说明的状态才在图标旁带一行小字。
                          单击直接做当前这一步（下载 → 重启；失败时重试）；“本次不提示”等次要操作在右键菜单。 -->
                     <Border x:Name="UpdateHintPill" Height="28" Margin="6,0,0,0" Background="Transparent"
@@ -414,8 +414,8 @@
                                     <ControlTemplate TargetType="Button">
                                         <Border x:Name="Hover" CornerRadius="8" Background="Transparent" Padding="5,0" Height="28">
                                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                <Image Style="{StaticResource DeviceIcon.Image}" Width="18" Height="18"
-                                                       Source="{StaticResource ResourceIcon.Update}" />
+                                                <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.Download}" Width="15" Height="15"
+                                                      Fill="{DynamicResource Status.Success}" VerticalAlignment="Center" />
                                                 <TextBlock Text="{Binding Update.HintLabel}" FontSize="11.5" VerticalAlignment="Center" Margin="6,0,2,1">
                                                     <TextBlock.Style>
                                                         <Style TargetType="TextBlock">

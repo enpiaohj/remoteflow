@@ -427,29 +427,6 @@
         </DrawingImage.Drawing>
     </DrawingImage>
 
-    <!-- 有新版本：淡绿色立体圆角方块里的向上箭头（标题栏只放这一个图标，颜色轻、不抢注意力） -->
-    <DrawingImage x:Key="ResourceIcon.Update">
-        <DrawingImage.Drawing>
-            <DrawingGroup>
-                <GeometryDrawing Brush="#1F0B5C3A"><GeometryDrawing.Geometry><RectangleGeometry Rect="6,9,55,52" RadiusX="16" RadiusY="16" /></GeometryDrawing.Geometry></GeometryDrawing>
-                <GeometryDrawing>
-                    <GeometryDrawing.Brush>
-                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                            <GradientStop Color="#F0FCF6" Offset="0" />
-                            <GradientStop Color="#C2EDD8" Offset="1" />
-                        </LinearGradientBrush>
-                    </GeometryDrawing.Brush>
-                    <GeometryDrawing.Pen><Pen Brush="#FF9BDCBC" Thickness="2" /></GeometryDrawing.Pen>
-                    <GeometryDrawing.Geometry><RectangleGeometry Rect="4,6,53,50" RadiusX="15" RadiusY="15" /></GeometryDrawing.Geometry>
-                </GeometryDrawing>
-                <GeometryDrawing Brush="#80FFFFFF" Geometry="M19,9 H42 C49,9 53,13 53,20 V23 C38,18 22,19 8,29 V20 C8,13 12,9 19,9 Z" />
-                <GeometryDrawing Geometry="M30.5,44 V19 M20,29.5 L30.5,19 L41,29.5">
-                    <GeometryDrawing.Pen><Pen Brush="#FF22946A" Thickness="6" StartLineCap="Round" EndLineCap="Round" LineJoin="Round" /></GeometryDrawing.Pen>
-                </GeometryDrawing>
-            </DrawingGroup>
-        </DrawingImage.Drawing>
-    </DrawingImage>
-
     <!-- 连接资源智能视图：专用矢量图标，不借用单一设备或字体字符。 -->
     <DrawingImage x:Key="ResourceIcon.AllDevices">
         <DrawingImage.Drawing>
