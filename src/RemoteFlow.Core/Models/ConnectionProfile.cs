@@ -80,6 +80,22 @@ public sealed class ConnectionProfile
         _ => 0
     };
 
+    /// <summary>
+    /// 本次连接用的副本：与原连接同一个 Id、其余设置不变，只是不经 SSH 跳转主机。
+    /// 只用来建立会话，不会写回连接库，原连接的跳转设置不受影响。
+    /// </summary>
+    public ConnectionProfile WithoutJumpHost()
+    {
+        var copy = Clone(Name);
+        copy.Id = Id;
+        copy.Favorite = Favorite;
+        copy.CreatedAt = CreatedAt;
+        copy.UpdatedAt = UpdatedAt;
+        copy.LastConnectedAt = LastConnectedAt;
+        copy.Network.JumpConnectionId = null;
+        return copy;
+    }
+
     /// <summary>创建一份副本，用于「复制连接」功能。副本拥有新的 Id 与名称。</summary>
     public ConnectionProfile Clone(string newName)
     {

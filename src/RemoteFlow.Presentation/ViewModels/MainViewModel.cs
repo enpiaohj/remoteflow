@@ -184,6 +184,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         // 详情「打开会话 ▾ → 新建会话」：跳过去重聚焦，强制为同一设备再开一个会话。
         ConnectionsPage.NewSessionRequested += async (_, profile) => await OpenSessionAsync(profile, forceNew: true);
+        ConnectionsPage.DirectConnectRequested += async (_, profile) => await OpenDirectSessionAsync(profile);
 
         // 同一主机的 PowerShell 远程会话：与远程桌面会话相互独立。
         ConnectionsPage.OpenPowerShellRequested += async (_, profile) => await OpenPowerShellAsync(profile);
@@ -1568,6 +1569,24 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public Task OpenSessionAsync(ConnectionProfile profile, bool forceNew = false)
         => OpenSessionCoreAsync(profile, forceNew, failures: null, SessionKind.Default);
 
+    /// <summary>
+    /// 本次不经跳转主机、直接连接目标。已有这样的直连会话则聚焦它；
+    /// 经跳转主机的会话不受影响（会话标签上没有跳转标记的就是直连）。连接设置不改。
+    /// </summary>
+    public Task OpenDirectSessionAsync(ConnectionProfile profile)
+    {
+        var existing = Tabs.OfType<SessionTabViewModel>().FirstOrDefault(t =>
+            t.Session.Profile.Id == profile.Id && t.Session.Kind == SessionKind.Default
+            && t.Session.Profile.Network.JumpConnectionId is null);
+        if (existing is not null)
+        {
+            SelectedTab = existing;
+            return Task.CompletedTask;
+        }
+
+        return OpenSessionCoreAsync(profile.WithoutJumpHost(), forceNew: true, failures: null, SessionKind.Default);
+    }
+
     /// <summary>打开该主机的 PowerShell 远程会话；已有则聚焦它。不影响同一主机的远程桌面会话。</summary>
     public Task OpenPowerShellAsync(ConnectionProfile profile)
         => OpenSessionCoreAsync(profile, forceNew: false, failures: null, SessionKind.PowerShell);
@@ -1585,7 +1604,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         if (!forceNew)
         {
             var existing = Tabs.OfType<SessionTabViewModel>()
-                .FirstOrDefault(t => t.Session.Profile.Id == profile.Id && t.Session.Kind == kind);
+                .FirstOrDefault(t => t.Session.Profile.Id == profile.Id && t.Session.Kind == kind
+                                     && t.Session.Profile.Network.JumpConnectionId == profile.Network.JumpConnectionId);
             if (existing is not null)
             {
                 SelectedTab = existing;

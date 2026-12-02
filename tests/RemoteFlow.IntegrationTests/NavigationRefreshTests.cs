@@ -421,6 +421,26 @@ public sealed class NavigationRefreshTests : IDisposable
     }
 
     [Fact]
+    public async Task 直接连接建出不经跳转主机的会话_重复发起聚焦同一会话_原连接设置不变()
+    {
+        var profile = new ConnectionProfile { Name = "内网主机", Host = "web.internal.example", Protocol = ProtocolType.Ssh };
+        profile.Network.JumpConnectionId = Guid.NewGuid();
+
+        await _main.OpenDirectSessionAsync(profile);
+
+        var tab = Assert.Single(_main.Tabs.OfType<SessionTabViewModel>());
+        Assert.Equal(profile.Id, tab.Session.Profile.Id);
+        Assert.Null(tab.Session.Profile.Network.JumpConnectionId); // 会话本身是直连：标签上没有跳转标记
+        Assert.False(tab.HasRoute);
+        Assert.NotNull(profile.Network.JumpConnectionId);           // 原连接的跳转设置不变
+
+        _main.SelectedTab = _main.WorkspaceTab;
+        await _main.OpenDirectSessionAsync(profile);
+        Assert.Single(_main.Tabs.OfType<SessionTabViewModel>());
+        Assert.Same(tab, _main.SelectedTab);
+    }
+
+    [Fact]
     public async Task 连接没分配凭据时每次连接都弹框输入账号和密码()
     {
         _dialogs.SupportsConnectionCredentialPrompt = true;

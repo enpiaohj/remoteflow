@@ -102,6 +102,8 @@
             <!-- 分组约定（全应用右键菜单一致）：会话动作 → 工具 → 整理 → 跳转 → 破坏性操作（警示色，永远在最后）。 -->
             <MenuItem Tag="connect" Header="连接" InputGestureText="Enter" views:MenuItemAssist.IconKey="Ui.Connect" Click="OnConnectMenuClick" />
             <MenuItem Tag="newsession" Header="新建会话" views:MenuItemAssist.IconKey="Ui.Add" Click="OnNewSessionMenuClick" />
+            <!-- 仅设置了跳转主机的连接显示：本次不经跳转主机直接连接，不改连接设置 -->
+            <MenuItem Tag="direct" Header="直接连接" views:MenuItemAssist.IconKey="Ui.Connect" Click="OnDirectConnectMenuClick" />
             <MenuItem Tag="reconnect" Header="重新连接" views:MenuItemAssist.IconKey="Ui.Refresh" Click="OnReconnectMenuClick" />
             <MenuItem Tag="disconnect" Header="断开连接" views:MenuItemAssist.IconKey="Ui.Disconnected" Click="OnDisconnectMenuClick" />
             <!-- 仅 Windows 版上的 RDP 主机显示 -->

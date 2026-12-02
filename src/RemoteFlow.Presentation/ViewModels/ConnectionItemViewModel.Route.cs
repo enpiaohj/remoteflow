@@ -14,6 +14,22 @@ public sealed partial class ConnectionItemViewModel
 
     private bool UsesGateway => Profile.Protocol == ProtocolType.Rdp && Profile.Rdp.UsesGateway;
 
+    /// <summary>
+    /// 是否提供“直接连接”：设置了跳转主机，且目标不是本机回环地址
+    /// （回环目标如反向隧道发布的服务，只有经跳转主机才有意义）。跳转主机不可用时同样可以直连。
+    /// </summary>
+    public bool CanConnectDirect => UsesJump && !Profile.Vmware.Enabled && !IsLoopbackTarget;
+
+    private bool IsLoopbackTarget
+    {
+        get
+        {
+            var host = Profile.Host.Trim();
+            return host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+                   || (System.Net.IPAddress.TryParse(host, out var address) && System.Net.IPAddress.IsLoopback(address));
+        }
+    }
+
     /// <summary>不是直接连接，需要在列表和详情里标出来。</summary>
     public bool HasRoute => UsesJump || UsesGateway;
 

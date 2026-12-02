@@ -389,6 +389,9 @@ public partial class ConnectionsPage : UserControl
                     // 断开连接 / 新建会话只在存在活动会话时出现（前者关闭该连接全部活动会话，后者强制再开一个）。
                     item.Visibility = row?.HasActiveSession == true ? Visibility.Visible : Visibility.Collapsed;
                     break;
+                case "direct":
+                    item.Visibility = row?.CanConnectDirect == true ? Visibility.Visible : Visibility.Collapsed;
+                    break;
                 case "powershell":
                     item.Visibility = vm.CanOpenPowerShell(row) ? Visibility.Visible : Visibility.Collapsed;
                     break;
@@ -648,6 +651,15 @@ public partial class ConnectionsPage : UserControl
         if (ResolveItem(sender) is { } item && ViewModel is { } viewModel)
         {
             viewModel.NewSessionCommand.Execute(item);
+        }
+    }
+
+    /// <summary>本次不经跳转主机，直接连接目标。</summary>
+    private void OnDirectConnectMenuClick(object sender, RoutedEventArgs e)
+    {
+        if (ResolveItem(sender) is { } item && ViewModel is { } viewModel)
+        {
+            viewModel.ConnectDirectCommand.Execute(item);
         }
     }
 

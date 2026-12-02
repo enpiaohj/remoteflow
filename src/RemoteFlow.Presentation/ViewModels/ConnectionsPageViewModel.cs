@@ -1677,6 +1677,9 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
     /// <summary>详情「打开会话 ▾ → 新建会话」：跳过去重聚焦，强制为该设备再开一个会话。</summary>
     public event EventHandler<ConnectionProfile>? NewSessionRequested;
 
+    /// <summary>右键「直接连接」：本次不经跳转主机，直接连目标。</summary>
+    public event EventHandler<ConnectionProfile>? DirectConnectRequested;
+
     /// <summary>请求打开该主机的 PowerShell 远程会话。</summary>
     public event EventHandler<ConnectionProfile>? OpenPowerShellRequested;
 
@@ -1691,6 +1694,17 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
         if (item is not null && CanOpenPowerShell(item))
         {
             OpenPowerShellRequested?.Invoke(this, item.Profile);
+        }
+    }
+
+    /// <summary>设置了跳转主机的连接，本次改为直接连接；不改连接设置。</summary>
+    [RelayCommand]
+    private void ConnectDirect(ConnectionItemViewModel? item)
+    {
+        item ??= SelectedItem;
+        if (item is { CanConnectDirect: true })
+        {
+            DirectConnectRequested?.Invoke(this, item.Profile);
         }
     }
 

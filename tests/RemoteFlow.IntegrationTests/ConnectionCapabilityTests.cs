@@ -427,6 +427,47 @@ public sealed class ConnectionCapabilityTests : IDisposable
     }
 
     [Fact]
+    public void 直接连接选项只对设置了跳转主机且目标不是回环地址的连接提供()
+    {
+        var plain = new ConnectionItemViewModel(new ConnectionProfile { Name = "p", Host = "p.example", Protocol = ProtocolType.Ssh });
+        Assert.False(plain.CanConnectDirect);
+
+        var viaJump = new ConnectionProfile { Name = "j", Host = "web.internal.example", Protocol = ProtocolType.Rdp };
+        viaJump.Network.JumpConnectionId = Guid.NewGuid();
+        Assert.True(new ConnectionItemViewModel(viaJump).CanConnectDirect); // 跳转主机已不可用时同样可以直连
+
+        foreach (var loopback in new[] { "127.0.0.1", "localhost", "::1", " 127.0.0.5 " })
+        {
+            var tunneled = new ConnectionProfile { Name = "t", Host = loopback, Protocol = ProtocolType.Rdp };
+            tunneled.Network.JumpConnectionId = Guid.NewGuid();
+            Assert.False(new ConnectionItemViewModel(tunneled).CanConnectDirect, loopback);
+        }
+    }
+
+    [Fact]
+    public void 直连副本保留原连接标识与设置_只去掉跳转主机()
+    {
+        var original = new ConnectionProfile
+        {
+            Name = "web", Host = "web.internal.example", Port = 2200, Protocol = ProtocolType.Ssh,
+            CredentialId = Guid.NewGuid(), Favorite = true, Notes = "备注",
+        };
+        original.Network.JumpConnectionId = Guid.NewGuid();
+        var jumpId = original.Network.JumpConnectionId;
+
+        var direct = original.WithoutJumpHost();
+
+        Assert.Equal(original.Id, direct.Id);
+        Assert.Equal("web", direct.Name);
+        Assert.Equal(2200, direct.Port);
+        Assert.Equal(original.CredentialId, direct.CredentialId);
+        Assert.True(direct.Favorite);
+        Assert.Null(direct.Network.JumpConnectionId);
+        Assert.Equal(jumpId, original.Network.JumpConnectionId); // 原连接不受影响
+        Assert.NotSame(original.Network, direct.Network);
+    }
+
+    [Fact]
     public void 跳转主机不可用或经RD网关时没有可探测地址()
     {
         var orphan = new ConnectionProfile { Name = "o", Host = "o", Port = 22, Protocol = ProtocolType.Ssh };
