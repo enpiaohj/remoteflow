@@ -23,12 +23,12 @@
         <Visibility x:Key="ConnCol.GroupVis">Visible</Visibility>
         <Visibility x:Key="ConnCol.TagsVis">Visible</Visibility>
         <!-- 列宽固定（不随当前行内容变化，滚动时列不跳动）；值由代码后置按用户调整的宽度改写，收起的列为 0。 -->
-        <GridLength x:Key="ConnCol.NameW">270</GridLength>
+        <GridLength x:Key="ConnCol.NameW">230</GridLength>
         <GridLength x:Key="ConnCol.HostW">200</GridLength>
         <GridLength x:Key="ConnCol.ProtoW">120</GridLength>
         <GridLength x:Key="ConnCol.TagsW">200</GridLength>
         <GridLength x:Key="ConnCol.GroupW">168</GridLength>
-        <GridLength x:Key="ConnCol.PresenceW">120</GridLength>
+        <GridLength x:Key="ConnCol.PresenceW">104</GridLength>
         <GridLength x:Key="ConnCol.RecentW">100</GridLength>
         <!-- 列头右缘的拖动条：平时是一条淡线，指向或拖动时变为强调色 -->
         <Style x:Key="ConnCol.Grip" TargetType="Thumb">
@@ -191,7 +191,7 @@
                     <ColumnDefinition Width="{DynamicResource ConnCol.GroupW}" />
                     <ColumnDefinition Width="{DynamicResource ConnCol.PresenceW}" />
                     <ColumnDefinition Width="{DynamicResource ConnCol.RecentW}" />
-                    <ColumnDefinition Width="*" MinWidth="0" />
+                    <ColumnDefinition Width="*" MinWidth="64" />
                     <ColumnDefinition Width="26" />
                     <ColumnDefinition Width="26" />
                     <ColumnDefinition Width="26" />
@@ -287,7 +287,7 @@
                 <!-- 右侧留 14 与「最近连接」拉开，避免状态胶囊与时间文字贴在一起；左 8 与列头「在线」对齐 -->
                 <ContentControl Grid.Column="6" Content="{Binding}"
                                 ContentTemplate="{StaticResource ConnectionStatus.Template}"
-                                VerticalAlignment="Center" HorizontalAlignment="Left" Margin="28,0,28,0">
+                                VerticalAlignment="Center" HorizontalAlignment="Left" Margin="20,0,20,0">
                     <!-- 在线检测关闭、又没有会话时，这一格只会显示「● —」：不显示（Hidden 保留列宽）。
                          有会话时照常显示「已连接 / 连接中 / 异常」。 -->
                     <ContentControl.Style>
@@ -789,7 +789,7 @@
                                 <ColumnDefinition Width="{DynamicResource ConnCol.GroupW}" />
                                 <ColumnDefinition Width="{DynamicResource ConnCol.PresenceW}" />
                                 <ColumnDefinition Width="{DynamicResource ConnCol.RecentW}" />
-                                <ColumnDefinition Width="*" MinWidth="8" />
+                                <ColumnDefinition Width="*" MinWidth="64" />
                                 <ColumnDefinition Width="26" />
                                 <ColumnDefinition Width="26" />
                                 <ColumnDefinition Width="26" />
@@ -834,7 +834,7 @@
                                        MouseLeftButtonUp="OnSortHeaderClick" />
                             <TextBlock Grid.Column="4" Visibility="{DynamicResource ConnCol.TagsVis}" Text="标签" Style="{StaticResource Text.Label}" Margin="30,0,0,0" />
                             <TextBlock Grid.Column="5" Visibility="{DynamicResource ConnCol.GroupVis}" Text="分组" Style="{StaticResource Text.Label}" Margin="28,0,0,0" />
-                            <TextBlock Grid.Column="6" Text="{Binding StatusHeaderText}" Style="{StaticResource Text.Label}" Margin="28,0,28,0"
+                            <TextBlock Grid.Column="6" Text="{Binding StatusHeaderText}" Style="{StaticResource Text.Label}" Margin="31,0,9,0"
                                        Background="Transparent" Cursor="Hand" ToolTip="按状态排序（在线在前）" Tag="Status"
                                        MouseLeftButtonUp="OnSortHeaderClick" />
                             <TextBlock Grid.Column="7" Visibility="{DynamicResource ConnCol.RecentVis}" Text="{Binding RecentHeaderText}" Style="{StaticResource Text.Label}" Margin="0,0,10,0"
