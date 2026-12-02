@@ -398,10 +398,10 @@
                             </ControlTemplate>
                         </Button.Template>
                     </Button>
-                    <!-- 更新提示：浅底细边的小胶囊（箭头 + 「新版本」+ 关闭；版本号在悬停提示里），不发光不闪动，不抢注意力。
-                         单击主体直接做当前这一步（下载 → 重启；失败时重试）；右侧 ✕ 表示本次不更新；次要操作在右键菜单。 -->
-                    <Border x:Name="UpdateHintPill" Height="24" Margin="10,0,0,0" CornerRadius="12" SnapsToDevicePixels="True"
-                            Background="{DynamicResource Bg.Layer}" BorderBrush="{DynamicResource Stroke.Subtle}" BorderThickness="1"
+                    <!-- 更新提示：标题栏里只放一个与其它图标同系的立体图标（版本号在悬停提示里），不抢注意力；
+                         下载中 / 可重启 / 失败这些需要说明的状态才在图标旁带一行小字。
+                         单击直接做当前这一步（下载 → 重启；失败时重试）；“本次不提示”等次要操作在右键菜单。 -->
+                    <Border x:Name="UpdateHintPill" Height="28" Margin="6,0,0,0" Background="Transparent"
                             Visibility="{Binding Update.ShowUpdateHint, Converter={StaticResource BoolToVisibility}, FallbackValue=Collapsed, TargetNullValue=Collapsed}">
                         <StackPanel Orientation="Horizontal">
                             <Button x:Name="UpdateHintButton" Cursor="Hand" Focusable="False"
@@ -412,20 +412,26 @@
                                     Command="{Binding Update.PrimaryHintCommand}">
                                 <Button.Template>
                                     <ControlTemplate TargetType="Button">
-                                        <Border x:Name="Hover" CornerRadius="11" Background="Transparent" Padding="9,0,9,0">
+                                        <Border x:Name="Hover" CornerRadius="8" Background="Transparent" Padding="5,0" Height="28">
                                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                <Path Data="M4,10 V1 M0.5,4.5 L4,1 L7.5,4.5" Width="8" Height="11" Margin="0,0,6,0"
-                                                      VerticalAlignment="Center" Stroke="{DynamicResource Brand.Default}" StrokeThickness="1.6"
-                                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
-                                                <TextBlock Text="{Binding Update.HintLabel}" FontSize="11.5" VerticalAlignment="Center" Margin="0,0,0,1"
-                                                           Foreground="{DynamicResource Text.Secondary}" />
+                                                <Image Style="{StaticResource DeviceIcon.Image}" Width="18" Height="18"
+                                                       Source="{StaticResource ResourceIcon.Update}" />
+                                                <TextBlock Text="{Binding Update.HintLabel}" FontSize="11.5" VerticalAlignment="Center" Margin="6,0,2,1">
+                                                    <TextBlock.Style>
+                                                        <Style TargetType="TextBlock">
+                                                            <Setter Property="Foreground" Value="{DynamicResource Text.Secondary}" />
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding Update.HintLabel}" Value="新版本">
+                                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBlock.Style>
+                                                </TextBlock>
                                             </StackPanel>
                                         </Border>
                                         <ControlTemplate.Triggers>
                                             <Trigger Property="IsMouseOver" Value="True">
-                                                <Setter TargetName="Hover" Property="Background" Value="{DynamicResource Brand.Subtle}" />
-                                            </Trigger>
-                                            <Trigger Property="IsPressed" Value="True">
                                                 <Setter TargetName="Hover" Property="Background" Value="{DynamicResource Bg.Hover}" />
                                             </Trigger>
                                         </ControlTemplate.Triggers>
@@ -437,34 +443,10 @@
                                                   Visibility="{Binding CanOpenReleasePage, Converter={StaticResource BoolToVisibility}}" />
                                         <MenuItem Header="取消下载" Command="{Binding CancelDownloadCommand}"
                                                   Visibility="{Binding IsDownloading, Converter={StaticResource BoolToVisibility}}" />
+                                        <MenuItem Header="本次不提示" ToolTip="下次启动时再提示" Command="{Binding DismissUpdateHintCommand}"
+                                                  Visibility="{Binding CanDismissHint, Converter={StaticResource BoolToVisibility}}" />
                                     </ContextMenu>
                                 </Button.ContextMenu>
-                            </Button>
-                            <Button Width="26" Cursor="Hand" Focusable="False"
-                                    ToolTip="本次不更新（下次启动时再提示）"
-                                    AutomationProperties.Name="本次不更新"
-                                    shell:WindowChrome.IsHitTestVisibleInChrome="True"
-                                    Command="{Binding Update.DismissUpdateHintCommand}"
-                                    Visibility="{Binding Update.CanDismissHint, Converter={StaticResource BoolToVisibility}, FallbackValue=Collapsed}">
-                                <Button.Template>
-                                    <ControlTemplate TargetType="Button">
-                                        <Grid Background="Transparent">
-                                            <!-- 与主体之间的细分隔线 -->
-                                            <Rectangle Width="1" Height="14" HorizontalAlignment="Left"
-                                                       Fill="{DynamicResource Text.Tertiary}" Opacity="0.35" />
-                                            <Border x:Name="Hover" Width="18" Height="18" CornerRadius="9" Background="Transparent">
-                                                <Path Data="M 0,0 L 6,6 M 6,0 L 0,6" Stroke="{DynamicResource Text.Tertiary}"
-                                                      StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                                                      HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                            </Border>
-                                        </Grid>
-                                        <ControlTemplate.Triggers>
-                                            <Trigger Property="IsMouseOver" Value="True">
-                                                <Setter TargetName="Hover" Property="Background" Value="{DynamicResource Bg.Hover}" />
-                                            </Trigger>
-                                        </ControlTemplate.Triggers>
-                                    </ControlTemplate>
-                                </Button.Template>
                             </Button>
                         </StackPanel>
                     </Border>
