@@ -32,7 +32,9 @@
 - `RemoteFlow-v0.40.0-win-x64.zip`（内含同一份 EXE）
   - Size：85,672,955 bytes
   - SHA-256：`D7884C273F0EEB0A12C541F4297DD2C15CA263D97F0AA8727A7FF11F8A19651A`
-
+- `RemoteFlow-v0.40.0-source.zip`（由标签 `v0.40.0` 导出，不含 `releases/`）
+  - Size：8,002,002 bytes
+  - SHA-256：`40952A99B7589E13763E75E0733C320F7620739521645940BC2CD09653E32567`
 ## [0.39.1] — 2026-12-02
 
 编辑对话框的取消保护与 Esc 修复；主机列表行内按钮常驻显示。
