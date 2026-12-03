@@ -184,7 +184,14 @@ public sealed partial class VmwarePageViewModel : ObservableObject, IDisposable
         _credentials = credentials;
         _dialogs = dialogs;
         _timer = timers.Create(RefreshInterval);
-        _timer.Tick += async (_, _) => await RefreshVmsAsync(silent: true);
+        _timer.Tick += async (_, _) =>
+        {
+            // 菜单开着时不刷新：重建行会让菜单跳走。下一个周期再刷。
+            if (!UiHold.IsActive)
+            {
+                await RefreshVmsAsync(silent: true);
+            }
+        };
         _selectedFilter = FilterItems[0];
     }
 
@@ -225,6 +232,22 @@ public sealed partial class VmwarePageViewModel : ObservableObject, IDisposable
 
     /// <summary>页头旁的概览，如「22 台虚拟机 · 14 运行中」。</summary>
     public string SummaryText => _allVms.Count == 0 ? string.Empty : $"{_allVms.Count} 台虚拟机 · {RunningCount} 运行中";
+
+    /// <summary>标题旁的两个可点统计：全部虚拟机 / 运行中。没有数据时为空。</summary>
+    public string TotalSummaryText => _allVms.Count == 0 ? string.Empty : $"{_allVms.Count} 台虚拟机";
+
+    public string RunningSummaryText => _allVms.Count == 0 ? string.Empty : $"{RunningCount} 运行中";
+
+    public bool HasSummary => _allVms.Count > 0;
+
+    /// <summary>点标题旁的统计：切到对应的状态筛选，并清掉搜索词。</summary>
+    [RelayCommand]
+    private void ShowState(string? state)
+    {
+        if (!Enum.TryParse<VmwareStateFilter>(state, out var filter)) return;
+        SearchText = string.Empty;
+        SelectedFilter = FilterItems.First(f => f.Filter == filter);
+    }
 
     public ObservableCollection<VmwareSourceItemViewModel> Sources { get; } = [];
 
@@ -306,6 +329,9 @@ public sealed partial class VmwarePageViewModel : ObservableObject, IDisposable
 
         OnPropertyChanged(nameof(TotalCount));
         OnPropertyChanged(nameof(SummaryText));
+        OnPropertyChanged(nameof(TotalSummaryText));
+        OnPropertyChanged(nameof(RunningSummaryText));
+        OnPropertyChanged(nameof(HasSummary));
         OnPropertyChanged(nameof(ShowNoSelection));
         OnPropertyChanged(nameof(RunningCount));
         OnPropertyChanged(nameof(StoppedCount));
@@ -437,6 +463,12 @@ public sealed partial class VmwarePageViewModel : ObservableObject, IDisposable
         {
             var vms = await _service.ListVirtualMachinesAsync(item.Source, ct);
             if (version != _loadVersion || !ReferenceEquals(item, SelectedSource)) return;
+
+            // 请求发出后才打开了菜单：本次静默结果丢弃。
+            if (silent && UiHold.IsActive)
+            {
+                return;
+            }
 
             // 保留各行的忙碌标记（正在执行操作的虚拟机在刷新后仍保持禁用）。
             var busy = _allVms.Where(v => v.IsBusy).Select(v => v.Vm.Reference).ToHashSet();

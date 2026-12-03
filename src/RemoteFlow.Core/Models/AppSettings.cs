@@ -200,6 +200,9 @@ public sealed class AppSettings
     /// </summary>
     public List<string> CollapsedGroupIds { get; set; } = [];
 
+    /// <summary>首页“需要注意”里已忽略的条目键。同一台设备再次失败、或凭据更新后又过期时是新键，会重新提醒。</summary>
+    public List<string> DismissedAttentionKeys { get; set; } = [];
+
     /// <summary>
     /// 连接工作台列表各列的宽度（键：Name / Host / Proto / Tags / Group / Presence / Recent）。
     /// 只记录用户拖动调整过的列，没有记录的列用默认宽度。
@@ -344,6 +347,7 @@ public sealed class AppSettings
     {
         var copy = (AppSettings)MemberwiseClone();
         copy.CollapsedGroupIds = [.. CollapsedGroupIds];
+        copy.DismissedAttentionKeys = [.. DismissedAttentionKeys];
         copy.ConnectionColumnWidths = new(ConnectionColumnWidths);
         copy.LastSessionProfileIds = [.. LastSessionProfileIds];
         return copy;

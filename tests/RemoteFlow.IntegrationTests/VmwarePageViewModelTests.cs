@@ -85,6 +85,43 @@ public sealed class VmwarePageViewModelTests : IDisposable
     }
 
     [Fact]
+    public async Task 菜单打开时静默刷新不重建列表_关闭后恢复刷新()
+    {
+        await LoadWithSourceAsync();
+        _page.SetActive(true);
+        var row = _page.Vms[0];
+
+        RemoteFlow.Presentation.Host.UiHold.Enter();
+        try
+        {
+            _timers.Timer.Fire();
+            await Task.Delay(150);
+            Assert.Same(row, _page.Vms[0]);
+        }
+        finally
+        {
+            RemoteFlow.Presentation.Host.UiHold.Exit();
+        }
+
+        _timers.Timer.Fire();
+        await WaitUntilAsync(() => _page.Vms.Count > 0 && !ReferenceEquals(row, _page.Vms[0]));
+    }
+
+    [Fact]
+    public async Task 点标题旁的统计切到对应的状态筛选()
+    {
+        await LoadWithSourceAsync();
+        _page.SearchText = "web";
+
+        _page.ShowStateCommand.Execute("Running");
+
+        Assert.Equal(string.Empty, _page.SearchText);
+        Assert.Equal(["DB-01"], _page.Vms.Select(v => v.Name));
+        _page.ShowStateCommand.Execute("All");
+        Assert.Equal(3, _page.Vms.Count);
+    }
+
+    [Fact]
     public async Task 搜索同时匹配名称_IP与操作系统()
     {
         _connector.Vms =

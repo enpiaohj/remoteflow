@@ -1460,6 +1460,8 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnStatusSessionsClick(object sender, RoutedEventArgs e) => SessionJumpMenu.Show((FrameworkElement)sender);
+
     private void OnTabHeaderChecked(object sender, RoutedEventArgs e)
     {
         if (sender is FrameworkElement { DataContext: WorkspaceTabViewModel tab })

@@ -415,7 +415,7 @@
                                 <Button Style="{StaticResource Button.Primary}" Content="新建连接"
                                         Command="{Binding DataContext.NewConnectionCommand, RelativeSource={RelativeSource AncestorType=Window}}" />
                                 <Button Style="{StaticResource Button.Secondary}" Content="从文件导入…" Margin="8,0,0,0"
-                                        Command="{Binding DataContext.NavigateToCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                        Command="{Binding DataContext.NavigateWithReturnToCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                         CommandParameter="{x:Static vm:NavigationPage.Settings}" />
                             </StackPanel>
                         </StackPanel>
@@ -490,19 +490,27 @@
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
                 <StackPanel Orientation="Horizontal">
-                    <StackPanel Style="{StaticResource Home.Stat}">
-                        <TextBlock Text="{Binding TotalConnections}" Style="{StaticResource Home.StatNumber}" />
-                        <TextBlock Text="台设备" Style="{StaticResource Home.StatLabel}" />
-                    </StackPanel>
-                    <StackPanel Style="{StaticResource Home.Stat}">
-                        <TextBlock Text="{Binding OpenSessionCount}" Style="{StaticResource Home.StatNumber}" />
-                        <TextBlock Text="个会话进行中" Style="{StaticResource Home.StatLabel}" />
-                    </StackPanel>
-                    <StackPanel Style="{StaticResource Home.Stat}">
-                        <TextBlock Text="{Binding TodayConnectionCount}" Style="{StaticResource Home.StatNumber}" />
-                        <TextBlock Text="次今天的连接" Style="{StaticResource Home.StatLabel}" />
-                    </StackPanel>
-                    <StackPanel Style="{StaticResource Home.Stat}">
+                    <Button Style="{StaticResource Home.StatLink}" ToolTip="查看全部设备" AutomationProperties.Name="查看全部设备" Command="{Binding ShowAllDevicesCommand}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="{Binding TotalConnections}" Style="{StaticResource Home.StatNumber}" />
+                            <TextBlock Text="台设备" Style="{StaticResource Home.StatLabel}" />
+                        </StackPanel>
+                    </Button>
+                    <Button Style="{StaticResource Home.StatLink}" ToolTip="切换到进行中的会话" AutomationProperties.Name="切换到进行中的会话" Click="OnSessionStatClick" IsEnabled="{Binding HasOpenSessions}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="{Binding OpenSessionCount}" Style="{StaticResource Home.StatNumber}" />
+                            <TextBlock Text="个会话进行中" Style="{StaticResource Home.StatLabel}" />
+                        </StackPanel>
+                    </Button>
+                    <Button Style="{StaticResource Home.StatLink}" ToolTip="查看今天的连接" AutomationProperties.Name="查看今天的连接" Command="{Binding ShowTodayCommand}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="{Binding TodayConnectionCount}" Style="{StaticResource Home.StatNumber}" />
+                            <TextBlock Text="次今天的连接" Style="{StaticResource Home.StatLabel}" />
+                        </StackPanel>
+                    </Button>
+                    <Button Style="{StaticResource Home.StatLink}" ToolTip="查看需要注意的事项" AutomationProperties.Name="查看需要注意的事项"
+                            Click="OnAttentionStatClick" IsEnabled="{Binding HasAttention}">
+                        <StackPanel Orientation="Horizontal">
                         <TextBlock Text="{Binding AttentionCount}">
                             <TextBlock.Style>
                                 <Style TargetType="TextBlock" BasedOn="{StaticResource Home.StatNumber}">
@@ -516,12 +524,13 @@
                             </TextBlock.Style>
                         </TextBlock>
                         <TextBlock Text="项需要注意" Style="{StaticResource Home.StatLabel}" />
-                    </StackPanel>
+                        </StackPanel>
+                    </Button>
 
                     <!-- 凭据、虚拟化：数字栏里直接点进去（标题栏只有一个页面标签，这里补一个顺手的入口） -->
                     <Border Width="1" Height="22" Margin="2,0,6,0" VerticalAlignment="Center" Background="{DynamicResource Stroke.Subtle}" />
                     <Button Style="{StaticResource Home.StatLink}" ToolTip="打开凭据（Ctrl+4）" AutomationProperties.Name="打开凭据"
-                            Command="{Binding DataContext.NavigateToCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                            Command="{Binding DataContext.NavigateWithReturnToCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                             CommandParameter="{x:Static vm:NavigationPage.Credentials}">
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Text="{Binding CredentialCount}" Style="{StaticResource Home.StatNumber}" />
@@ -530,7 +539,7 @@
                     </Button>
                     <Button Style="{StaticResource Home.StatLink}" ToolTip="打开虚拟化（Ctrl+3）" AutomationProperties.Name="打开虚拟化"
                             Visibility="{Binding DataContext.VmwarePage, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource NullToVisibility}}"
-                            Command="{Binding DataContext.NavigateToCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                            Command="{Binding DataContext.NavigateWithReturnToCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                             CommandParameter="{x:Static vm:NavigationPage.Vmware}">
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Text="{Binding DataContext.VmwarePage.SourceCount, RelativeSource={RelativeSource AncestorType=Window}}" Style="{StaticResource Home.StatNumber}" />
@@ -629,7 +638,7 @@
                             <Grid Margin="0,0,0,8">
                                 <TextBlock Text="分组" Style="{StaticResource Text.SectionTitle}" />
                                 <Button Content="管理" Style="{StaticResource Home.LinkButton}" HorizontalAlignment="Right"
-                                        Command="{Binding DataContext.NavigateToCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                        Command="{Binding DataContext.NavigateWithReturnToCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                         CommandParameter="{x:Static vm:NavigationPage.Connections}" />
                             </Grid>
                             <ItemsControl ItemsSource="{Binding GroupSummaries}">
@@ -688,12 +697,17 @@
                         </Border>
 
                         <!-- 需要注意 -->
-                        <StackPanel Visibility="{Binding HasAttention, Converter={StaticResource BoolToVisibility}}">
-                            <TextBlock Text="需要注意" Style="{StaticResource Text.SectionTitle}" Margin="0,0,0,8" />
+                        <StackPanel x:Name="AttentionPanel" Visibility="{Binding HasAttention, Converter={StaticResource BoolToVisibility}}">
+                            <Grid Margin="0,0,0,8">
+                                <TextBlock Text="需要注意" Style="{StaticResource Text.SectionTitle}" />
+                                <Button Content="全部忽略" Style="{StaticResource Home.LinkButton}" HorizontalAlignment="Right"
+                                        ToolTip="清空这里的提醒；再次出错时会重新提示" Command="{Binding DismissAllAttentionCommand}" />
+                            </Grid>
                             <ItemsControl ItemsSource="{Binding AttentionItems}">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate DataType="{x:Type vm:HomeAttentionItem}">
-                                        <Button Style="{StaticResource Home.RowButton}" Margin="0,0,0,6" Padding="12,9"
+                                        <Grid Margin="0,0,0,6">
+                                        <Button Style="{StaticResource Home.RowButton}" Padding="12,9,34,9" ToolTip="定位到这一项"
                                                 Command="{Binding DataContext.OpenAttentionCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                                 CommandParameter="{Binding}" AutomationProperties.Name="{Binding Title}">
                                             <Grid>
@@ -718,6 +732,13 @@
                                                 </StackPanel>
                                             </Grid>
                                         </Button>
+                                            <Button Style="{StaticResource Button.Icon}" Width="24" Height="24" MinWidth="24" MinHeight="24"
+                                                    HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,6,6,0"
+                                                    FontSize="11" Content="{StaticResource Ui.Close}"
+                                                    ToolTip="忽略这一项" AutomationProperties.Name="忽略"
+                                                    Command="{Binding DataContext.DismissAttentionCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding}" />
+                                        </Grid>
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>

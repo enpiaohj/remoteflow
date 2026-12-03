@@ -38,6 +38,15 @@ public partial class HomePage : UserControl
 
     private void OnUnloaded(object sender, RoutedEventArgs e) => _clockTimer.Stop();
 
+    private void OnSessionStatClick(object sender, RoutedEventArgs e) => SessionJumpMenu.Show((FrameworkElement)sender);
+
+    /// <summary>“项需要注意”：滚到右栏的清单并把键盘焦点放到第一条上。</summary>
+    private void OnAttentionStatClick(object sender, RoutedEventArgs e)
+    {
+        AttentionPanel.BringIntoView();
+        AttentionPanel.MoveFocus(new System.Windows.Input.TraversalRequest(System.Windows.Input.FocusNavigationDirection.First));
+    }
+
     private void OnClockTick(object? sender, EventArgs e)
     {
         if (DataContext is HomePageViewModel vm)

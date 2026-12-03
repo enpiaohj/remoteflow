@@ -166,7 +166,24 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _settingsPage.DataChanged += async (_, _) => await ReloadCurrentPageAsync();
 
         // 首页的「查看全部」等入口请求跳转。
-        HomePage.NavigationRequested += (_, page) => NavigateTo(page);
+        HomePage.NavigationRequested += (_, page) => NavigateWithReturn(page);
+
+        // 首页的数字与“需要注意”：点开直接落到对应的位置。
+        HomePage.ShowDeviceRequested += async (_, id) => await ShowInWorkbenchAsync(id);
+        HomePage.ShowAllDevicesRequested += async (_, _) => await ShowWorkbenchAsync(page => page.ShowAll());
+        HomePage.ShowGroupRequested += async (_, group) => await ShowWorkbenchAsync(page => page.ShowGroup(group));
+        HomePage.ShowCredentialRequested += async (_, id) =>
+        {
+            NavigateWithReturn(NavigationPage.Credentials);
+            await _pageReloadTask;
+            CredentialsPage.SelectById(id);
+        };
+        HomePage.ShowTodayRequested += async (_, _) =>
+        {
+            NavigateWithReturn(NavigationPage.Recent);
+            await _pageReloadTask;
+            ConnectionsPage.RecentRange = RecentRange.Today;
+        };
 
         // 连接详情「查看全部历史」请求跳转到「最近连接」。
         ConnectionsPage.NavigationRequested += (_, page) => NavigateTo(page);
@@ -469,6 +486,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         NavigationPage.Connections or NavigationPage.Favorites or NavigationPage.Recent => "连接工作台",
         NavigationPage.Home => "首页",
+        NavigationPage.Credentials => "凭据",
+        NavigationPage.Vmware => "虚拟化",
+        NavigationPage.Tunnels => "反向隧道",
+        NavigationPage.Settings => "设置",
         null => null,
         _ => null,
     };
@@ -504,7 +525,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     /// <summary>返回入口上的图标：回页面时用该页面的图标，回会话时用那台设备的图标。</summary>
     public string? BackIconKey => BackGoesToPage
-        ? ReturnPage == NavigationPage.Home ? "ResourceIcon.Home" : "ResourceIcon.AllDevices"
+        ? ReturnPage switch
+        {
+            NavigationPage.Home => "ResourceIcon.Home",
+            NavigationPage.Credentials => "Id.Credential",
+            NavigationPage.Vmware => "DeviceIcon.VirtualMachine",
+            NavigationPage.Tunnels => "ResourceIcon.Tunnel",
+            NavigationPage.Settings => "ResourceIcon.Settings",
+            _ => "ResourceIcon.AllDevices"
+        }
         : ReturnTab switch
         {
             SessionTabViewModel session => session.DeviceIconKey,
@@ -556,10 +585,21 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     /// <summary>回到连接工作台并选中这台设备（凭据页「用在这些设备」里点设备时用）。</summary>
     public async Task ShowInWorkbenchAsync(Guid connectionId)
     {
-        NavigateTo(NavigationPage.Connections);
+        NavigateWithReturn(NavigationPage.Connections);
         await _pageReloadTask;
         ConnectionsPage.SelectById(connectionId);
     }
+
+    /// <summary>打开连接工作台，页面数据载入后执行定位动作。</summary>
+    public async Task ShowWorkbenchAsync(Action<ConnectionsPageViewModel> show)
+    {
+        NavigateWithReturn(NavigationPage.Connections);
+        await _pageReloadTask;
+        show(ConnectionsPage);
+    }
+
+    [RelayCommand]
+    private Task ShowOnlineDevicesAsync() => ShowWorkbenchAsync(page => page.ShowOnline());
 
     partial void OnCurrentPageChanged(NavigationPage value)
     {

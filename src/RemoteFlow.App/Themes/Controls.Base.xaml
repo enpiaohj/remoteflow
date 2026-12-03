@@ -941,6 +941,33 @@
     <!-- 页面标题旁的「返回」入口：从工作台跳过来时是「← 连接工作台」，从会话切过来时是「← 返回 会话名」，
          只显示最近的一个来处；没有可返回的地方时不显示。Alt+← / 鼠标侧键「后退」同效。
          绑定的是主窗口的 MainViewModel（BackLabel / GoBackCommand）。 -->
+    <!-- 可点的统计文字：平时和说明文字一样，指向时变品牌色并加下划线 -->
+    <Style x:Key="Text.StatLink" TargetType="Button">
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="Focusable" Value="True" />
+        <Setter Property="Foreground" Value="{DynamicResource Text.Tertiary}" />
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border Background="Transparent" Padding="2,1">
+                        <TextBlock x:Name="Label" Text="{TemplateBinding Content}" Foreground="{TemplateBinding Foreground}" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Label" Property="Foreground" Value="{DynamicResource Brand.Default}" />
+                            <Setter TargetName="Label" Property="TextDecorations" Value="Underline" />
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="Label" Property="TextDecorations" Value="Underline" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <Style x:Key="Page.BackChip" TargetType="Button" BasedOn="{StaticResource Button.Subtle}">
         <Setter Property="MinHeight" Value="28" />
         <Setter Property="Height" Value="28" />

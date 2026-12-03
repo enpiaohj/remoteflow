@@ -2184,9 +2184,23 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
             {
                 if (!ct.IsCancellationRequested)
                 {
-                    ApplyFilter();
+                    ApplyFilterWhenIdle(ct);
                 }
             });
+        }
+    }
+
+    /// <summary>有菜单开着时稍后再筛：重建行会让菜单跳走。</summary>
+    private async void ApplyFilterWhenIdle(CancellationToken ct)
+    {
+        while (UiHold.IsActive && !ct.IsCancellationRequested)
+        {
+            await Task.Delay(300);
+        }
+
+        if (!ct.IsCancellationRequested)
+        {
+            ApplyFilter();
         }
     }
 
@@ -2218,7 +2232,74 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
         OnPropertyChanged(nameof(OfflineCount));
         OnPropertyChanged(nameof(TotalConnectionsDisplay));
         OnPropertyChanged(nameof(WorkbenchSubtitle));
+        OnPropertyChanged(nameof(TotalSummaryText));
+        OnPropertyChanged(nameof(OnlineSummaryText));
     }
+
+    /// <summary>回到“所有设备”的完整列表：清掉分组、搜索与各项筛选。</summary>
+    public void ShowAll()
+    {
+        SearchText = string.Empty;
+        PageFilterText = string.Empty;
+        ClearFilters();
+        if (SelectedGroupNode is not null)
+        {
+            SelectedGroupNode = null;
+        }
+
+        Filter = ConnectionFilter.All;
+        SyncSmartViewSelection();
+        ApplyFilter();
+    }
+
+    /// <summary>只看在线（含已有会话）的设备；在线检测未开启时只回到完整列表。</summary>
+    public void ShowOnline()
+    {
+        ShowAll();
+        if (PresenceProbeEnabled)
+        {
+            PresenceFilter = PresenceFilterOption.Online;
+        }
+    }
+
+    /// <summary>选中左树里的某个分组并展开到它。</summary>
+    public void ShowGroup(ConnectionGroup group)
+    {
+        ShowAll();
+
+        bool Find(ConnectionGroupNodeViewModel node)
+        {
+            if (group.Id == ConnectionGroup.UngroupedId ? node.IsUngrouped : node.GroupId == group.Id)
+            {
+                SelectedGroupNode = node;
+                return true;
+            }
+
+            foreach (var child in node.ChildGroups.ToList())
+            {
+                if (Find(child))
+                {
+                    node.IsExpanded = true;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        foreach (var root in GroupNodes.ToList())
+        {
+            if (Find(root))
+            {
+                break;
+            }
+        }
+    }
+
+    /// <summary>标题旁的两个可点统计。</summary>
+    public string TotalSummaryText => $"{TotalConnectionCount} 台设备";
+
+    public string OnlineSummaryText => $"{OnlineCount} 台在线";
 
     /// <summary>状态栏 / 树徽章的全量计数。</summary>
     public int OnlineCount => _allItems.Count(i => i.IsConnected || i.Presence == PresenceState.Online);

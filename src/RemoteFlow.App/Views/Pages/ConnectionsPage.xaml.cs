@@ -415,6 +415,10 @@ public partial class ConnectionsPage : UserControl
         }
     }
 
+    private void OnShowAllClick(object sender, RoutedEventArgs e) => ViewModel?.ShowAll();
+
+    private void OnShowOnlineClick(object sender, RoutedEventArgs e) => ViewModel?.ShowOnline();
+
     private ConnectionsPageViewModel? ViewModel => DataContext as ConnectionsPageViewModel;
 
     private async void OnListDoubleClick(object sender, MouseButtonEventArgs e)

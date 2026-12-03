@@ -83,6 +83,7 @@ public partial class App : System.Windows.Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        RemoteFlow.App.Services.ContextMenuHold.Register();
 
         // 作为辅助进程为崩溃中的实例写转储：不做任何其他初始化。
         if (e.Args.Length > 0 && e.Args[0] == CrashDumpWriter.HelperArgument)

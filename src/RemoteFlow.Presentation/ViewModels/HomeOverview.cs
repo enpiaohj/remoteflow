@@ -140,16 +140,24 @@ public sealed class HomeGroupSummary(ConnectionGroup group, int count, IReadOnly
 }
 
 /// <summary>首页「需要注意」里的一条。</summary>
-public sealed class HomeAttentionItem(string kind, string title, string detail, NavigationPage target)
+public sealed class HomeAttentionItem(
+    string kind, string title, string detail, NavigationPage target, Guid targetId, string key)
 {
     /// <summary>「Error」或「Warning」。</summary>
     public string Kind { get; } = kind;
 
+    /// <summary>出问题的设备或凭据名称。</summary>
     public string Title { get; } = title;
 
     public string Detail { get; } = detail;
 
     public NavigationPage Target { get; } = target;
+
+    /// <summary>设备或凭据的 Id：点这一条直接定位到它。</summary>
+    public Guid TargetId { get; } = targetId;
+
+    /// <summary>忽略时记录的键。</summary>
+    public string Key { get; } = key;
 }
 
 /// <summary>首页用到的文案格式。</summary>

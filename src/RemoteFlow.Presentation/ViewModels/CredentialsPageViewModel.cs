@@ -109,6 +109,14 @@ public sealed partial class CredentialsPageViewModel(
 
     partial void OnSearchTextChanged(string value) => ApplyFilter();
 
+    /// <summary>定位到某条凭据：清掉可能把它滤掉的搜索词与类型筛选。</summary>
+    public void SelectById(Guid id)
+    {
+        SearchText = string.Empty;
+        TypeOption = TypeOptions[0];
+        SelectedItem = Items.FirstOrDefault(i => i.Id == id);
+    }
+
     public async Task LoadAsync(CancellationToken ct = default)
     {
         IsLoading = true;

@@ -904,7 +904,8 @@
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                         <Ellipse Width="7" Height="7" VerticalAlignment="Center"
                                  Fill="{Binding SessionStatusBrushKey, Converter={StaticResource KeyToBrush}}" />
-                        <TextBlock Text="{Binding SessionStatusText}" Style="{StaticResource Text.Caption}" Margin="8,0,0,0" />
+                        <Button Style="{StaticResource Text.StatLink}" Content="{Binding SessionStatusText}" Margin="6,0,0,0" FontSize="11"
+                                ToolTip="切换到会话" Click="OnStatusSessionsClick" />
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                         <!-- 连接工作台分页：放在状态栏右侧，不占列表区域。仅在连接工作台（非会话模式）且开启分页、有数据时显示。 -->
@@ -976,7 +977,8 @@
                                 </ComboBox.ItemTemplate>
                             </ComboBox>
                         </StackPanel>
-                        <TextBlock Text="{Binding ConnectionsPage.TotalConnectionsDisplay}" Style="{StaticResource Text.Caption}" />
+                        <Button Style="{StaticResource Text.StatLink}" Content="{Binding ConnectionsPage.TotalConnectionsDisplay}" FontSize="11"
+                                ToolTip="在连接工作台查看在线设备" Command="{Binding ShowOnlineDevicesCommand}" />
                     </StackPanel>
                 </Grid>
             </Border>

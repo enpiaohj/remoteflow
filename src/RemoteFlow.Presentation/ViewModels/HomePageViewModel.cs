@@ -457,6 +457,12 @@ public sealed partial class HomePageViewModel : ObservableObject
         {
             await Task.Delay(ReloadDebounce);
 
+            // 有菜单开着时等它关掉再重建，否则菜单会跳走。
+            while (UiHold.IsActive && version == _reloadVersion)
+            {
+                await Task.Delay(300);
+            }
+
             if (version != _reloadVersion)
             {
                 return; // 去抖窗口内又收到新事件：本次已过期，由最新一次负责刷新。
@@ -644,15 +650,87 @@ public sealed partial class HomePageViewModel : ObservableObject
         OpenConnectionRequested?.Invoke(this, item.Profile);
     }
 
+    /// <summary>请求在连接工作台里定位某台设备。</summary>
+    public event EventHandler<Guid>? ShowDeviceRequested;
+
+    /// <summary>请求在凭据页里定位某条凭据。</summary>
+    public event EventHandler<Guid>? ShowCredentialRequested;
+
+    /// <summary>请求在连接工作台里打开某个分组。</summary>
+    public event EventHandler<ConnectionGroup>? ShowGroupRequested;
+
+    /// <summary>请求打开完整设备列表。</summary>
+    public event EventHandler? ShowAllDevicesRequested;
+
+    /// <summary>请求打开“最近连接”里今天的部分。</summary>
+    public event EventHandler? ShowTodayRequested;
+
     [RelayCommand]
-    private void OpenGroup(HomeGroupSummary? group) => NavigationRequested?.Invoke(this, NavigationPage.Connections);
+    private void ShowAllDevices() => ShowAllDevicesRequested?.Invoke(this, EventArgs.Empty);
+
+    [RelayCommand]
+    private void ShowToday() => ShowTodayRequested?.Invoke(this, EventArgs.Empty);
+
+    [RelayCommand]
+    private void OpenGroup(HomeGroupSummary? group)
+    {
+        if (group is not null)
+        {
+            ShowGroupRequested?.Invoke(this, group.Group);
+        }
+    }
 
     [RelayCommand]
     private void OpenAttention(HomeAttentionItem? item)
     {
-        if (item is not null)
+        if (item is null)
         {
-            NavigationRequested?.Invoke(this, item.Target);
+            return;
+        }
+
+        if (item.Target == NavigationPage.Credentials)
+        {
+            ShowCredentialRequested?.Invoke(this, item.TargetId);
+        }
+        else
+        {
+            ShowDeviceRequested?.Invoke(this, item.TargetId);
+        }
+    }
+
+    [RelayCommand]
+    private Task DismissAttentionAsync(HomeAttentionItem? item)
+        => item is null ? Task.CompletedTask : DismissAsync([item]);
+
+    [RelayCommand]
+    private Task DismissAllAttentionAsync() => DismissAsync([.. AttentionItems]);
+
+    private async Task DismissAsync(IReadOnlyList<HomeAttentionItem> items)
+    {
+        foreach (var item in items)
+        {
+            AttentionItems.Remove(item);
+            if (!_settings.DismissedAttentionKeys.Contains(item.Key))
+            {
+                _settings.DismissedAttentionKeys.Add(item.Key);
+            }
+        }
+
+        // 只保留最近的一批键，避免设置文件无限增长。
+        if (_settings.DismissedAttentionKeys.Count > 200)
+        {
+            _settings.DismissedAttentionKeys.RemoveRange(0, _settings.DismissedAttentionKeys.Count - 200);
+        }
+
+        OnPropertyChanged(nameof(HasAttention));
+        OnPropertyChanged(nameof(AttentionCount));
+        try
+        {
+            await _settingsStore.SaveAsync(_settings);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "保存已忽略的提醒失败");
         }
     }
 
@@ -771,21 +849,30 @@ public sealed partial class HomePageViewModel : ObservableObject
                 members.Select(p => items[p.Id].DeviceIconKey).Distinct(StringComparer.Ordinal).Take(3).ToList()));
         }
 
-        // 需要注意：最近一次连接失败的设备、太久没更新的凭据。
+        // 需要注意：最近一次连接失败的设备、太久没更新的凭据。一台设备 / 一条凭据一行，可点开定位、可忽略。
         AttentionItems.Clear();
+        var dismissed = _settings.DismissedAttentionKeys.ToHashSet(StringComparer.Ordinal);
+        void AddAttention(HomeAttentionItem item)
+        {
+            if (!dismissed.Contains(item.Key))
+            {
+                AttentionItems.Add(item);
+            }
+        }
+
         var failed = history
             .Where(h => h.StartedAt > DateTimeOffset.Now.AddDays(-1))
             .GroupBy(h => h.ConnectionId)
             .Select(g => g.OrderByDescending(h => h.StartedAt).First())
             .Where(h => h.Result == ConnectionResult.Failed && byId.ContainsKey(h.ConnectionId)
                         && !_sessions.HasActiveSession(h.ConnectionId))
+            .OrderByDescending(h => h.StartedAt)
             .ToList();
-        if (failed.Count > 0)
+        foreach (var entry in failed)
         {
-            var names = string.Join("、", failed.Take(3).Select(h => byId[h.ConnectionId].Name));
-            var reason = ConnectionErrorText.Title(failed[0].ErrorCode);
-            AttentionItems.Add(new HomeAttentionItem("Error", $"{failed.Count} 台设备最近连接失败",
-                failed.Count == 1 ? $"{names}：{reason}" : names, NavigationPage.Connections));
+            AddAttention(new HomeAttentionItem("Error", byId[entry.ConnectionId].Name,
+                $"最近连接失败：{ConnectionErrorText.Title(entry.ErrorCode)}", NavigationPage.Connections,
+                entry.ConnectionId, $"conn:{entry.ConnectionId:N}:{entry.Id:N}"));
         }
 
         if (_credentials is not null)
@@ -794,13 +881,12 @@ public sealed partial class HomePageViewModel : ObservableObject
             {
                 var allCredentials = await _credentials.GetAllAsync(ct);
                 CredentialCount = allCredentials.Count;
-                var stale = allCredentials
-                    .Where(c => DateTimeOffset.Now - c.UpdatedAt > StaleCredentialAge)
-                    .OrderBy(c => c.UpdatedAt).ToList();
-                if (stale.Count > 0)
+                foreach (var credential in allCredentials
+                             .Where(c => DateTimeOffset.Now - c.UpdatedAt > StaleCredentialAge)
+                             .OrderBy(c => c.UpdatedAt))
                 {
-                    AttentionItems.Add(new HomeAttentionItem("Warning", $"{stale.Count} 条凭据超过 180 天未更新",
-                        string.Join("、", stale.Take(3).Select(c => c.Name)), NavigationPage.Credentials));
+                    AddAttention(new HomeAttentionItem("Warning", credential.Name, "凭据超过 180 天未更新",
+                        NavigationPage.Credentials, credential.Id, $"cred:{credential.Id:N}:{credential.UpdatedAt.UtcTicks}"));
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
