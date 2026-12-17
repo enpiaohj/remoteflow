@@ -43,6 +43,9 @@ VNC 会话的键盘、鼠标和画面刷新改进：复制粘贴快捷键可用�
 - `RemoteFlow-v0.46.0-win-x64.zip`（内含同一份 EXE 与 `Terminal` 资源目录）
   - Size：89,191,237 bytes
   - SHA-256：`B6A573F3E6B3E6DA255EF8F11B079A8496C1C0479C9C8DE48639212228F18E8`
+- `RemoteFlow-v0.46.0-source.zip`（由标签 `v0.46.0` 导出，不含 `releases/`）
+  - Size：8,086,811 bytes
+  - SHA-256：`A812B3515FDE36BC4738DB90FC0ADDF3E33824A1F7C7B826B24529206215F6C1`
 
 ## [0.45.0] — 2026-12-03
 
