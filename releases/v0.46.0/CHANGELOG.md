@@ -33,9 +33,12 @@ VNC 会话的键盘、鼠标和画面刷新改进：复制粘贴快捷键可用�
 - `RemoteFlow-v0.46.0-win-x64.exe`
   - Size：209,282,866 bytes
   - SHA-256：`A976DCA4D9B269BED8965FF790A395F6D20C2B0FE7AD503B859C0B9669B011F5`
-- `RemoteFlow-v0.46.0-win-x64.zip`（内含同一份 EXE 与 `Terminal` 资源目录）
-  - Size：89,191,237 bytes
-  - SHA-256：`B6A573F3E6B3E6DA255EF8F11B079A8496C1C0479C9C8DE48639212228F18E8`
+- `RemoteFlow-v0.46.0-win-x64.zip`（内含同一份 EXE）
+  - Size：89,057,402 bytes
+  - SHA-256：`BEFB36993861FF97030374A86F9C963B3DDE9B021094FB7E1D44FF6A2F33BEF4`
 - `RemoteFlow-v0.46.0-source.zip`（由标签 `v0.46.0` 导出，不含 `releases/`）
   - Size：8,086,811 bytes
   - SHA-256：`A812B3515FDE36BC4738DB90FC0ADDF3E33824A1F7C7B826B24529206215F6C1`
+
+### Notes
+- 2026-12-17 更正：首次上传的 `RemoteFlow-v0.46.0-win-x64.zip` 里是 `RemoteFlow.exe` 加 `Terminal/` 目录，应用内更新要求压缩包内只有同名的 `RemoteFlow-v0.46.0-win-x64.exe`，因此拒绝了它（提示“更新压缩包的内容与预期不符”）。已把云端 zip 替换为只含该 EXE 的版本，EXE 与源码包未变，标签未动。上面记录的是替换后的大小与 SHA-256。

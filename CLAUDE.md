@@ -74,6 +74,10 @@
      每个版本的源码由对应的 Tag 永久保存，需要时 `git archive --format=zip -o <文件> vX.Y.Z` 原样导出。
      `.gitignore` 已忽略 `releases/**/source/`。例外：`releases/v0.16.0/source/` 没有对应 Tag，是该版本仅存的源码副本，保留在库中，不得删除。
    - 产物 `RemoteFlow-vX.Y.Z-win-x64.exe` / `.zip`（`.gitignore` 排除，本地留存）。
+  - **zip 内容有硬约定**：压缩包根目录**只放一项**，且必须是改名后的 `RemoteFlow-vX.Y.Z-win-x64.exe`
+    （不是 `RemoteFlow.exe`，不带 `Terminal/` 等目录；终端资源已内嵌在 exe 里）。应用内更新
+    （`GitHubUpdateService.ExtractExecutableAsync`）按这个名字取文件，不符即提示“更新压缩包的内容与预期不符”并丢弃。
+    v0.46.0 首次上传违反了这条，应用内更新被拒，事后替换了附件。`scripts/release-check.ps1` 会生成并自检该 zip。
 8. **提交与推送**：
    - `chore: 版本号提升至 X.Y.Z`（props + 根 CHANGELOG）
    - `release: RemoteFlow vX.Y.Z`（releases/vX.Y.Z/CHANGELOG.md 副本）

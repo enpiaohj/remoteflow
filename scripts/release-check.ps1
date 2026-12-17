@@ -63,5 +63,22 @@ if ($problems.Count) { $problems | Select-Object -First 5 | Write-Host; throw "�
 $lines | Where-Object { $_ -match '启动耗时' } | ForEach-Object { Write-Host $_.Substring($_.IndexOf('启动耗时')) }
 
 $item = Get-Item $executable
+Write-Host '== 更新压缩包自检' -ForegroundColor Cyan
+$version = $item.VersionInfo.ProductVersion.Split('+')[0]
+$packageName = "RemoteFlow-v$version-win-x64"
+$packageExe = Join-Path $OutputDirectory "$packageName.exe"
+$packageZip = Join-Path $OutputDirectory "$packageName.zip"
+Copy-Item $executable $packageExe
+Compress-Archive -Path $packageExe -DestinationPath $packageZip
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$archive = [IO.Compression.ZipFile]::OpenRead($packageZip)
+try {
+    $names = @($archive.Entries | ForEach-Object { $_.FullName })
+    if ($names.Count -ne 1 -or $names[0] -ne "$packageName.exe") {
+        throw "更新压缩包内容不符：应只含 $packageName.exe，实际为 $($names -join ', ')"
+    }
+}
+finally { $archive.Dispose() }
+Write-Host "更新压缩包 $packageName.zip 只含 $packageName.exe。"
 Write-Host ("通过。版本 {0}，EXE {1:N0} 字节，SHA-256 {2}" -f $item.VersionInfo.ProductVersion, $item.Length, (Get-FileHash $executable).Hash) -ForegroundColor Green
 exit 0

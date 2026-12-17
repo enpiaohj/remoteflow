@@ -51,7 +51,7 @@ if ($LASTEXITCODE -ne 0) { throw "publish 失败。" }
 $exe = "RemoteFlow-$tag-win-x64.exe"
 $zip = "RemoteFlow-$tag-win-x64.zip"
 Copy-Item (Join-Path $pubDir 'RemoteFlow.exe') (Join-Path $outDir $exe) -Force
-Compress-Archive -Path (Join-Path $pubDir '*') -DestinationPath (Join-Path $outDir $zip) -Force
+Compress-Archive -Path (Join-Path $outDir $exe) -DestinationPath (Join-Path $outDir $zip) -Force
 
 # 用 .NET API 算 SHA-256：某些环境里 Get-FileHash / 模块受限不可用。
 function Get-Sha256([string]$path) {
