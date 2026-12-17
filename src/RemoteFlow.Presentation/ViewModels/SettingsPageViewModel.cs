@@ -487,8 +487,7 @@ public sealed partial class SettingsPageViewModel : ObservableObject
     [ObservableProperty]
     private string _statusMessage = string.Empty;
 
-    public string AppVersion { get; } =
-        typeof(SettingsPageViewModel).Assembly.GetName().Version?.ToString(3) ?? "0.1.0";
+    public string AppVersion { get; } = AppVersionInfo.DisplayVersion;
 
     private void LoadFromSettings()
     {

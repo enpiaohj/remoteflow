@@ -101,6 +101,9 @@ public sealed class VncOptions
 {
     public VncScaleMode ScaleMode { get; set; } = VncScaleMode.FitToWindow;
 
+    /// <summary>接收大块画面期间预发下一次增量请求。</summary>
+    public bool RequestUpdatesEarly { get; set; }
+
     /// <summary>只读模式：不向远端发送键鼠输入。</summary>
     public bool ViewOnly { get; set; }
 
@@ -109,7 +112,6 @@ public sealed class VncOptions
 
     /// <summary>
     /// 剪贴板同步（远端 → 本机）：接收远端复制的内容并写入本机剪贴板。
-    /// 仅覆盖协议官方承诺的 server → client 方向；本机 → 远端发送暂不支持。
     /// <para>
     /// 类型默认 <c>false</c> 是存量保守：老连接反序列化时缺字段取类型默认，
     /// 不会因升级而静默开启“远端 → 本机剪贴板覆盖”。新建连接由连接编辑器从
@@ -119,7 +121,7 @@ public sealed class VncOptions
     public bool ClipboardToLocal { get; set; } = false;
 
     /// <summary>
-    /// 剪贴板同步（本机 → 远端）：切换到会话时把本机剪贴板文字发给远端。
+    /// 剪贴板同步（本机 → 远端）：将本机剪贴板文字同步给远端。
     /// 类型默认 <c>false</c>，理由同 <see cref="ClipboardToLocal"/>：不能因升级而让老连接静默开始外发本机剪贴板。
     /// 标准 VNC 剪贴板只能传 Latin-1 字符，含中文等字符的内容不发送。
     /// </summary>

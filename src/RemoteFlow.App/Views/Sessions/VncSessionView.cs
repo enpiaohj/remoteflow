@@ -10,7 +10,9 @@ using RemoteFlow.Core.Models;
 using RemoteFlow.Core.Sessions;
 using RemoteFlow.Presentation.Services;
 using RemoteFlow.Protocol.Vnc;
-using VncSize = MarcusW.VncClient.Size;
+using ConnectionState = RemoteFlow.Core.Models.ConnectionState;
+using Size = System.Windows.Size;
+using VncRectangle = MarcusW.VncClient.Rectangle;
 
 namespace RemoteFlow.App.Views.Sessions;
 
@@ -28,15 +30,16 @@ public sealed partial class VncSessionView : ContentControl, IDisposable
     private readonly ILogger<VncSessionView> _logger;
     private readonly IDialogService _dialogs;
     private readonly Image _image;
+    private MouseButtons _pointerButtons;
+    private Position _lastPointerPosition;
     private readonly ScrollViewer _scroll;
     private readonly Border _notice;
     private readonly TextBlock _noticeText;
     private readonly System.Windows.Threading.DispatcherTimer _noticeTimer;
 
     private WriteableBitmap? _bitmap;
-
-    /// <summary>待重建位图的目标尺寸。由协议线程写入，UI 线程消费。</summary>
-    private VncSize? _pendingSize;
+    private bool _bitmapNeedsFullCopy;
+    private readonly FrameRegion[] _changedRegions = new FrameRegion[VncRenderTarget.MaxRegions];
 
     private bool _renderingHooked;
     private bool _connectStarted;
@@ -133,7 +136,7 @@ public sealed partial class VncSessionView : ContentControl, IDisposable
             _image.Cursor = _dotCursor = CreateDotCursor();
         }
         _viewModel.ActionRequested += OnActionRequested;
-        // 切到画面（含从别的应用程序切回来）时同步本机剪贴板；要改本机剪贴板必然先离开画面，不必另行监听。
+        // 切到画面时同步一次，按粘贴快捷键时再读取最新内容。
         _image.GotKeyboardFocus += OnImageGotKeyboardFocus;
 
         Loaded += OnLoaded;
@@ -175,6 +178,8 @@ public sealed partial class VncSessionView : ContentControl, IDisposable
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
+        ReleasePointerButtons();
+
         // Tab 切走时停止取帧，避免为不可见的会话做无谓的位图拷贝。
         if (_renderingHooked)
         {
@@ -187,9 +192,6 @@ public sealed partial class VncSessionView : ContentControl, IDisposable
 
     private void OnFrameSizeChanged(object? sender, FrameSize size)
     {
-        // 该事件来自协议线程，这里只登记尺寸，实际重建位图放到 UI 线程。
-        _pendingSize = new VncSize(size.Width, size.Height);
-
         // 首帧到达（已连接）后尝试一次分辨率请求。
         if (_resizeTimer is not null)
         {
@@ -287,42 +289,54 @@ public sealed partial class VncSessionView : ContentControl, IDisposable
             return;
         }
 
-        if (_pendingSize is { } size)
+        var target = _session.RenderTarget;
+        if (target.HasPendingFrame)
         {
-            _pendingSize = null;
-            RecreateBitmap(size);
+            var size = target.FrameSize;
+            if (_bitmap is null || size.Width != _bitmap.PixelWidth || size.Height != _bitmap.PixelHeight)
+            {
+                RecreateBitmap(size);
+            }
+
+            if (_bitmap is { } bitmap)
+            {
+                CopyChangedRegions(bitmap);
+            }
         }
 
-        if (_bitmap is not null)
-        {
-            CopyLatestFrame(_bitmap);
-        }
+        _session.ReportDisplayStatistics();
     }
 
     /// <summary>
-    /// 把协议层最新一帧拷入 WPF 位图。
-    /// <para>
-    /// 协议层只提供 <see cref="IFrameSource"/>（一块 BGRA32 缓冲 + 脏标记），
-    /// 具体位图类型由 UI 层承接——这样 RemoteFlow.Protocol.Vnc 不必引用 WPF，
-    /// macOS 侧用同一接口对接 Avalonia 位图（技术方案 §6.5）。
-    /// </para>
-    /// <para>内部有脏标记判断，无新帧时不做任何拷贝，空闲时不消耗 CPU。</para>
+    /// 只把变化的区域拷入 WPF 位图，并只把这些区域标记为脏。
+    /// 位图刚（重）建时先整帧拷一次；锁位图失败则保留该标记，下次再整帧拷。
     /// </summary>
-    private void CopyLatestFrame(WriteableBitmap bitmap)
+    private void CopyChangedRegions(WriteableBitmap bitmap)
     {
-        bitmap.Lock();
+        if (!bitmap.TryLock(new Duration(TimeSpan.Zero)))
+        {
+            return;
+        }
+
         try
         {
-            var copied = _session.RenderTarget.TryCopyLatestFrame(
+            var count = _session.RenderTarget.TryCopyChanges(
                 destination: bitmap.BackBuffer,
                 destinationCapacityBytes: (long)bitmap.BackBufferStride * bitmap.PixelHeight,
                 destinationStride: bitmap.BackBufferStride,
                 expectedWidth: bitmap.PixelWidth,
-                expectedHeight: bitmap.PixelHeight);
+                expectedHeight: bitmap.PixelHeight,
+                forceFull: _bitmapNeedsFullCopy,
+                _changedRegions);
 
-            if (copied)
+            if (count > 0)
             {
-                bitmap.AddDirtyRect(new Int32Rect(0, 0, bitmap.PixelWidth, bitmap.PixelHeight));
+                _bitmapNeedsFullCopy = false;
+                for (var i = 0; i < count; i++)
+                {
+                    var region = _changedRegions[i];
+                    bitmap.AddDirtyRect(new Int32Rect(region.X, region.Y, region.Width, region.Height));
+                }
             }
         }
         finally
@@ -347,6 +361,11 @@ public sealed partial class VncSessionView : ContentControl, IDisposable
         {
             dispatcher.InvokeAsync(() =>
             {
+                if (_disposed || _session.IsClosing)
+                {
+                    return;
+                }
+
                 try
                 {
                     System.Windows.Clipboard.SetText(text);
@@ -427,7 +446,7 @@ public sealed partial class VncSessionView : ContentControl, IDisposable
         });
     }
 
-    private void RecreateBitmap(VncSize size)
+    private void RecreateBitmap(FrameSize size)
     {
         if (size.Width <= 0 || size.Height <= 0)
         {
@@ -436,6 +455,7 @@ public sealed partial class VncSessionView : ContentControl, IDisposable
 
         // Bgra32 与帧缓冲格式逐字节一致，拷贝时无需做像素转换。
         _bitmap = new WriteableBitmap(size.Width, size.Height, 96, 96, PixelFormats.Bgra32, null);
+        _bitmapNeedsFullCopy = true;
         _image.Source = _bitmap;
     }
 
@@ -447,117 +467,123 @@ public sealed partial class VncSessionView : ContentControl, IDisposable
         _image.MouseDown += OnMouseDown;
         _image.MouseUp += OnMouseUp;
         _image.MouseWheel += OnMouseWheel;
+        _image.LostMouseCapture += OnImageLostMouseCapture;
 
         // 用 PreviewKey* 抢在 WPF 焦点导航（Tab、方向键）之前拿到按键，
         // 否则这些键会被界面自身消费，永远送不到远端。
         _image.PreviewKeyDown += OnPreviewKeyDown;
         _image.PreviewKeyUp += OnPreviewKeyUp;
+        _image.LostKeyboardFocus += OnImageLostKeyboardFocus;
         _image.TextInput += OnTextInput;
-
-        // 点击画面时把键盘焦点切到画面本身，保证后续按键能送到远端。
-        // 具名 handler：Dispose 时才能退订，匿名 lambda 无法解挂会在视图释放后仍持有 _image 引用。
-        _image.MouseDown += OnImageMouseDownFocus;
     }
 
     /// <summary>退订全部输入事件。与 <see cref="HookInput"/> 一一对应，幂等可重复调用。</summary>
     private void UnhookInput()
     {
+        ReleasePointerButtons();
         _image.MouseMove -= OnMouseMove;
         _image.MouseDown -= OnMouseDown;
-        _image.MouseDown -= OnImageMouseDownFocus;
         _image.MouseUp -= OnMouseUp;
         _image.MouseWheel -= OnMouseWheel;
+        _image.LostMouseCapture -= OnImageLostMouseCapture;
         _image.PreviewKeyDown -= OnPreviewKeyDown;
         _image.PreviewKeyUp -= OnPreviewKeyUp;
+        _image.LostKeyboardFocus -= OnImageLostKeyboardFocus;
         _image.TextInput -= OnTextInput;
     }
 
-    private void OnImageMouseDownFocus(object? sender, MouseButtonEventArgs e) => _image.Focus();
+    private Position? ToRemotePosition(MouseEventArgs e)
+        => _bitmap is { } bitmap
+            ? MapPointerPosition(e.GetPosition(_image), _image.RenderSize, bitmap.PixelWidth, bitmap.PixelHeight)
+            : null;
 
-    /// <summary>
-    /// 把控件坐标换算为远端桌面像素坐标。
-    /// 画面按 Uniform 缩放居中显示，因此需要同时补偿缩放比例与居中留白。
-    /// </summary>
-    private Position? ToRemotePosition(Point point)
+    /// <summary>Image 已将缩放应用到 RenderSize，横纵轴分别换算为远端像素。</summary>
+    internal static Position? MapPointerPosition(Point point, Size renderSize, int pixelWidth, int pixelHeight)
     {
-        if (_bitmap is null || _image.ActualWidth <= 0 || _image.ActualHeight <= 0)
+        if (point.X < 0 || point.Y < 0 || point.X >= renderSize.Width || point.Y >= renderSize.Height)
         {
             return null;
         }
 
-        var scale = Math.Min(_image.ActualWidth / _bitmap.PixelWidth, _image.ActualHeight / _bitmap.PixelHeight);
-        if (scale <= 0)
-        {
-            return null;
-        }
-
-        var renderedWidth = _bitmap.PixelWidth * scale;
-        var renderedHeight = _bitmap.PixelHeight * scale;
-        var offsetX = (_image.ActualWidth - renderedWidth) / 2;
-        var offsetY = (_image.ActualHeight - renderedHeight) / 2;
-
-        var x = (int)Math.Round((point.X - offsetX) / scale);
-        var y = (int)Math.Round((point.Y - offsetY) / scale);
-
-        // 画面之外（居中留白区域）的移动不应发给远端。
-        if (x < 0 || y < 0 || x >= _bitmap.PixelWidth || y >= _bitmap.PixelHeight)
-        {
-            return null;
-        }
-
-        return new Position(x, y);
+        return new Position(
+            Math.Min(pixelWidth - 1, (int)(point.X / renderSize.Width * pixelWidth)),
+            Math.Min(pixelHeight - 1, (int)(point.Y / renderSize.Height * pixelHeight)));
     }
 
-    private static MouseButtons GetPressedButtons()
+    private static MouseButtons ToRemoteButton(MouseButton button) => button switch
     {
-        var buttons = MouseButtons.None;
-
-        if (Mouse.LeftButton == MouseButtonState.Pressed) buttons |= MouseButtons.Left;
-        if (Mouse.MiddleButton == MouseButtonState.Pressed) buttons |= MouseButtons.Middle;
-        if (Mouse.RightButton == MouseButtonState.Pressed) buttons |= MouseButtons.Right;
-
-        return buttons;
-    }
+        MouseButton.Left => MouseButtons.Left,
+        MouseButton.Middle => MouseButtons.Middle,
+        MouseButton.Right => MouseButtons.Right,
+        _ => MouseButtons.None
+    };
 
     private void OnMouseMove(object sender, MouseEventArgs e)
     {
-        var local = e.GetPosition(_image);
-        if (ToRemotePosition(local) is { } position)
+        if (ToRemotePosition(e) is { } position)
         {
-            _logger.LogTrace(
-                "[VNC INPUT] MouseMove local=({lx:0},{ly:0}) remote={position} mask=0x{mask:x2}",
-                local.X, local.Y, position, (int)GetPressedButtons());
-            _session.SendPointerEvent(position, GetPressedButtons());
+            _lastPointerPosition = position;
+            _session.SendPointerMove(position, _pointerButtons);
         }
     }
 
     private void OnMouseDown(object sender, MouseButtonEventArgs e)
     {
-        var local = e.GetPosition(_image);
-        if (ToRemotePosition(local) is { } position)
+        _image.Focus();
+        var button = ToRemoteButton(e.ChangedButton);
+        if (_session.Profile.Vnc.ViewOnly || _session.State != ConnectionState.Connected || _session.IsClosing
+            || button == MouseButtons.None || ToRemotePosition(e) is not { } position)
         {
-            _logger.LogTrace(
-                "[VNC INPUT] MouseDown button={button} remote={position} mask=0x{mask:x2}",
-                e.ChangedButton, position, (int)GetPressedButtons());
-            _session.SendPointerEvent(position, GetPressedButtons());
+            return;
         }
+
+        // 捕获鼠标后，即使拖出画面也能收到抬起事件。
+        if (!_image.IsMouseCaptured && !_image.CaptureMouse())
+        {
+            return;
+        }
+
+        _lastPointerPosition = position;
+        _pointerButtons |= button;
+        _session.SendPointerEvent(position, _pointerButtons);
     }
 
     private void OnMouseUp(object sender, MouseButtonEventArgs e)
     {
-        var local = e.GetPosition(_image);
-        if (ToRemotePosition(local) is { } position)
+        var button = ToRemoteButton(e.ChangedButton);
+        if ((_pointerButtons & button) == MouseButtons.None)
         {
-            _logger.LogTrace(
-                "[VNC INPUT] MouseUp button={button} remote={position} mask=0x{mask:x2}",
-                e.ChangedButton, position, (int)GetPressedButtons());
-            _session.SendPointerEvent(position, GetPressedButtons());
+            return;
+        }
+
+        _lastPointerPosition = ToRemotePosition(e) ?? _lastPointerPosition;
+        _pointerButtons &= ~button;
+        _session.SendPointerEvent(_lastPointerPosition, _pointerButtons);
+        if (_pointerButtons == MouseButtons.None && _image.IsMouseCaptured)
+        {
+            _image.ReleaseMouseCapture();
+        }
+    }
+
+    private void OnImageLostMouseCapture(object sender, MouseEventArgs e) => ReleasePointerButtons();
+
+    private void ReleasePointerButtons()
+    {
+        if (_pointerButtons != MouseButtons.None)
+        {
+            _pointerButtons = MouseButtons.None;
+            _session.SendPointerEvent(_lastPointerPosition, MouseButtons.None);
+        }
+
+        if (_image.IsMouseCaptured)
+        {
+            _image.ReleaseMouseCapture();
         }
     }
 
     private void OnMouseWheel(object sender, MouseWheelEventArgs e)
     {
-        if (ToRemotePosition(e.GetPosition(_image)) is not { } position)
+        if (ToRemotePosition(e) is not { } position)
         {
             return;
         }
@@ -565,18 +591,30 @@ public sealed partial class VncSessionView : ContentControl, IDisposable
         // RFB 用「按下并抬起滚轮按钮」表达滚动，没有独立的滚动量字段。
         var wheel = e.Delta > 0 ? MouseButtons.WheelUp : MouseButtons.WheelDown;
 
-        _session.SendPointerEvent(position, wheel);
-        _session.SendPointerEvent(position, MouseButtons.None);
+        _lastPointerPosition = position;
+        _session.SendPointerEvent(position, _pointerButtons | wheel);
+        _session.SendPointerEvent(position, _pointerButtons);
 
         e.Handled = true;
     }
 
+    private readonly Dictionary<Key, KeySymbol> _pressedKeys = new();
+
     private void OnPreviewKeyDown(object sender, KeyEventArgs e)
     {
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
-
-        if (VncKeyMapper.TryMapSpecialKey(key, out var keySymbol))
+        var modifiers = Keyboard.Modifiers;
+        if (_pressedKeys.TryGetValue(key, out var keySymbol)
+            || VncKeyMapper.TryMapSpecialKey(key, out keySymbol)
+            || VncKeyMapper.TryMapControlLetter(key, modifiers, out keySymbol))
         {
+            if (!e.IsRepeat && ((key == Key.V && modifiers is ModifierKeys.Control or (ModifierKeys.Control | ModifierKeys.Shift))
+                                || (key == Key.Insert && modifiers == ModifierKeys.Shift)))
+            {
+                SyncLocalClipboard();
+            }
+
+            _pressedKeys[key] = keySymbol;
             _session.SendKeyEvent(keySymbol, isDown: true);
             e.Handled = true;
         }
@@ -586,11 +624,22 @@ public sealed partial class VncSessionView : ContentControl, IDisposable
     {
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
 
-        if (VncKeyMapper.TryMapSpecialKey(key, out var keySymbol))
+        if (_pressedKeys.Remove(key, out var keySymbol))
         {
             _session.SendKeyEvent(keySymbol, isDown: false);
             e.Handled = true;
         }
+    }
+
+    private void OnImageLostKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        foreach (var keySymbol in _pressedKeys.Values)
+        {
+            _session.SendKeyEvent(keySymbol, isDown: false);
+        }
+
+        _pressedKeys.Clear();
+        ReleasePointerButtons();
     }
 
     /// <summary>

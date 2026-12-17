@@ -786,6 +786,9 @@
                             <!-- VNC -->
                             <StackPanel Visibility="{Binding IsVnc, Converter={StaticResource BoolToVisibility}}">
                                 <TextBlock Text="会话" Style="{StaticResource RdpSectionHeader}" />
+                                <CheckBox Style="{StaticResource Dialog.CheckBox}" Content="提前请求下一帧（实验）"
+                                          IsChecked="{Binding Vnc.RequestUpdatesEarly}"
+                                          ToolTip="⚠️ 实验性：部分服务器可能卡顿。普通 VNC 接收大块画面时提前发送下一次增量请求，SSH 隧道与 Apple 屏幕共享自动跳过。重新连接后生效。" />
                                 <CheckBox Style="{StaticResource Dialog.CheckBox}"
                                           IsChecked="{Binding Vnc.SharedConnection}">
                                     <StackPanel>
@@ -808,7 +811,7 @@
                                           IsChecked="{Binding Vnc.ClipboardFromLocal}">
                                     <StackPanel>
                                         <TextBlock Text="剪贴板：本机 → 远端" Style="{StaticResource Text.Body}" />
-                                        <TextBlock Text="切换到会话时发送本机剪贴板中的文本；中文等字符无法通过 VNC 剪贴板传送"
+                                        <TextBlock Text="切换到会话或使用粘贴快捷键时同步本机剪贴板文本。标准 VNC 剪贴板支持 Latin-1 文本。"
                                                    Style="{StaticResource Text.Caption}" Margin="0,2,0,0" TextWrapping="Wrap" />
                                     </StackPanel>
                                 </CheckBox>

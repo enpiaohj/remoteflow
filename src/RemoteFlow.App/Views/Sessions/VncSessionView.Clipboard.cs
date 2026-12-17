@@ -13,8 +13,12 @@ public sealed partial class VncSessionView
     private int _lastUnsendableClipboard;
 
     private void OnImageGotKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
+        => SyncLocalClipboard();
+
+    private void SyncLocalClipboard()
     {
-        if (!_session.Profile.Vnc.ClipboardFromLocal || ReadClipboardText() is not { } text)
+        if (!_session.Profile.Vnc.ClipboardFromLocal || _session.Profile.Vnc.ViewOnly
+            || ReadClipboardText() is not { } text)
         {
             return;
         }

@@ -704,8 +704,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     /// 版本号，放底部状态栏常驻显示——之前只在设置页「常规」标签最底下才能看到，
     /// 每次要看都得点进设置，不方便。
     /// </summary>
-    public string AppVersion { get; } =
-        "v" + (typeof(MainViewModel).Assembly.GetName().Version?.ToString(3) ?? "0.1.0");
+    public string AppVersion { get; } = "v" + AppVersionInfo.DisplayVersion;
 
     partial void OnGlobalSearchTextChanged(string value)
     {

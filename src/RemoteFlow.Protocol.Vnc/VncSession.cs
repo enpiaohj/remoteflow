@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using MarcusW.VncClient;
 using MarcusW.VncClient.Output;
 using MarcusW.VncClient.Protocol;
+using MarcusW.VncClient.Protocol.Implementation;
 using MarcusW.VncClient.Protocol.Implementation.MessageTypes.Outgoing;
 using MarcusW.VncClient.Protocol.Implementation.Services.Transports;
 using MarcusW.VncClient.Protocol.SecurityTypes;
@@ -40,6 +41,8 @@ public sealed partial class VncSession : IRemoteSession, IAuthenticationHandler,
     private string? _password;
 
     private volatile bool _disposed;
+    private int _observedPointerWrite;
+    private int _observedKeyWrite;
 
     /// <summary>
     /// 会话级取消源：关闭（Disconnect / Dispose / 远端关闭释放）时取消，
@@ -129,6 +132,7 @@ public sealed partial class VncSession : IRemoteSession, IAuthenticationHandler,
         }
 
         SetState(ConnectionState.Connecting);
+        _frameConnectStarted = System.Diagnostics.Stopwatch.GetTimestamp();
 
         try
         {
@@ -145,9 +149,13 @@ public sealed partial class VncSession : IRemoteSession, IAuthenticationHandler,
                 cancellationToken, _lifecycleCts.Token);
 
             var vmwareImplementation = Profile.Vmware.Enabled ? new WebSocketVncImplementation() : null;
-            var client = vmwareImplementation is not null
-                ? new VncLibClient(_loggerFactory, vmwareImplementation)
-                : new VncLibClient(_loggerFactory);
+            var cursorHandler = new VncCursorHandler(shape => CursorChanged?.Invoke(shape));
+            var implementation = (DefaultImplementation?)vmwareImplementation
+                ?? new LowLatencyVncImplementation(cursorHandler, Profile.Vnc.RequestUpdatesEarly, _request.Route is not null);
+            _tcpImplementation = implementation as LowLatencyVncImplementation;
+            // 只有 LowLatencyVncImplementation 会包装解码并登记变化矩形；VMware 路径按整帧发布。
+            RenderTarget.TracksRegions = _tcpImplementation is not null;
+            var client = new VncLibClient(_loggerFactory, implementation);
 
             // 经跳转主机时连本机的转发端口；虚拟机控制台不经路由。
             var endpoint = _request.Route is { } route
@@ -175,8 +183,7 @@ public sealed partial class VncSession : IRemoteSession, IAuthenticationHandler,
                 JpegSubsamplingLevel = JpegSubsamplingLevel.None,
                 PreferredCompressionLevel = 1,
 
-                // 剪贴板接收依赖 OutputHandler：库在无 OutputHandler 时会直接跳过
-                // ServerCutText（不读取正文），因此需要接收时挂上处理器。其余服务器
+                // 剪贴板接收依赖 OutputHandler，开启远端 → 本机同步时挂上处理器。其余服务器
                 // 输出事件（铃响 / 桌面名 / LED 等）当前无 UI 消费，交 ServerOutputHandler 空实现。
                 InitialOutputHandler = Profile.Vnc.ClipboardToLocal
                     ? new ServerOutputHandler(this, _logger)
@@ -195,6 +202,7 @@ public sealed partial class VncSession : IRemoteSession, IAuthenticationHandler,
             // 库的初始 SetEncodings 是固定的最小集：补发完整的一条，ESXi 才会下发光标形状而不是把指针画进画面。
             if (vmwareImplementation is not null)
             {
+                connection.CursorHandler = cursorHandler;
                 connection.EnqueueMessage(new MarcusW.VncClient.Protocol.Implementation.MessageTypes.Outgoing.SetEncodingsMessage(
                     vmwareImplementation.ClientEncodings));
             }
@@ -217,9 +225,6 @@ public sealed partial class VncSession : IRemoteSession, IAuthenticationHandler,
             }
 
             connection.PropertyChanged += OnConnectionPropertyChanged;
-
-            // 本地光标：挂上 CursorHandler，库就把光标伪编码交给我们而不是合成进帧缓冲。
-            connection.CursorHandler = new VncCursorHandler(shape => CursorChanged?.Invoke(shape));
 
             // 认领成功后再次确认：关闭流程若恰在「检查 + 认领」之间启动，撤销写入并释放。
             // 若释放已被并发 Disconnect/Dispose 认领，槽位中的连接由认领者负责释放，这里不再重复释放。
@@ -250,9 +255,10 @@ public sealed partial class VncSession : IRemoteSession, IAuthenticationHandler,
             }
 
             _logger.LogInformation(
-                "VNC 会话 {SessionId} 已连接 {Host}:{Port}，远端桌面 {Width}x{Height}",
+                "VNC 会话 {SessionId} 已连接 {Host}:{Port}，远端桌面 {Width}x{Height}，经 SSH 跳转={ViaJump}，仅查看={ViewOnly}，认证方式={SecurityType}",
                 SessionId, Profile.Host, Profile.Port,
-                _connection.RemoteFramebufferSize.Width, _connection.RemoteFramebufferSize.Height);
+                connection.RemoteFramebufferSize.Width, connection.RemoteFramebufferSize.Height,
+                _request.Route is not null, Profile.Vnc.ViewOnly, connection.UsedSecurityType?.Name);
         }
         catch (OperationCanceledException)
         {
@@ -286,6 +292,7 @@ public sealed partial class VncSession : IRemoteSession, IAuthenticationHandler,
         // 先标记收尾并取消会话级 CTS：在途 ConnectAsync 会立刻中断，而不是继续握手 / 建流。
         _closing = true;
         CancelLifecycle();
+        StopPointerMoves();
 
         // 幂等空安全：连接已 null / 已在释放中时 ReleaseConnectionAsync 直接返回。
         await ReleaseConnectionAsync();
@@ -350,7 +357,7 @@ public sealed partial class VncSession : IRemoteSession, IAuthenticationHandler,
     private void HandleServerClipboard(string text)
     {
         // 连接级开关与连接状态双重把关：开关关闭或会话已不在连接态时直接丢弃。
-        if (!Profile.Vnc.ClipboardToLocal || State != ConnectionState.Connected)
+        if (!Profile.Vnc.ClipboardToLocal || State != ConnectionState.Connected || _closing)
         {
             return;
         }
@@ -362,7 +369,7 @@ public sealed partial class VncSession : IRemoteSession, IAuthenticationHandler,
         }
 
         // 记下这次内容：焦点回到画面时本机剪贴板就是它，不必再发回给远端。
-        _lastSyncedClipboard = text.ReplaceLineEndings("\n");
+        Volatile.Write(ref _lastSyncedClipboard, text.ReplaceLineEndings("\n"));
 
         // 不以日志形式记录剪贴板正文：远端复制内容可能含密码 / 敏感信息。
         _logger.LogInformation("VNC 会话 {SessionId} 收到远端剪贴板更新（远端 → 本机）", SessionId);
@@ -525,6 +532,7 @@ public sealed partial class VncSession : IRemoteSession, IAuthenticationHandler,
     /// <summary>关闭并释放单个连接。任何异常只记录，不向调用方传播（供后台 fire-and-forget 调用）。</summary>
     private async Task CloseAndDisposeConnectionAsync(RfbConnection connection)
     {
+        StopPointerMoves();
         try
         {
             // 已 Closed 的连接无需再走 CloseAsync（会重复收尾）；直接 Dispose 即可。
@@ -550,33 +558,24 @@ public sealed partial class VncSession : IRemoteSession, IAuthenticationHandler,
 
     // ── 输入转发 ──────────────────────────────────────────────────
 
-    /// <summary>发送鼠标事件。<paramref name="position"/> 为远端桌面坐标系中的位置。</summary>
-    public void SendPointerEvent(Position position, MouseButtons buttons)
-    {
-        if (Profile.Vnc.ViewOnly)
-        {
-            return;
-        }
-
-        var ok = TryEnqueue(new PointerEventMessage(position, buttons));
-        _logger.LogTrace(
-            "[VNC INPUT] PointerEvent mask=0x{mask:x2} pos={position} -> {result}",
-            (int)buttons, position, ok ? "SEND OK" : "SEND FAILED");
-    }
-
     /// <summary>发送按键事件。</summary>
     public void SendKeyEvent(KeySymbol keySymbol, bool isDown)
     {
-        if (Profile.Vnc.ViewOnly)
+        lock (_pointerSync)
         {
-            return;
-        }
+            if (!CanSendInput)
+            {
+                return;
+            }
 
-        var ok = TryEnqueue(new KeyEventMessage(isDown, keySymbol));
-        // 安全约束：不记录按键内容（keysym 即用户输入，可能是密码）；只在发送失败时记一条不含内容的警告。
-        if (!ok)
-        {
-            _logger.LogDebug("VNC 会话 {SessionId} 按键事件未能入队", SessionId);
+            FlushPointerMove();
+            var observeWrite = isDown && _logger.IsEnabled(LogLevel.Debug)
+                && Interlocked.Exchange(ref _observedKeyWrite, 1) == 0;
+            if (!TryEnqueue(new KeyEventMessage(isDown, keySymbol), observeWrite))
+            {
+                // keysym 是用户输入，可能是密码。日志只记录发送结果。
+                _logger.LogDebug("VNC 会话 {SessionId} 按键事件未能入队", SessionId);
+            }
         }
     }
 
@@ -698,17 +697,24 @@ public sealed partial class VncSession : IRemoteSession, IAuthenticationHandler,
     /// 发送循环抛 ArgumentException 直接死亡，远端收不到任何输入。
     /// </summary>
     private bool TryEnqueue<TMessageType>(
-        MarcusW.VncClient.Protocol.MessageTypes.IOutgoingMessage<TMessageType> message)
+        MarcusW.VncClient.Protocol.MessageTypes.IOutgoingMessage<TMessageType> message, bool observeWrite = false)
         where TMessageType : class, MarcusW.VncClient.Protocol.MessageTypes.IOutgoingMessageType
     {
         var connection = _connection;
-        if (connection is null || State != ConnectionState.Connected)
+        if (connection is null || _closing || State != ConnectionState.Connected)
         {
             return false;
         }
 
         try
         {
+            if (observeWrite)
+            {
+                // 首条鼠标按下和首条键盘按下仍走原有队列，仅通过库的完成任务观察传输层写入结果。
+                _ = ObserveInputWriteAsync(connection.SendMessageAsync(message), typeof(TMessageType).Name);
+                return true;
+            }
+
             connection.EnqueueMessage(message);
             return true;
         }
@@ -717,6 +723,21 @@ public sealed partial class VncSession : IRemoteSession, IAuthenticationHandler,
             // 队列已中止或连接正在关闭时发送会失败，交由状态变化事件统一处理。
             _logger.LogWarning(ex, "VNC 会话 {SessionId} 发送输入失败（发送队列可能已中止）", SessionId);
             return false;
+        }
+    }
+
+    private async Task ObserveInputWriteAsync(Task sent, string inputType)
+    {
+        try
+        {
+            await sent.ConfigureAwait(false);
+            _logger.LogDebug("VNC 会话 {SessionId} 首条 {InputType} 已写入传输层", SessionId, inputType);
+        }
+        catch (Exception ex)
+        {
+            // 诊断只记录消息类型和异常类型，避免输出实际按键或鼠标内容。
+            _logger.LogDebug("VNC 会话 {SessionId} 首条 {InputType} 写入未完成（{ErrorType}）",
+                SessionId, inputType, ex.GetType().Name);
         }
     }
 

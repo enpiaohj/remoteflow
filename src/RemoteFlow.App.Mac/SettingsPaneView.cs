@@ -1152,7 +1152,8 @@ public sealed class SettingsPaneView : NSView
             Check("默认“适应窗口”缩放", _vm.VncFitToWindow, v => _vm.VncFitToWindow = v),
             Check("默认只读（不发送键鼠）", _vm.VncViewOnly, v => _vm.VncViewOnly = v),
             Check("默认共享连接（不踢掉其他客户端）", _vm.VncSharedConnection, v => _vm.VncSharedConnection = v),
-            Check("默认同步远端剪贴板到本机", _vm.VncClipboardToLocal, v => _vm.VncClipboardToLocal = v)));
+            Check("默认同步远端剪贴板到本机", _vm.VncClipboardToLocal, v => _vm.VncClipboardToLocal = v),
+            Check("默认在粘贴时同步本机剪贴板到远端", _vm.VncClipboardFromLocal, v => _vm.VncClipboardFromLocal = v)));
 
     // ── 安全 ────────────────────────────────────────────────────
 

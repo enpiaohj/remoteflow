@@ -454,6 +454,7 @@ public sealed class ConnectionEditorSheet : NSWindowController
         stack.AddArrangedSubview(Check("只读（不发送键鼠）", _vm.Vnc.ViewOnly, v => _vm.Vnc.ViewOnly = v));
         stack.AddArrangedSubview(Check("共享连接（不踢掉其他客户端）", _vm.Vnc.SharedConnection, v => _vm.Vnc.SharedConnection = v));
         stack.AddArrangedSubview(Check("同步远端剪贴板到本机", _vm.Vnc.ClipboardToLocal, v => _vm.Vnc.ClipboardToLocal = v));
+        stack.AddArrangedSubview(Check("粘贴时同步本机剪贴板到远端", _vm.Vnc.ClipboardFromLocal, v => _vm.Vnc.ClipboardFromLocal = v));
     }
 
     // ── 保存 ───────────────────────────────────────────────────

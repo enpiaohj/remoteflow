@@ -88,6 +88,20 @@ public static class VncKeyMapper
     public static bool TryMapSpecialKey(Key key, out KeySymbol keySymbol)
         => SpecialKeys.TryGetValue(key, out keySymbol);
 
+    public static bool TryMapControlLetter(Key key, ModifierKeys modifiers, out KeySymbol keySymbol)
+    {
+        // Ctrl 组合键通常没有 TextInput。排除 Ctrl+Alt，保留 AltGr 布局的字符输入。
+        if (key is >= Key.A and <= Key.Z
+            && (modifiers & (ModifierKeys.Control | ModifierKeys.Alt)) == ModifierKeys.Control)
+        {
+            keySymbol = (KeySymbol)('a' + (key - Key.A));
+            return true;
+        }
+
+        keySymbol = default;
+        return false;
+    }
+
     /// <summary>
     /// 把一个 Unicode 字符映射为 KeySymbol。
     /// <para>

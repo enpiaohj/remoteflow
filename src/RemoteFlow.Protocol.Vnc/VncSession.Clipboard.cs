@@ -15,7 +15,7 @@ public sealed partial class VncSession
     /// <summary>把本机剪贴板文本同步给远端（受连接开关与只读模式约束）。</summary>
     public VncClipboardResult SendLocalClipboard(string text)
     {
-        if (!Profile.Vnc.ClipboardFromLocal || Profile.Vnc.ViewOnly || State != ConnectionState.Connected)
+        if (!Profile.Vnc.ClipboardFromLocal || Profile.Vnc.ViewOnly || State != ConnectionState.Connected || _closing)
         {
             return VncClipboardResult.Skipped;
         }
@@ -26,13 +26,13 @@ public sealed partial class VncSession
             return result;
         }
 
-        if (string.Equals(prepared, _lastSyncedClipboard, StringComparison.Ordinal)
+        if (string.Equals(prepared, Volatile.Read(ref _lastSyncedClipboard), StringComparison.Ordinal)
             || !TryEnqueue(new ClientCutTextMessage(prepared)))
         {
             return VncClipboardResult.Skipped;
         }
 
-        _lastSyncedClipboard = prepared;
+        Volatile.Write(ref _lastSyncedClipboard, prepared);
         _logger.LogInformation("VNC 会话 {SessionId} 已发送本机剪贴板（本机 → 远端）", SessionId);
         return VncClipboardResult.Sent;
     }

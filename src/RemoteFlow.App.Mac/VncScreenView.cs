@@ -136,13 +136,57 @@ public sealed class VncScreenView : NSView
     }
 
     // 远端复制 → 本机剪贴板（连接级开关 Profile.Vnc.ClipboardToLocal 已在会话层把关）。
+    private const string PasteboardTextType = "public.utf8-plain-text";
+
     private void OnClipboardTextReceived(object? sender, string text)
         => NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
         {
+            if (_detached || _session.IsClosing)
+            {
+                return;
+            }
+
             var pb = NSPasteboard.GeneralPasteboard;
             pb.ClearContents();
-            pb.SetStringForType(text, "public.utf8-plain-text");
+            pb.SetStringForType(text, PasteboardTextType);
         });
+
+    // AppKit 的编辑菜单会先消费 Command+C/V。让菜单将操作交给当前 VNC 视图。
+    [Export("copy:")]
+    public void CopyFromRemote(NSObject? sender) => SendCommandShortcut((KeySymbol)'c');
+
+    [Export("paste:")]
+    public void PasteToRemote(NSObject? sender)
+    {
+        SyncLocalClipboard();
+        SendCommandShortcut((KeySymbol)'v');
+    }
+
+    private void SendCommandShortcut(KeySymbol key)
+    {
+        // 菜单鼠标点击需要补发 Command，快捷键触发时 FlagsChanged 已经发过。
+        var commandHeld = (_prevFlags & (uint)NSEventModifierMask.CommandKeyMask) != 0;
+        if (!commandHeld)
+        {
+            _session.SendKeyEvent(KeySymbol.Super_L, true);
+        }
+
+        _session.SendKeyStroke(key);
+
+        if (!commandHeld)
+        {
+            _session.SendKeyEvent(KeySymbol.Super_L, false);
+        }
+    }
+
+    private void SyncLocalClipboard()
+    {
+        if (Profile.Vnc.ClipboardFromLocal && !Profile.Vnc.ViewOnly
+            && NSPasteboard.GeneralPasteboard.GetStringForType(PasteboardTextType) is { Length: > 0 } text)
+        {
+            _session.SendLocalClipboard(text);
+        }
+    }
 
     public override bool AcceptsFirstResponder() => true;
 
@@ -210,14 +254,14 @@ public sealed class VncScreenView : NSView
     // ── 指针 ────────────────────────────────────────────────────
     public override void MouseDown(NSEvent e) => Pointer(e);
     public override void MouseUp(NSEvent e) => Pointer(e);
-    public override void MouseDragged(NSEvent e) => Pointer(e);
+    public override void MouseDragged(NSEvent e) => PointerMove(e);
     public override void RightMouseDown(NSEvent e) => Pointer(e);
     public override void RightMouseUp(NSEvent e) => Pointer(e);
-    public override void RightMouseDragged(NSEvent e) => Pointer(e);
+    public override void RightMouseDragged(NSEvent e) => PointerMove(e);
     public override void OtherMouseDown(NSEvent e) => Pointer(e);
     public override void OtherMouseUp(NSEvent e) => Pointer(e);
-    public override void OtherMouseDragged(NSEvent e) => Pointer(e);
-    public override void MouseMoved(NSEvent e) => Pointer(e);
+    public override void OtherMouseDragged(NSEvent e) => PointerMove(e);
+    public override void MouseMoved(NSEvent e) => PointerMove(e);
 
     public override void ScrollWheel(NSEvent e)
     {
@@ -239,6 +283,14 @@ public sealed class VncScreenView : NSView
         }
 
         _session.SendPointerEvent(pos, ButtonsOf(e));
+    }
+
+    private void PointerMove(NSEvent e)
+    {
+        if (ToRemote(e) is { } pos)
+        {
+            _session.SendPointerMove(pos, ButtonsOf(e));
+        }
     }
 
     private static MouseButtons ButtonsOf(NSEvent e)
@@ -288,6 +340,13 @@ public sealed class VncScreenView : NSView
     {
         if (AppKitVncKeyMapper.Map(e) is { } sym)
         {
+            const NSEventModifierMask pasteModifiers = NSEventModifierMask.ControlKeyMask | NSEventModifierMask.AlternateKeyMask;
+            if (sym is (KeySymbol)'v' or (KeySymbol)'V'
+                && (e.ModifierFlags & pasteModifiers) == NSEventModifierMask.ControlKeyMask)
+            {
+                SyncLocalClipboard();
+            }
+
             _session.SendKeyEvent(sym, true);
         }
     }

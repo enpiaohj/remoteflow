@@ -15,6 +15,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- 测试需要直接驱动帧缓冲引用的矩形登记。 -->
+    <InternalsVisibleTo Include="RemoteFlow.IntegrationTests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\RemoteFlow.Core\RemoteFlow.Core.csproj" />
   </ItemGroup>
 
