@@ -21,6 +21,12 @@ public interface ISshProxyService : IAsyncDisposable
     event EventHandler<SocksProxyStateChangedEventArgs>? StateChanged;
 
     /// <summary>
+    /// 检测系统已有的代理设置（手动代理 / PAC）。启用 SSH 代理会临时替换它、停止时恢复；
+    /// 返回描述文案给 UI 做启用前确认。没有冲突时返回 null。
+    /// </summary>
+    string? DescribeSystemProxyConflict();
+
+    /// <summary>
     /// 启动代理。调用前须确保 SSH 连接已在线。
     /// </summary>
     /// <param name="profile">要作为代理的 SSH 连接配置。</param>

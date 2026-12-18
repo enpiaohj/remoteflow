@@ -3,8 +3,8 @@ using System.Runtime.InteropServices;
 namespace RemoteFlow.Infrastructure.Network;
 
 /// <summary>
-/// WinINet P/Invoke 封装，用于操作系统级代理设置。
-/// 仅 Windows 平台有效。
+/// WinINet P/Invoke 声明。仅用于在改写系统代理注册表后广播设置变化，
+/// 让运行中的浏览器与桌面应用立即重读（注册表读写本身见 WindowsProxyHelper）。
 /// </summary>
 internal static class WinInet
 {
@@ -18,25 +18,9 @@ internal static class WinInet
         IntPtr lpBuffer,
         int dwBufferLength);
 
-    [DllImport(WinInetDll, SetLastError = true, CharSet = CharSet.Auto)]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    public static extern bool InternetQueryOption(
-        IntPtr hInternet,
-        int dwOption,
-        IntPtr lpBuffer,
-        ref int dwBufferLength);
-
-    public const int INTERNET_OPTION_PROXY = 38;
+    /// <summary>通知所有应用「Internet 设置已变化」（写注册表后调用）。</summary>
     public const int INTERNET_OPTION_SETTINGS_CHANGED = 35;
+
+    /// <summary>让 WinINet 立即重读设置（与 SETTINGS_CHANGED 配套）。</summary>
     public const int INTERNET_OPTION_REFRESH = 37;
-
-    public const int INTERNET_OPEN_TYPE_PROXY = 3;
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
-    public struct INTERNET_PROXY_INFO
-    {
-        public int dwAccessType;
-        public IntPtr lpProxy;
-        public IntPtr lpProxyBypass;
-    }
 }

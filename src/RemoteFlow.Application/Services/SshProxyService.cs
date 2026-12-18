@@ -5,6 +5,8 @@ using RemoteFlow.Core.Models;
 using RemoteFlow.Core.Sessions;
 using RemoteFlow.Infrastructure.Proxy;
 using RemoteFlow.Infrastructure.Settings;
+using System.Net.Sockets;
+using System.Runtime.Versioning;
 
 namespace RemoteFlow.Application.Services;
 
@@ -17,7 +19,9 @@ namespace RemoteFlow.Application.Services;
 /// 代理目标（<see cref="AppSettings.ProxyConnectionId"/>）由本服务负责持久化：
 /// 启动成功写入，停止 / 断线自动停止时清除。
 /// </para>
+/// <para>依赖 Windows 注册表代理读写，仅 Windows 版注册与使用。</para>
 /// </summary>
+[SupportedOSPlatform("windows")]
 public sealed class SshProxyService : ISshProxyService
 {
     private const string LoopbackHost = "127.0.0.1";
@@ -41,6 +45,9 @@ public sealed class SshProxyService : ISshProxyService
     public int? LocalPort { get; private set; }
 
     public event EventHandler<SocksProxyStateChangedEventArgs>? StateChanged;
+
+    /// <inheritdoc/>
+    public string? DescribeSystemProxyConflict() => WindowsProxyHelper.DescribeExistingProxy();
 
     public SshProxyService(
         SessionManager sessions,
@@ -101,20 +108,32 @@ public sealed class SshProxyService : ISshProxyService
                 _sshClient = client;
                 _forwardedPort = new ForwardedPortDynamic(LoopbackHost, (uint)port);
                 client.AddForwardedPort(_forwardedPort);
-                _forwardedPort.Start();
+                try
+                {
+                    _forwardedPort.Start();
+                }
+                catch (SocketException ex) when (ex.SocketErrorCode == SocketError.AddressAlreadyInUse)
+                {
+                    throw new InvalidOperationException(
+                        $"本地端口 {port} 已被其他程序占用。可在「设置 › 代理」中更换本地端口后重试。");
+                }
 
                 LocalPort = port;
 
+                // 代理地址用 socks= 前缀：裸 host:port 在系统代理里是 HTTP 代理语义，
+                // 浏览器会发 HTTP CONNECT 到 SOCKS5 服务，全部失败（v0.47.0-rc.1 教训）。
                 _systemProxy.SetProxy(
-                    $"{LoopbackHost}:{port}",
+                    $"socks={LoopbackHost}:{port}",
                     _settings.ProxyNoProxyRules);
 
-                SetState(SocksProxyState.Active);
+                // 先持久化目标 Id 再广播 Active：指示器在事件到达时读 ProxyConnectionId
+                // 取目标名，先广播后写会导致目标名空白（v0.47.0-rc.1 教训）。
                 _settings.ProxyConnectionId = profile.Id;
                 await PersistProxyTargetAsync().ConfigureAwait(false);
+                SetState(SocksProxyState.Active);
                 _logger.LogInformation(
-                    "SSH 系统代理已启动：{Name} → {Host}:{Port}（No Proxy: {Rules}）",
-                    profile.Name, LoopbackHost, port, _settings.ProxyNoProxyRules);
+                    "SSH 系统代理已启动：{Name} → socks={Host}:{Port}（绕过规则已与原有列表合并）",
+                    profile.Name, LoopbackHost, port);
             }
             catch (Exception)
             {

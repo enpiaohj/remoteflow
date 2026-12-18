@@ -27,7 +27,7 @@ public sealed partial class ConnectionsPageViewModel
 
     /// <summary>
     /// 右键菜单「设为系统代理 / 停止系统代理」。仅 SSH 连接可用；
-    /// 连接必须在线（代理复用该会话的 SSH 连接）。
+    /// 未连接时先自动建立 SSH 连接，连接成功后启用代理。
     /// </summary>
     [RelayCommand]
     private async Task ToggleProxyAsync(ConnectionItemViewModel? item)
@@ -66,13 +66,30 @@ public sealed partial class ConnectionsPageViewModel
             await StopProxyInternalAsync();
         }
 
+        // 系统已有代理设置（如 v2ray 等）：启用会临时替换、停止时恢复，给用户明确确认。
+        var conflict = _proxy.DescribeSystemProxyConflict();
+        if (conflict is not null)
+        {
+            var confirmed = await _dialogs.ConfirmAsync(
+                "系统已有代理设置",
+                $"{conflict}。\n\n"
+                + $"启用“{profile.Name}”作为系统代理会临时替换该设置（停止代理时自动恢复原设置）。\n"
+                + "确定继续吗？",
+                "继续启用");
+            if (!confirmed)
+            {
+                return;
+            }
+        }
+
+        // 未连接：先自动建立 SSH 连接（弹主机密钥 / 凭据确认属正常流程），成功后启用代理。
         if (_sessions is null || !_sessions.HasConnectedSession(profile.Id))
         {
-            await _dialogs.ShowMessageAsync(
-                "设为系统代理",
-                $"“{profile.Name}”当前未连接。请先连接该 SSH 服务器，再设为系统代理。",
-                DialogKind.Warning);
-            return;
+            var connected = await EnsureSessionConnectedAsync(profile);
+            if (!connected)
+            {
+                return; // 连接失败 / 取消：EnsureSessionConnectedAsync 已给出提示
+            }
         }
 
         try
@@ -87,6 +104,56 @@ public sealed partial class ConnectionsPageViewModel
                 $"无法通过“{profile.Name}”建立代理：{ex.Message}",
                 DialogKind.Error);
         }
+    }
+
+    /// <summary>
+    /// 未连接时建立会话并等待连接成功。打开会话 Tab（正常连接漏斗），轮询会话状态。
+    /// </summary>
+    /// <returns>true 表示会话已连接；false 表示连接失败 / 超时 / 取消（已提示，无需再报错）。</returns>
+    private async Task<bool> EnsureSessionConnectedAsync(ConnectionProfile profile)
+    {
+        var confirmed = await _dialogs.ConfirmAsync(
+            "设为系统代理",
+            $"“{profile.Name}”当前未连接。要先建立 SSH 连接再启用系统代理吗？",
+            "连接并启用");
+        if (!confirmed)
+        {
+            return false;
+        }
+
+        // 走统一连接漏斗：MainViewModel 负责开会话 Tab 与交互（主机密钥 / 凭据）。
+        OpenConnectionRequested?.Invoke(this, profile);
+
+        // 等待连接：Connecting 期间出现主机密钥 / 键盘交互等弹窗属正常流程，耐心等。
+        // 连接失败（Failed）立即报错；总超时 90 秒（覆盖慢速网络）。
+        var deadline = TimeSpan.FromSeconds(90);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (sw.Elapsed < deadline)
+        {
+            var state = _sessions?.GetSessionState(profile.Id);
+            if (state == ConnectionState.Connected)
+            {
+                return true;
+            }
+
+            if (state == ConnectionState.Failed)
+            {
+                var error = _sessions?.GetSession(profile.Id)?.ErrorMessage;
+                await _dialogs.ShowMessageAsync(
+                    "设为系统代理",
+                    $"连接“{profile.Name}”失败：{error ?? "连接被取消。"}",
+                    DialogKind.Error);
+                return false;
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(500));
+        }
+
+        await _dialogs.ShowMessageAsync(
+            "设为系统代理",
+            $"等待“{profile.Name}”连接超时，未启用代理。可以在连接成功后再试。",
+            DialogKind.Warning);
+        return false;
     }
 
     /// <summary>状态栏 / 设置页的「停止代理」。</summary>
