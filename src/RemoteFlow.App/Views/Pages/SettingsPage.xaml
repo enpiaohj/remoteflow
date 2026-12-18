@@ -135,6 +135,8 @@
                              IsChecked="{Binding ActiveTab, Converter={StaticResource EnumToBool}, ConverterParameter=Rdp, Mode=TwoWay}" />
                 <RadioButton Style="{StaticResource Settings.Tab}" Content="SSH"
                              IsChecked="{Binding ActiveTab, Converter={StaticResource EnumToBool}, ConverterParameter=Ssh, Mode=TwoWay}" />
+                <RadioButton Style="{StaticResource Settings.Tab}" Content="代理"
+                             IsChecked="{Binding ActiveTab, Converter={StaticResource EnumToBool}, ConverterParameter=Proxy, Mode=TwoWay}" />
                 <RadioButton Style="{StaticResource Settings.Tab}" Content="VNC"
                              IsChecked="{Binding ActiveTab, Converter={StaticResource EnumToBool}, ConverterParameter=Vnc, Mode=TwoWay}" />
                 <RadioButton Style="{StaticResource Settings.Tab}" Content="安全"
@@ -980,6 +982,76 @@
                                 </StackPanel>
                                 <CheckBox Grid.Column="1" Style="{StaticResource Toggle.Switch}" VerticalAlignment="Center"
                                           IsChecked="{Binding SshAllowRemoteClipboard}" AutomationProperties.Name="允许远端写入剪贴板" />
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+
+                <!-- ── 代理（SSH 系统代理）── -->
+                <StackPanel
+                            Visibility="{Binding ActiveTab, Converter={StaticResource EnumToVisibility}, ConverterParameter=Proxy}">
+                    <TextBlock Text="通过 SSH 连接转发本机的上网流量" Style="{StaticResource Text.BodySecondary}" Margin="0,0,0,12" />
+
+                    <!-- 状态卡片：代理激活时显示目标与停止按钮 -->
+                    <Border Style="{StaticResource Surface.Card}" Padding="24,20" Margin="0,0,0,20">
+                        <StackPanel>
+                            <StackPanel Style="{StaticResource Settings.CardHeader}">
+                                <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.Proxy}" Width="16" Height="16" />
+                                <TextBlock Text="系统代理状态" Style="{StaticResource Text.SectionTitle}" Margin="10,0,0,0" />
+                            </StackPanel>
+
+                            <Grid Margin="0,10,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,24,0"
+                                            MaxWidth="560" HorizontalAlignment="Left">
+                                    <TextBlock Text="{Binding ProxyStatusText}" Style="{StaticResource Text.Body}" />
+                                    <TextBlock Text="{Binding ProxyTargetDisplay}"
+                                               Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                </StackPanel>
+                                <Button Grid.Column="1" Style="{StaticResource Button.Secondary}" Content="停止代理"
+                                        VerticalAlignment="Center"
+                                        Command="{Binding StopProxyCommand}"
+                                        Visibility="{Binding IsProxyActive, Converter={StaticResource BoolToVisibility}}" />
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource Surface.Card}" Padding="24,20">
+                        <StackPanel>
+                            <StackPanel Style="{StaticResource Settings.CardHeader}">
+                                <Image Style="{StaticResource Settings.CardIcon}" Source="{StaticResource Id.RouteJump}" />
+                                <TextBlock Text="代理设置" Style="{StaticResource Text.SectionTitle}" Margin="10,0,0,0" />
+                            </StackPanel>
+
+                            <Grid Style="{StaticResource SettingRow}" Margin="0,10,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="200" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,24,0">
+                                    <TextBlock Text="本地端口" Style="{StaticResource Text.Body}" />
+                                    <TextBlock Text="SOCKS5 监听的本地端口，下次启用代理时生效。" Style="{StaticResource Text.Caption}" Margin="0,2,0,0" />
+                                </StackPanel>
+                                <TextBox Grid.Column="1" Style="{StaticResource Input.TextBox}"
+                                         Text="{Binding ProxyLocalPort, UpdateSourceTrigger=LostFocus}"
+                                         AutomationProperties.Name="本地端口" />
+                            </Grid>
+
+                            <Grid Style="{StaticResource SettingRow}" Margin="0,12,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="200" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,24,0">
+                                    <TextBlock Text="不使用代理的地址（No Proxy）" Style="{StaticResource Text.Body}" />
+                                    <TextBlock Text="分号分隔。匹配这些规则的地址不经过代理直连，默认放行本机与局域网。" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                </StackPanel>
+                                <TextBox Grid.Column="1" Style="{StaticResource Input.TextBox}"
+                                         Text="{Binding ProxyNoProxyRules, UpdateSourceTrigger=LostFocus}"
+                                         AutomationProperties.Name="不使用代理的地址" />
                             </Grid>
                         </StackPanel>
                     </Border>

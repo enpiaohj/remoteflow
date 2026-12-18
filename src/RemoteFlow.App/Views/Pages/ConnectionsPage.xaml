@@ -146,6 +146,8 @@
             <MenuItem Tag="wake" Header="网络唤醒" views:MenuItemAssist.IconKey="Ui.Power" Click="OnWakeMenuClick" />
             <MenuItem Tag="filetransfer" Header="文件传输…" views:MenuItemAssist.IconKey="Ui.FileTransfer" Click="OnFileTransferMenuClick" />
             <MenuItem Tag="copyaddress" Header="复制地址" views:MenuItemAssist.IconKey="Ui.Copy" Click="OnCopyAddressMenuClick" />
+            <!-- 仅在线的 SSH 连接显示：设为本机系统代理（SOCKS5）；已代理时在守卫里改名为「停止系统代理」 -->
+            <MenuItem Tag="setproxy" Header="设为系统代理" views:MenuItemAssist.IconKey="Ui.Proxy" Click="OnSetProxyMenuClick" />
             <Separator />
             <MenuItem Tag="edit" Header="编辑连接" InputGestureText="F2" views:MenuItemAssist.IconKey="Ui.Edit" Click="OnEditMenuClick" />
             <MenuItem Tag="duplicate" Header="创建副本" views:MenuItemAssist.IconKey="Ui.Clipboard" Click="OnDuplicateMenuClick" />

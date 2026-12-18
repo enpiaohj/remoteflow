@@ -679,6 +679,17 @@ public partial class ConnectionsPage : UserControl
                     item.IsEnabled = row?.SupportsFileTransfer != false;
                     item.ToolTip = row?.FileTransferHint;
                     break;
+                case "setproxy":
+                    // 仅 SSH 连接可设为系统代理；已是代理目标时改名为「停止系统代理」。
+                    // 不在线也显示但提示（命令里会说明需要先连接），与「网络唤醒」同理。
+                    item.Visibility = row?.Profile.Protocol == ProtocolType.Ssh
+                        ? Visibility.Visible
+                        : Visibility.Collapsed;
+                    item.Header = row is not null && vm.IsProxyTarget(row) ? "停止系统代理" : "设为系统代理";
+                    item.ToolTip = row?.Profile.Protocol == ProtocolType.Ssh
+                        ? "通过该 SSH 连接转发本机全部上网流量（SOCKS5）"
+                        : null;
+                    break;
                 case "favorite":
                     // 收藏页（Filter=Favorites）展示的都是收藏，恒「取消收藏」；其它页按行当前状态。
                     var favorited = vm.Filter == ConnectionFilter.Favorites || row?.IsFavorite == true;
@@ -840,6 +851,15 @@ public partial class ConnectionsPage : UserControl
         if (ResolveItem(sender) is { } item && ViewModel is { } viewModel)
         {
             await viewModel.WakeCommand.ExecuteAsync(item);
+        }
+    }
+
+    /// <summary>右键菜单「设为系统代理 / 停止系统代理」。</summary>
+    private async void OnSetProxyMenuClick(object sender, RoutedEventArgs e)
+    {
+        if (ResolveItem(sender) is { } item && ViewModel is { } viewModel)
+        {
+            await viewModel.ToggleProxyCommand.ExecuteAsync(item);
         }
     }
 

@@ -977,6 +977,20 @@
                                 </ComboBox.ItemTemplate>
                             </ComboBox>
                         </StackPanel>
+                        <!-- SSH 系统代理指示器：代理激活时出现，点击「停止」立即恢复系统代理设置。 -->
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,14,0"
+                                    Visibility="{Binding ConnectionsPage.IsProxyActive, Converter={StaticResource BoolToVisibility}}">
+                            <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.Proxy}" Width="13" Height="13"
+                                  Fill="{DynamicResource Brand.Default}" VerticalAlignment="Center" />
+                            <TextBlock Text="代理" FontSize="11" Foreground="{DynamicResource Text.Secondary}"
+                                       VerticalAlignment="Center" Margin="5,0,0,0" />
+                            <TextBlock Text="{Binding ConnectionsPage.ProxyTargetName}" FontSize="11"
+                                       Foreground="{DynamicResource Text.Primary}" VerticalAlignment="Center" Margin="3,0,0,0"
+                                       TextTrimming="CharacterEllipsis" MaxWidth="160" />
+                            <Button Style="{StaticResource Text.StatLink}" Content="停止" FontSize="11" Margin="6,0,0,0"
+                                    ToolTip="停止 SSH 系统代理并恢复原有系统代理设置"
+                                    Command="{Binding ConnectionsPage.StopProxyCommand}" />
+                        </StackPanel>
                         <Button Style="{StaticResource Text.StatLink}" Content="{Binding ConnectionsPage.TotalConnectionsDisplay}" FontSize="11"
                                 ToolTip="在连接工作台查看在线设备" Command="{Binding ShowOnlineDevicesCommand}" />
                     </StackPanel>

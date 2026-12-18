@@ -371,6 +371,9 @@ public partial class App : System.Windows.Application
         services.AddSingleton<AppServices.SessionRouteResolver>();
         services.AddSingleton<AppServices.SessionManager>();
 
+        // SSH 系统代理（SOCKS5）：复用活动会话的 SSH 连接做动态端口转发，写 WinINet 系统代理。
+        services.AddSingleton<RemoteFlow.Core.Abstractions.ISshProxyService, RemoteFlow.Application.Services.SshProxyService>();
+
         // ── 协议 Provider：新增协议只需在此追加一行 ───────────────
         services.AddSingleton<IConnectionProvider, RdpConnectionProvider>();
         services.AddSingleton<IConnectionProvider, SshConnectionProvider>();
@@ -710,6 +713,22 @@ public partial class App : System.Windows.Application
             //    此时超时后交由进程退出兜底（force 已由会话关闭模板内含），不让整个应用卡死在关闭流程里。
             // 退出时的批量关闭不需要资源采样。
             _resourceMonitor?.Dispose();
+
+            // 0) SSH 系统代理：先停止并恢复系统代理设置——必须在关闭会话之前，
+            //    否则代理依赖的 SSH 连接先被关掉，系统代理会留下一个指向死端口的设置。
+            try
+            {
+                var proxy = _services?.GetService<RemoteFlow.Core.Abstractions.ISshProxyService>();
+                if (proxy is not null)
+                {
+                    Task.Run(async () => await proxy.StopAsync()).Wait(TimeSpan.FromSeconds(3));
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning(ex, "退出时停止 SSH 系统代理失败");
+            }
+
             var sessions = _services?.GetService<AppServices.SessionManager>();
             if (sessions is not null)
             {

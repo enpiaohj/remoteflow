@@ -343,6 +343,16 @@ public sealed class AppSettings
     /// <summary>「自动检查更新默认开启」是否已对本设置文件应用过（只应用一次，见 JsonSettingsStore）。</summary>
     public bool AutoCheckDefaultApplied { get; set; }
 
+    // ── SSH 系统代理（SOCKS5）──────────────────────────────
+    /// <summary>当前设为系统代理的 SSH 连接 Id。null 表示未启用代理。</summary>
+    public Guid? ProxyConnectionId { get; set; }
+
+    /// <summary>SOCKS5 本地监听端口。默认 1080，范围 1024–65535。</summary>
+    public int ProxyLocalPort { get; set; } = 1080;
+
+    /// <summary>系统代理的绕过规则（No Proxy），分号分隔。默认放行本机与局域网。</summary>
+    public string ProxyNoProxyRules { get; set; } = "localhost;127.*;192.168.*;10.*;<local>";
+
     public AppSettings Clone()
     {
         var copy = (AppSettings)MemberwiseClone();
@@ -352,6 +362,25 @@ public sealed class AppSettings
         copy.LastSessionProfileIds = [.. LastSessionProfileIds];
         return copy;
     }
+}
+
+/// <summary>SSH 系统代理（SOCKS5）当前状态。</summary>
+public enum SocksProxyState
+{
+    /// <summary>未启用。</summary>
+    Idle,
+
+    /// <summary>正在启动（建立SSH SOCKS5转发）。</summary>
+    Starting,
+
+    /// <summary>已激活，代理正在工作。</summary>
+    Active,
+
+    /// <summary>正在停止。</summary>
+    Stopping,
+
+    /// <summary>发生错误。</summary>
+    Error,
 }
 
 /// <summary>应用日志级别（用户可选）。日志内容始终脱敏，不含密码与密钥。</summary>

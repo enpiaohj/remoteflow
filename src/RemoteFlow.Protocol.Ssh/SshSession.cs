@@ -21,7 +21,7 @@ namespace RemoteFlow.Protocol.Ssh;
 /// 也会由终端侧的解码器正确拼接，不会出现半个汉字变乱码的问题。
 /// </para>
 /// </summary>
-public sealed partial class SshSession : ITerminalSession, IFileTransferSession, IRemotePowerSession
+public sealed partial class SshSession : ITerminalSession, IFileTransferSession, IRemotePowerSession, ITransportSession
 {
     private readonly SessionRequest _request;
     private readonly ILogger _logger;
@@ -107,6 +107,14 @@ public sealed partial class SshSession : ITerminalSession, IFileTransferSession,
 
     /// <summary>收到远端数据。参数为原始字节，交由终端渲染层解码。</summary>
     public event EventHandler<byte[]>? DataReceived;
+
+    /// <summary>
+    /// 获取底层 SSH 客户端实例（仅当会话已连接时）。
+    /// 用于高级功能如 SOCKS5 代理。</summary>
+    public object? GetTransportClient()
+    {
+        return _client?.IsConnected == true ? _client : null;
+    }
 
     public async Task ConnectAsync(CancellationToken cancellationToken = default)
     {

@@ -22,6 +22,7 @@ public enum SettingsTab
     General,
     Rdp,
     Ssh,
+    Proxy,
     Vnc,
     Security,
     Cloud,
@@ -143,11 +144,13 @@ public sealed partial class SettingsPageViewModel : ObservableObject
         ILogger<SettingsPageViewModel> logger,
         RemoteFlow.Core.Sessions.IPowerShellTrustedHosts? powerShellTrustedHosts = null,
         RemoteFlow.Application.Import.ConnectionImportService? connectionImport = null,
-        RemoteFlow.Core.Import.IRdpHistorySource? rdpHistory = null)
+        RemoteFlow.Core.Import.IRdpHistorySource? rdpHistory = null,
+        ISshProxyService? proxyService = null)
     {
         _connectionImport = connectionImport;
         _rdpHistory = rdpHistory;
         _powerShellTrustedHosts = powerShellTrustedHosts;
+        _proxyService = proxyService;
         Cloud = cloudSync;
         _settings = settings;
         _store = store;
@@ -175,6 +178,12 @@ public sealed partial class SettingsPageViewModel : ObservableObject
                 RefreshTerminalPreview();
             }
         };
+
+        // 代理状态跳变时刷新「代理」页的状态展示（事件可能来自后台线程，仅更新属性通知）。
+        if (_proxyService is not null)
+        {
+            _proxyService.StateChanged += (_, _) => RefreshProxyStatus();
+        }
     }
 
     /// <summary>「Cloud Sync」子面板。</summary>
@@ -344,6 +353,76 @@ public sealed partial class SettingsPageViewModel : ObservableObject
 
     [ObservableProperty]
     private bool _vncClipboardFromLocal;
+
+    // ── SSH 系统代理（SOCKS5）──────────────────────────────────────
+
+    /// <summary>SOCKS5 本地监听端口（1024–65535）。</summary>
+    [ObservableProperty]
+    private int _proxyLocalPort = 1080;
+
+    /// <summary>No Proxy 绕过规则（分号分隔，写入系统代理设置）。</summary>
+    [ObservableProperty]
+    private string _proxyNoProxyRules = "localhost;127.*;192.168.*;10.*;<local>";
+
+    private readonly ISshProxyService? _proxyService;
+
+    /// <summary>代理是否激活 / 启动中（决定状态卡片的显示）。</summary>
+    public bool IsProxyActive => _proxyService is { State: SocksProxyState.Active or SocksProxyState.Starting };
+
+    /// <summary>代理状态描述文案。</summary>
+    public string ProxyStatusText => _proxyService?.State switch
+    {
+        SocksProxyState.Active => "已启用",
+        SocksProxyState.Starting => "正在启动",
+        SocksProxyState.Stopping => "正在停止",
+        SocksProxyState.Error => "出错",
+        _ => "未启用",
+    } ?? "未启用";
+
+    /// <summary>当前代理目标连接名（未启用为 null）。</summary>
+    public string? ProxyTargetName { get; private set; }
+
+    /// <summary>代理状态变化后刷新本页展示（设置页打开期间收到通知即更新）。</summary>
+    public void RefreshProxyStatus()
+    {
+        ProxyTargetName = _proxyService is { State: SocksProxyState.Active or SocksProxyState.Starting }
+            ? _proxyService.ActiveProfile?.Name
+            : null;
+
+        OnPropertyChanged(nameof(IsProxyActive));
+        OnPropertyChanged(nameof(ProxyStatusText));
+        OnPropertyChanged(nameof(ProxyTargetName));
+        OnPropertyChanged(nameof(ProxyTargetDisplay));
+    }
+
+    /// <summary>状态卡片第二行文案：启用时显示目标连接，未启用时给启用指引。</summary>
+    public string ProxyTargetDisplay => ProxyTargetName is { } name
+        ? $"目标连接：{name}"
+        : "在连接列表中右键一条在线的 SSH 连接，选择「设为系统代理」即可启用。";
+
+    /// <summary>「停止代理」按钮。代理由连接列表右键开启，这里只提供停止入口。</summary>
+    [RelayCommand]
+    private async Task StopProxyAsync()
+    {
+        if (_proxyService is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await _proxyService.StopAsync();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "从设置页停止 SSH 系统代理失败");
+            StatusMessage = "停止代理失败，详情请查看日志。";
+        }
+        finally
+        {
+            RefreshProxyStatus();
+        }
+    }
 
     public IReadOnlyList<string> TerminalTypeOptions { get; } = ["xterm-256color", "xterm", "vt100", "linux"];
 
@@ -546,6 +625,9 @@ public sealed partial class SettingsPageViewModel : ObservableObject
         SelectedPillHideDelayWindowFull = NearestPillDelay(PillHideDelayOptions, _settings.PillHideDelayWindowFullMs);
         SelectedPillRevealDelayScreenFull = NearestPillDelay(PillRevealDelayOptions, _settings.PillRevealDelayScreenFullMs);
         SelectedPillHideDelayScreenFull = NearestPillDelay(PillHideDelayOptions, _settings.PillHideDelayScreenFullMs);
+
+        ProxyLocalPort = Math.Clamp(_settings.ProxyLocalPort, 1024, 65535);
+        ProxyNoProxyRules = _settings.ProxyNoProxyRules;
 
         RefreshHomeDateLineOptions();
     }
@@ -875,6 +957,9 @@ public sealed partial class SettingsPageViewModel : ObservableObject
         _settings.PillRevealDelayScreenFullMs = SelectedPillRevealDelayScreenFull.Ms;
         _settings.PillHideDelayScreenFullMs = SelectedPillHideDelayScreenFull.Ms;
 
+        _settings.ProxyLocalPort = Math.Clamp(ProxyLocalPort, 1024, 65535);
+        _settings.ProxyNoProxyRules = ProxyNoProxyRules;
+
         // 写盘失败不应打断用户操作，仅记录并提示。
         _ = SaveAsync();
 
@@ -894,6 +979,22 @@ public sealed partial class SettingsPageViewModel : ObservableObject
             StatusMessage = "设置保存失败，详情请查看日志。";
         }
     }
+
+    // ── SSH 系统代理（SOCKS5）──────────────────────────────────────
+
+    partial void OnProxyLocalPortChanged(int value)
+    {
+        var clamped = Math.Clamp(value, 1024, 65535);
+        if (clamped != value)
+        {
+            ProxyLocalPort = clamped;
+            return;
+        }
+
+        Save();
+    }
+
+    partial void OnProxyNoProxyRulesChanged(string value) => Save();
 
     /// <summary>应用「开机自启」设置。失败时提示（不回滚开关，保持与用户意图一致，下次启动重试）。</summary>
     private void ApplyStartupRegistration(bool enabled)

@@ -137,6 +137,10 @@ public sealed partial class ConnectionItemViewModel(ConnectionProfile profile) :
     [ObservableProperty]
     private bool _isFailed;
 
+    /// <summary>该连接是否是当前 SSH 系统代理的目标。由页面 VM 按代理状态统一写入，不落库。</summary>
+    [ObservableProperty]
+    private bool _isProxyTarget;
+
     /// <summary>多选模式下是否被勾选。</summary>
     [ObservableProperty]
     private bool _isSelected;
