@@ -34,6 +34,21 @@
 - 升级：正常退出 v0.46.0 后运行本版 EXE，或使用应用内更新。设置文件新增 `Acceleration` 配置节，旧设置与连接数据照常读取。
 - 回退：正常退出本版（确保已停止网络代理并恢复系统代理设置），运行保留的 v0.46.0 EXE；旧版会忽略新增配置节。
 
+### Verification
+- 本地发布门禁 `scripts/release-check.ps1`：构建 0 警告、0 错误；Core 182 项、Integration 996 项（5 项外部云服务测试跳过）、Windows 440 项（7 项需本机 WinRM 的测试跳过），全部通过，0 失败。
+- Go 引擎单元测试（`native/hy2`）：配置校验、Salamander 混淆往返、SOCKS5h / HTTP CONNECT / 明文 HTTP 代理全通过；`go version -m` 与 `go list -deps` 许可证审计确认 14 个编入模块均为 MIT / BSD-3-Clause / Apache-2.0。
+- 正式 EXE 冒烟与走查（隔离数据）：首帧 1372 ms、可交互 1407 ms，退出码 0，无 `-wal` / `-shm` 残留，日志无警告与错误；更新压缩包已验证仅含单一 `RemoteFlow-v0.47.0-win-x64.exe`。
+- 实机验证（RC 阶段）：在远程 Linux 服务器部署 Hysteria2 + BBR，使用内置纯 MIT `remoteflow-hy2` 引擎开启系统代理后浏览器出口切换、设置页、状态栏与右键子菜单交互均确认正常。
+- 未执行：macOS 构建（本机无 macOS 环境）。
+
+### Artifacts
+- `RemoteFlow-v0.47.0-win-x64.exe`
+  - Size：214,132,580 bytes
+  - SHA-256：`FBFDEF6DE7D48E87CD8ECCA65D45DC5DAEF6BFF42BC1F9C8CCE8A109F0A8A7E8`
+- `RemoteFlow-v0.47.0-win-x64.zip`（内含同一份 EXE）
+  - Size：93,441,632 bytes
+  - SHA-256：`DDB4D30C3D86D2D23EC437104871F27DB132537CFF98C292B8901C00FA432E92`
+
 ## [0.46.0] — 2026-12-17
 
 VNC 会话的键盘、鼠标和画面刷新改进：复制粘贴快捷键可用，缩放后鼠标位置准确，画面只重绘变化区域。
