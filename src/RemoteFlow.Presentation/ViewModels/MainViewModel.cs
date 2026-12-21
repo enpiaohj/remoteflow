@@ -111,9 +111,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _timerFactory = timerFactory;
         HomePage = homePage;
         ConnectionsPage = connectionsPage;
+        ConnectionsPage.PromptAccelerationCredentialAsync = profile => PromptCredentialIfNeededAsync(profile, SessionKind.Default);
+        ConnectionsPage.OpenAccelerationSettingsRequested += (_, _) => OpenAccelerationSettings();
         _credentialsPage = credentialsPage;
         _settingsPage = settingsPage;
         _settingsPage.About = _aboutPage;
+        _settingsPage.PromptSshCredentialAsync = profile => PromptCredentialIfNeededAsync(profile, SessionKind.Default);
         _dialogs = dialogs;
         _logger = logger;
         _fileTransferLauncher = fileTransferLauncher;
@@ -127,11 +130,31 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         HostTabs = [WorkspaceTab];
         if (update is not null)
         {
-            // 页面标签之外的每个标签都是会话或文件传输。
-            update.HasActiveWork = () => Tabs.Any(tab => tab is not PageTabViewModel);
+            // 后台加速通道没有会话标签，但重启更新同样会中断它。
+            update.HasActiveWork = () => _settingsPage.IsAccelerationActive || Tabs.Any(tab => tab is not PageTabViewModel);
         }
 
         SelectedTab = WorkspaceTab;
+
+        _settingsPage.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is nameof(SettingsPageViewModel.ShowAccelerationStatus)
+                or nameof(SettingsPageViewModel.AccelerationStatusBrushKey)
+                or nameof(SettingsPageViewModel.IsAccelerationTransitioning)
+                or nameof(SettingsPageViewModel.CanStopAcceleration)
+                or nameof(SettingsPageViewModel.AccelerationStatusLabel)
+                or nameof(SettingsPageViewModel.AccelerationStatusDetail)
+                or nameof(SettingsPageViewModel.AccelerationStatusTooltip))
+            {
+                OnPropertyChanged(nameof(ShowAccelerationStatus));
+                OnPropertyChanged(nameof(AccelerationStatusBrushKey));
+                OnPropertyChanged(nameof(IsAccelerationTransitioning));
+                OnPropertyChanged(nameof(CanStopAcceleration));
+                OnPropertyChanged(nameof(AccelerationStatusLabel));
+                OnPropertyChanged(nameof(AccelerationStatusDetail));
+                OnPropertyChanged(nameof(AccelerationStatusTooltip));
+            }
+        };
 
         // 内容区的画面宿主跟随增删，但忽略换位：WPF 把集合的 Move 当成「移除 + 新增」，
         // 画面控件（RDP ActiveX / WebView2 / VNC）会被销毁重建而黑屏。
@@ -236,6 +259,22 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             LandingPage.Credentials => NavigationPage.Credentials,
             _ => NavigationPage.Home
         });
+    }
+
+    public bool ShowAccelerationStatus => _settingsPage.ShowAccelerationStatus;
+    public string AccelerationStatusBrushKey => _settingsPage.AccelerationStatusBrushKey;
+    public bool IsAccelerationTransitioning => _settingsPage.IsAccelerationTransitioning;
+    public bool CanStopAcceleration => _settingsPage.CanStopAcceleration;
+    public string AccelerationStatusLabel => _settingsPage.AccelerationStatusLabel;
+    public string AccelerationStatusDetail => _settingsPage.AccelerationStatusDetail;
+    public string AccelerationStatusTooltip => _settingsPage.AccelerationStatusTooltip;
+    public IAsyncRelayCommand StopAccelerationCommand => _settingsPage.StopAccelerationCommand;
+
+    [RelayCommand]
+    private void OpenAccelerationSettings()
+    {
+        _settingsPage.ActiveTab = SettingsTab.Proxy;
+        NavigateTo(NavigationPage.Settings);
     }
 
     public HomePageViewModel HomePage { get; }
@@ -885,6 +924,26 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         try
         {
             SelectedTab = WorkspaceTab;
+
+        _settingsPage.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is nameof(SettingsPageViewModel.ShowAccelerationStatus)
+                or nameof(SettingsPageViewModel.AccelerationStatusBrushKey)
+                or nameof(SettingsPageViewModel.IsAccelerationTransitioning)
+                or nameof(SettingsPageViewModel.CanStopAcceleration)
+                or nameof(SettingsPageViewModel.AccelerationStatusLabel)
+                or nameof(SettingsPageViewModel.AccelerationStatusDetail)
+                or nameof(SettingsPageViewModel.AccelerationStatusTooltip))
+            {
+                OnPropertyChanged(nameof(ShowAccelerationStatus));
+                OnPropertyChanged(nameof(AccelerationStatusBrushKey));
+                OnPropertyChanged(nameof(IsAccelerationTransitioning));
+                OnPropertyChanged(nameof(CanStopAcceleration));
+                OnPropertyChanged(nameof(AccelerationStatusLabel));
+                OnPropertyChanged(nameof(AccelerationStatusDetail));
+                OnPropertyChanged(nameof(AccelerationStatusTooltip));
+            }
+        };
         }
         finally
         {

@@ -120,34 +120,6 @@ public sealed class SessionManager : IAsyncDisposable
         return best;
     }
 
-    /// <summary>
-    /// 获取指定 Profile 的“最佳”会话实例（状态优先级最高）。
-    /// <para>仅用于需要访问协议层对象（如 SSH 连接）的场景（如 SOCKS5 代理）。</para>
-    /// </summary>
-    /// <param name="connectionProfileId">连接配置 Id。</param>
-    /// <returns>最佳会话实例，无会话时返回 <see langword="null"/>。</returns>
-    public IRemoteSession? GetSession(Guid connectionProfileId)
-    {
-        IRemoteSession? best = null;
-        var bestRank = -1;
-        foreach (var session in _sessions.Values.Select(e => e.Session))
-        {
-            if (session.Profile.Id != connectionProfileId)
-            {
-                continue;
-            }
-
-            var rank = RankForBestState(session.State);
-            if (rank > bestRank)
-            {
-                bestRank = rank;
-                best = session;
-            }
-        }
-
-        return best;
-    }
-
     /// <summary>状态聚合排序：值越大代表对用户越“关键 / 越接近已连接”。</summary>
     private static int RankForBestState(ConnectionState state) => state switch
     {

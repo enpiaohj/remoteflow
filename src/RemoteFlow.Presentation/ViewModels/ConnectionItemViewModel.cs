@@ -137,9 +137,21 @@ public sealed partial class ConnectionItemViewModel(ConnectionProfile profile) :
     [ObservableProperty]
     private bool _isFailed;
 
-    /// <summary>该连接是否是当前 SSH 系统代理的目标。由页面 VM 按代理状态统一写入，不落库。</summary>
+    /// <summary>该连接是否需要显示加速状态图标（已部署 / 启动中 / 运行中 / 停止中 / 错误）。</summary>
     [ObservableProperty]
-    private bool _isProxyTarget;
+    private bool _hasAccelerationState;
+
+    /// <summary>加速状态图标语义色资源键（Status.Success / Status.Warning / Status.Danger / Status.Idle）。</summary>
+    [ObservableProperty]
+    private string _accelerationBrushKey = "Status.Idle";
+
+    /// <summary>加速状态图标悬停提示。</summary>
+    [ObservableProperty]
+    private string _accelerationTooltip = string.Empty;
+
+    /// <summary>是否为过渡态（启动 / 停止 / 部署），用于图标呼吸反馈。</summary>
+    [ObservableProperty]
+    private bool _isAccelerationTransitioning;
 
     /// <summary>多选模式下是否被勾选。</summary>
     [ObservableProperty]

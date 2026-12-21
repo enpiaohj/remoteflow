@@ -78,7 +78,16 @@ public sealed class SessionRouteResolver(
                 $"跳转主机连接“{jump.Name}”的凭据没有保存密码或私钥。");
         }
 
-        return factory.Create(jump, credential, hostKeyPolicy, authPrompt);
+        try
+        {
+            return factory.Create(jump, credential, hostKeyPolicy, authPrompt);
+        }
+        catch
+        {
+            // 只有成功创建的路由才接管凭据。
+            credential.Dispose();
+            throw;
+        }
     }
 
     private static ConnectionException Unavailable(string message)

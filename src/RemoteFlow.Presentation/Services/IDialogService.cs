@@ -99,6 +99,10 @@ public interface IDialogService
     Task<string?> PromptTextAsync(string title, string label, string initialText = "")
         => Task.FromResult<string?>(null);
 
+    /// <summary>部署网络加速服务的单一确认对话框（含可编辑 UDP 端口）。取消返回 null。</summary>
+    Task<int?> ConfirmDeployAccelerationAsync(string title, string message, int defaultPort, string confirmText = "部署并启动")
+        => Task.FromResult<int?>(null);
+
     /// <summary>
     /// 文件传输遇到同名冲突时询问用户（覆盖 / 跳过 / 保留两者 / 取消，可「对全部应用」）。
     /// 未实现的平台保守地选「跳过」——绝不在用户没确认的情况下静默覆盖。

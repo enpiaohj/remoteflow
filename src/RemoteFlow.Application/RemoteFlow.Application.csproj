@@ -16,12 +16,12 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
-    <PackageReference Include="SSH.NET" />
   </ItemGroup>
 
   <ItemGroup>
     <!-- CSV 解析属于内部实现细节，但其边界情况（引号、字段内逗号与换行）值得单独测试 -->
     <InternalsVisibleTo Include="RemoteFlow.Core.Tests" />
+    <InternalsVisibleTo Include="RemoteFlow.IntegrationTests" />
   </ItemGroup>
 
 </Project>

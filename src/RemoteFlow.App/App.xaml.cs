@@ -14,6 +14,7 @@ using RemoteFlow.Core.Sessions;
 using RemoteFlow.Infrastructure;
 using RemoteFlow.Infrastructure.Data;
 using RemoteFlow.Infrastructure.Logging;
+using RemoteFlow.Infrastructure.Proxy;
 using RemoteFlow.Infrastructure.Security;
 using RemoteFlow.Infrastructure.Sync;
 using RemoteFlow.Infrastructure.Updates;
@@ -152,6 +153,17 @@ public partial class App : System.Windows.Application
             DateTimeDisplay.Configure(_services.GetRequiredService<AppSettings>());
 
             var window = ShowMainWindow(startHidden);
+            if (!isolated)
+            {
+                try { _services.GetRequiredService<UserProxyEnvironment>().RecoverStale(); }
+                catch (Exception ex)
+                {
+                    // 环境变量原值可能含代理认证信息，不记录内容，不影响工作台的其他功能。
+                    _logger.LogWarning("未能恢复上次遗留的命令行代理设置：{ErrorType}", ex.GetType().Name);
+                    if (!startHidden) MessageDialog.ShowMessage(MainWindow, "命令行代理未恢复",
+                        "上次的命令行代理设置未能恢复。请检查 Windows 用户环境变量；不要删除原有代理配置。", DialogKind.Warning);
+                }
+            }
             var windowShown = startup.ElapsedMilliseconds;
             // 排在界面队列末尾：此时首帧已经处理完，窗口可以响应输入。
             Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, () => _logger?.LogInformation(
@@ -371,8 +383,20 @@ public partial class App : System.Windows.Application
         services.AddSingleton<AppServices.SessionRouteResolver>();
         services.AddSingleton<AppServices.SessionManager>();
 
-        // SSH 系统代理（SOCKS5）：复用活动会话的 SSH 连接做动态端口转发，写 WinINet 系统代理。
-        services.AddSingleton<RemoteFlow.Core.Abstractions.ISshProxyService, RemoteFlow.Application.Services.SshProxyService>();
+        // 高性能加速通道（Hysteria2 / QUIC + BBR + 内置纯 MIT Hysteria2 引擎）；SSH 仅作为控制面部署与调优。
+        services.AddSingleton<RemoteFlow.Core.Acceleration.IAccelerationConfigBuilder, RemoteFlow.Infrastructure.Acceleration.AccelerationConfigBuilder>();
+        services.AddSingleton<RemoteFlow.Core.Acceleration.IAccelerationSecretStore, RemoteFlow.Infrastructure.Acceleration.DpapiAccelerationSecretStore>();
+        services.AddSingleton<RemoteFlow.Core.Acceleration.IAccelerationEngine, RemoteFlow.Infrastructure.Acceleration.WindowsAccelerationEngine>();
+        services.AddSingleton<WindowsProxyHelper>();
+        services.AddSingleton<UserProxyEnvironment>();
+        services.AddSingleton<RemoteFlow.Infrastructure.Proxy.ICommandLineProxySettings>(sp => sp.GetRequiredService<UserProxyEnvironment>());
+        services.AddSingleton<RemoteFlow.Core.Acceleration.IAccelerationSystemProxy, RemoteFlow.Infrastructure.Acceleration.WindowsAccelerationSystemProxy>();
+        services.AddSingleton<RemoteFlow.Core.Acceleration.IAccelerationDeployer>(sp => new AppServices.SshAccelerationDeployer(
+            sp.GetRequiredService<RemoteFlow.Core.Tunnels.IRemoteShellFactory>(),
+            sp.GetRequiredService<ISshHostKeyPolicy>(),
+            sp.GetRequiredService<ISshInteractiveAuthPrompt>(),
+            sp.GetRequiredService<ILogger<AppServices.SshAccelerationDeployer>>()));
+        services.AddSingleton<RemoteFlow.Core.Acceleration.IAccelerationService, AppServices.AccelerationService>();
 
         // ── 协议 Provider：新增协议只需在此追加一行 ───────────────
         services.AddSingleton<IConnectionProvider, RdpConnectionProvider>();
@@ -714,19 +738,19 @@ public partial class App : System.Windows.Application
             // 退出时的批量关闭不需要资源采样。
             _resourceMonitor?.Dispose();
 
-            // 0) SSH 系统代理：先停止并恢复系统代理设置——必须在关闭会话之前，
-            //    否则代理依赖的 SSH 连接先被关掉，系统代理会留下一个指向死端口的设置。
+            // 0) 加速通道拥有独立引擎进程；优先停止并还原本机代理/TUN 设置。
             try
             {
-                var proxy = _services?.GetService<RemoteFlow.Core.Abstractions.ISshProxyService>();
-                if (proxy is not null)
+                var accel = _services?.GetService<RemoteFlow.Core.Acceleration.IAccelerationService>();
+                if (accel is not null)
                 {
-                    Task.Run(async () => await proxy.StopAsync()).Wait(TimeSpan.FromSeconds(3));
+                    if (!Task.Run(async () => await accel.StopAsync()).Wait(TimeSpan.FromSeconds(5)))
+                        _logger?.LogWarning("退出时等待加速通道停止超时，容器释放时将再次等待");
                 }
             }
             catch (Exception ex)
             {
-                _logger?.LogWarning(ex, "退出时停止 SSH 系统代理失败");
+                _logger?.LogWarning(ex, "退出时停止加速通道失败");
             }
 
             var sessions = _services?.GetService<AppServices.SessionManager>();

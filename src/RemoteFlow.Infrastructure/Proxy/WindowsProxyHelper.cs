@@ -1,209 +1,174 @@
-using Microsoft.Win32;
 using RemoteFlow.Infrastructure.Network;
+using System.Globalization;
 using System.Runtime.Versioning;
 
 namespace RemoteFlow.Infrastructure.Proxy;
 
-/// <summary>
-/// Windows 系统代理（WinINet / Internet Settings）读写。
-/// <para>
-/// 直接读写注册表 <c>HKCU\...\Internet Settings</c>（v2rayN 等代理工具同款做法），
-/// 再用 WinINet 的 SETTINGS_CHANGED / REFRESH 通知运行中的应用立即重读。
-/// 不用 InternetQueryOption 读 INTERNET_OPTION_PROXY：它要求调用方按文档分配
-/// 「结构体 + 字符串」的大缓冲区，分配不足时读出的原值是坏的（v0.47.0-rc.1 恢复
-/// 失败、Win32 错误 87 的根因）。
-/// </para>
-/// <para>
-/// 兼容性约定：启用前先保存原状态（ProxyEnable / ProxyServer / ProxyOverride /
-/// AutoConfigURL），停止时逐项写回。绕过列表与原有列表<b>合并</b>（不替换），
-/// 公司域名等既有直连规则不受影响；存在 PAC 脚本时临时移除 AutoConfigURL
-/// （否则手动代理被浏览器忽略），停止时写回。
-/// </para>
-/// <para>仅 Windows 平台使用（由 Windows 版 App 注册消费，不会在 macOS 上实例化）。</para>
-/// </summary>
-[SupportedOSPlatform("windows")]
-public sealed class WindowsProxyHelper
+public interface ISystemProxyController
 {
-    private const string InternetSettingsKey = @"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+    string? DescribeExistingProxy();
+    void SetProxy(string proxyAddress, string noProxyRules);
+    void Restore();
+    bool IsProxySet { get; }
+    bool IsEffective { get; }
+}
 
-    /// <summary>启用前的系统代理状态快照。仅成功保存过时非 null。</summary>
-    private SavedProxy? _saved;
+/// <summary>临时接管当前用户默认 LAN 连接，不改 VPN/拨号连接。仅恢复仍属于本次操作的设置。</summary>
+[SupportedOSPlatform("windows")]
+public sealed class WindowsProxyHelper : ISystemProxyController
+{
+    private readonly ILanProxySettings _lan;
+    private readonly object _gate = new();
+    private sealed record Lease(LanProxyState Original, LanProxyState Applied);
+    private Lease? _lease;
+    private LanProxyState? _restoreTarget;
 
-    /// <summary>当前是否已由本对象写入代理。</summary>
-    public bool IsProxySet => _saved is not null;
+    public WindowsProxyHelper() : this(new WinInet()) { }
+    internal WindowsProxyHelper(ILanProxySettings lan) => _lan = lan;
 
-    /// <summary>检测当前系统是否已有生效的代理设置（手动代理或 PAC）。
-    /// 启用 SSH 代理会临时替换它，停止时恢复；返回给 UI 做启用前确认。</summary>
-    public static string? DescribeExistingProxy()
+    /// <summary>还有本实例负责的设置（包括需要重试恢复的状态）。</summary>
+    public bool IsProxySet { get { lock (_gate) return _lease is not null; } }
+
+    /// <summary>核对全部用户配置，不把“本实例有快照”误报为“代理仍生效”。查询失败向调用方报告。</summary>
+    public bool IsEffective
     {
-        using var key = Registry.CurrentUser.OpenSubKey(InternetSettingsKey);
-        if (key is null)
-        {
-            return null;
-        }
-
-        var enabled = key.GetValue("ProxyEnable") is int on && on == 1;
-        var server = key.GetValue("ProxyServer") as string;
-        if (enabled && !string.IsNullOrWhiteSpace(server))
-        {
-            return $"系统已启用手动代理（{server}）";
-        }
-
-        if (key.GetValue("AutoConfigURL") is string pac && !string.IsNullOrWhiteSpace(pac))
-        {
-            return $"系统配置了自动代理脚本（PAC）：{pac}";
-        }
-
-        return null;
+        get { lock (_gate) return _lease is { } lease && _restoreTarget is null && _lan.Read() == lease.Applied; }
     }
 
-    /// <summary>
-    /// 启用系统代理。首次调用保存原状态，停止时 <see cref="Restore"/> 逐项写回。
-    /// </summary>
-    /// <param name="proxyAddress">代理地址，如 "socks=127.0.0.1:1080"（裸 host:port 是 HTTP 代理语义，不能用于 SOCKS 服务）。</param>
-    /// <param name="noProxyRules">用户 No Proxy 规则（分号分隔），与原有绕过列表合并。</param>
+    public static string? DescribeExistingProxy() => Describe(new WinInet().Read());
+    string? ISystemProxyController.DescribeExistingProxy() => Describe(_lan.Read());
+
+    private static string? Describe(LanProxyState state)
+    {
+        // 不把可能包含凭据、域名或 URL 参数的原始配置传给 UI / 日志。
+        var modes = new List<string>();
+        if (state.Flags.HasFlag(ProxyFlags.Proxy)) modes.Add("手动代理");
+        if (state.Flags.HasFlag(ProxyFlags.AutoConfigUrl)) modes.Add("自动代理脚本（PAC）");
+        if (state.Flags.HasFlag(ProxyFlags.AutoDetect)) modes.Add("自动检测代理（WPAD）");
+        return modes.Count == 0 ? null : "系统已启用" + string.Join("、", modes);
+    }
+
     public void SetProxy(string proxyAddress, string noProxyRules)
     {
-        var original = ReadCurrent();
-        if (original is null)
+        var server = ValidateLoopbackProxy(proxyAddress);
+        if (noProxyRules?.Contains('\0') == true)
+            throw new ArgumentException("代理绕过规则含有无效字符。", nameof(noProxyRules));
+
+        lock (_gate)
         {
-            throw new InvalidOperationException("无法读取系统代理设置（注册表不可用）。");
-        }
-
-        _saved ??= original;
-
-        // 绕过列表 = 原有列表 ∪ 用户规则；去重、保序、大小写不敏感。
-        var merged = MergeRules(original.ProxyOverride, noProxyRules);
-
-        Write(new ProxyState(1, proxyAddress, merged));
-
-        // PAC 存在时手动代理会被浏览器忽略：临时移除，恢复时写回。
-        if (!string.IsNullOrWhiteSpace(original.AutoConfigUrl))
-        {
-            DeleteValue("AutoConfigURL");
-        }
-
-        NotifyChanged();
-    }
-
-    /// <summary>恢复启用前的系统代理设置。未启用过时不做任何事。幂等。</summary>
-    public void Restore()
-    {
-        if (_saved is not { } saved)
-        {
-            return;
-        }
-
-        var state = new ProxyState(
-            saved.EnableState ?? 0,
-            saved.ProxyServer,
-            saved.ProxyOverride);
-        Write(state);
-        if (saved.AutoConfigUrlHadValue)
-        {
-            WriteValue("AutoConfigURL", saved.AutoConfigUrl!);
-        }
-
-        _saved = null;
-        NotifyChanged();
-    }
-
-    /// <summary>读取当前系统代理状态；注册表不可读时返回 null。</summary>
-    private static SavedProxy? ReadCurrent()
-    {
-        using var key = Registry.CurrentUser.OpenSubKey(InternetSettingsKey);
-        if (key is null)
-        {
-            return null;
-        }
-
-        var enable = key.GetValue("ProxyEnable");
-        var server = key.GetValue("ProxyServer");
-        var bypass = key.GetValue("ProxyOverride");
-        var pac = key.GetValue("AutoConfigURL");
-        return new SavedProxy(
-            EnableState: enable is int i ? i : null,
-            EnableExisted: enable is not null,
-            ProxyServer: server as string,
-            ProxyServerExisted: server is not null,
-            ProxyOverride: bypass as string,
-            ProxyOverrideExisted: bypass is not null,
-            AutoConfigUrl: pac as string,
-            AutoConfigUrlHadValue: pac is not null && !string.IsNullOrWhiteSpace(pac as string));
-    }
-
-    private static void Write(ProxyState state)
-    {
-        using var key = Registry.CurrentUser.OpenSubKey(InternetSettingsKey, writable: true)
-            ?? throw new InvalidOperationException("无法打开系统代理设置（注册表不可写）。");
-
-        key.SetValue("ProxyEnable", state.Enable, RegistryValueKind.DWord);
-        if (string.IsNullOrEmpty(state.ProxyServer))
-        {
-            key.DeleteValue("ProxyServer", throwOnMissingValue: false);
-        }
-        else
-        {
-            key.SetValue("ProxyServer", state.ProxyServer, RegistryValueKind.String);
-        }
-
-        if (string.IsNullOrEmpty(state.ProxyOverride))
-        {
-            key.DeleteValue("ProxyOverride", throwOnMissingValue: false);
-        }
-        else
-        {
-            key.SetValue("ProxyOverride", state.ProxyOverride, RegistryValueKind.String);
-        }
-    }
-
-    private static void WriteValue(string name, string value)
-    {
-        using var key = Registry.CurrentUser.OpenSubKey(InternetSettingsKey, writable: true)
-            ?? throw new InvalidOperationException("无法打开系统代理设置（注册表不可写）。");
-        key.SetValue(name, value, RegistryValueKind.String);
-    }
-
-    private static void DeleteValue(string name)
-    {
-        using var key = Registry.CurrentUser.OpenSubKey(InternetSettingsKey, writable: true);
-        key?.DeleteValue(name, throwOnMissingValue: false);
-    }
-
-    /// <summary>通知 WinINet 设置已变化：让浏览器与桌面应用立即重读，无需重启。</summary>
-    private static void NotifyChanged()
-    {
-        WinInet.InternetSetOption(IntPtr.Zero, WinInet.INTERNET_OPTION_SETTINGS_CHANGED, IntPtr.Zero, 0);
-        WinInet.InternetSetOption(IntPtr.Zero, WinInet.INTERNET_OPTION_REFRESH, IntPtr.Zero, 0);
-    }
-
-    /// <summary>合并原有绕过列表与用户 No Proxy 规则：去重（大小写不敏感）、保序。</summary>
-    private static string MergeRules(string? existing, string? userRules)
-    {
-        var merged = new List<string>();
-        foreach (var rule in (existing ?? string.Empty).Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-                     .Concat((userRules ?? string.Empty).Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)))
-        {
-            if (!merged.Contains(rule, StringComparer.OrdinalIgnoreCase))
+            if (_lease is not null) throw new InvalidOperationException("请先恢复上一次的系统代理设置。");
+            var original = _lan.Read();
+            var desired = original with
             {
-                merged.Add(rule);
+                Flags = ProxyFlags.Direct | ProxyFlags.Proxy,
+                Server = server,
+                Bypass = MergeRules(original.Bypass, noProxyRules)
+            };
+            _lease = new(original, desired);
+            _restoreTarget = null;
+            try
+            {
+                if (!_lan.TryWrite(original, desired))
+                {
+                    _lease = null;
+                    throw new InvalidOperationException("系统代理已被其他程序更改，未启用 SSH 代理。");
+                }
+                _lan.NotifyChanged();
+                if (_lan.Read() != desired)
+                    throw new InvalidOperationException("系统代理回读不匹配，未能确认 SSH 代理已启用。");
+            }
+            catch (Exception applyError)
+            {
+                // API 或通知失败不代表尚未落盘。按端点所有权撤销，并保留第三方已改动的字段。
+                bool restored;
+                try { restored = RestoreCore(); }
+                catch (Exception restoreError)
+                {
+                    throw new InvalidOperationException("系统代理启用失败，恢复也未能确认；请重试停止代理并检查 Windows 代理设置。",
+                        new AggregateException(applyError, restoreError));
+                }
+                if (!restored)
+                    throw new InvalidOperationException("系统代理启用失败，当前设置与本次写入值不同。为避免覆盖其他更改，未强制还原；请检查 Windows 代理设置。", applyError);
+                throw;
             }
         }
-
-        return string.Join(';', merged);
     }
 
-    /// <summary>一次写入所需的注册表状态。</summary>
-    private readonly record struct ProxyState(int Enable, string? ProxyServer, string? ProxyOverride);
+    public void Restore()
+    {
+        lock (_gate) RestoreCore();
+    }
 
-    /// <summary>启用前的原状态快照（含「值原本是否存在」）。</summary>
-    private sealed record SavedProxy(
-        int? EnableState,
-        bool EnableExisted,
-        string? ProxyServer,
-        bool ProxyServerExisted,
-        string? ProxyOverride,
-        bool ProxyOverrideExisted,
-        string? AutoConfigUrl,
-        bool AutoConfigUrlHadValue);
+    private bool RestoreCore()
+    {
+        if (_lease is not { } lease) return true;
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            var current = _lan.Read();
+            if (current == _restoreTarget || current == lease.Original)
+            {
+                // 上次恢复可能已落盘，只是通知或回读失败。只补通知，不重写任何字段。
+                if (_restoreTarget is not null) _lan.NotifyChanged();
+                return Release(true);
+            }
+            if (current.Server != lease.Applied.Server || current.Flags != lease.Applied.Flags)
+            {
+                // 模式或端点已被接管，不用旧模式启用/禁用第三方的路由。
+                return Release(false);
+            }
+            // 端点仍是本实例的：即便第三方调整了绕过规则或 PAC，也不能留下即将停用的端口。
+            // PAC 从未被改写；绕过规则只在仍与我们写入的一致时恢复，其他字段按读取值保留。
+            var target = current with
+            {
+                Server = lease.Original.Server, Flags = lease.Original.Flags,
+                Bypass = current.Bypass == lease.Applied.Bypass ? lease.Original.Bypass : current.Bypass
+            };
+            _restoreTarget = target;
+            if (!_lan.TryWrite(current, target))
+            {
+                _restoreTarget = null;
+                continue;
+            }
+            _lan.NotifyChanged();
+            if (_lan.Read() != target)
+                throw new InvalidOperationException("系统代理恢复后回读不匹配，请检查 Windows 代理设置。");
+            return Release(true);
+        }
+        throw new InvalidOperationException("系统代理正在被其他程序更改；未强制写入，请重试恢复。");
+
+        bool Release(bool restored)
+        {
+            _lease = null;
+            _restoreTarget = null;
+            return restored;
+        }
+    }
+
+    // 仅允许本地生成的两种表述，不把任意字符串或附加目的地写入系统设置。
+    private static string ValidateLoopbackProxy(string address)
+    {
+        const string socks = "socks=127.0.0.1:";
+        const string http = "http=127.0.0.1:";
+        static bool Port(ReadOnlySpan<char> text, out ushort port) => ushort.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out port) && port != 0;
+        ArgumentNullException.ThrowIfNull(address);
+        if (address.StartsWith(socks, StringComparison.OrdinalIgnoreCase) && Port(address.AsSpan(socks.Length), out var socksPort))
+            return socks + socksPort.ToString(CultureInfo.InvariantCulture);
+        var end = address.IndexOf(';');
+        if (address.StartsWith(http, StringComparison.OrdinalIgnoreCase) && end > http.Length &&
+            Port(address.AsSpan(http.Length, end - http.Length), out var webPort))
+        {
+            var endpoint = "127.0.0.1:" + webPort.ToString(CultureInfo.InvariantCulture);
+            var canonical = $"http={endpoint};https={endpoint}";
+            if (string.Equals(address, canonical, StringComparison.OrdinalIgnoreCase)) return canonical;
+        }
+        throw new ArgumentException("需要有效的本机回环代理地址。", nameof(address));
+    }
+
+    private static string? MergeRules(string? existing, string? userRules)
+    {
+        if (string.IsNullOrWhiteSpace(userRules)) return existing;
+        var split = StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries;
+        var rules = (existing ?? string.Empty).Split(';', split).Concat(userRules.Split(';', split));
+        return string.Join(';', rules.Distinct(StringComparer.OrdinalIgnoreCase));
+    }
 }

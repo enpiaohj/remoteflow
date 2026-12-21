@@ -977,19 +977,39 @@
                                 </ComboBox.ItemTemplate>
                             </ComboBox>
                         </StackPanel>
-                        <!-- SSH 系统代理指示器：代理激活时出现，点击「停止」立即恢复系统代理设置。 -->
+                        <!-- 高性能加速通道指示器：语义状态圆点 + 图标 + 关键连接信息，单击直达设置，单击「停止」立即恢复。 -->
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,14,0"
-                                    Visibility="{Binding ConnectionsPage.IsProxyActive, Converter={StaticResource BoolToVisibility}}">
-                            <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.Proxy}" Width="13" Height="13"
-                                  Fill="{DynamicResource Brand.Default}" VerticalAlignment="Center" />
-                            <TextBlock Text="代理" FontSize="11" Foreground="{DynamicResource Text.Secondary}"
-                                       VerticalAlignment="Center" Margin="5,0,0,0" />
-                            <TextBlock Text="{Binding ConnectionsPage.ProxyTargetName}" FontSize="11"
-                                       Foreground="{DynamicResource Text.Primary}" VerticalAlignment="Center" Margin="3,0,0,0"
-                                       TextTrimming="CharacterEllipsis" MaxWidth="160" />
-                            <Button Style="{StaticResource Text.StatLink}" Content="停止" FontSize="11" Margin="6,0,0,0"
-                                    ToolTip="停止 SSH 系统代理并恢复原有系统代理设置"
-                                    Command="{Binding ConnectionsPage.StopProxyCommand}" />
+                                    Visibility="{Binding ShowAccelerationStatus, Converter={StaticResource BoolToVisibility}}">
+                            <Button Cursor="Hand" Focusable="True" VerticalAlignment="Center"
+                                    Foreground="{DynamicResource Text.Secondary}"
+                                    ToolTip="{Binding AccelerationStatusTooltip}"
+                                    Command="{Binding OpenAccelerationSettingsCommand}">
+                                <Button.Template>
+                                    <ControlTemplate TargetType="Button">
+                                        <Border x:Name="Root" Background="Transparent" CornerRadius="4" Padding="4,1">
+                                            <ContentPresenter VerticalAlignment="Center" />
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="Root" Property="Background" Value="{DynamicResource Bg.Hover}" />
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Button.Template>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Ellipse Width="7" Height="7" VerticalAlignment="Center" Margin="0,0,5,0"
+                                             Fill="{Binding AccelerationStatusBrushKey, Converter={StaticResource KeyToBrush}}" />
+                                    <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.Proxy}" Width="13" Height="13"
+                                          Fill="{Binding AccelerationStatusBrushKey, Converter={StaticResource KeyToBrush}}" VerticalAlignment="Center" />
+                                    <TextBlock Text="{Binding AccelerationStatusDetail}" FontSize="11"
+                                               Foreground="{DynamicResource Text.Secondary}"
+                                               Margin="5,0,0,0" TextTrimming="CharacterEllipsis" MaxWidth="340" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button Style="{StaticResource Text.StatLink}" Content="停止" FontSize="11" Margin="8,0,0,0"
+                                    ToolTip="停止网络代理并恢复原有系统代理设置"
+                                    Visibility="{Binding CanStopAcceleration, Converter={StaticResource BoolToVisibility}}"
+                                    Command="{Binding StopAccelerationCommand}" />
                         </StackPanel>
                         <Button Style="{StaticResource Text.StatLink}" Content="{Binding ConnectionsPage.TotalConnectionsDisplay}" FontSize="11"
                                 ToolTip="在连接工作台查看在线设备" Command="{Binding ShowOnlineDevicesCommand}" />

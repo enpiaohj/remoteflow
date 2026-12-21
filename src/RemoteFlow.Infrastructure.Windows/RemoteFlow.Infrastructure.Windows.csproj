@@ -14,6 +14,16 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
+  <PropertyGroup>
+    <Hy2Payload>$(MSBuildThisFileDirectory)..\..\native\hy2\win-x64\remoteflow-hy2.exe.gz</Hy2Payload>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="$(Hy2Payload)" LogicalName="RemoteFlow.Acceleration.remoteflow-hy2.exe.gz" />
+  </ItemGroup>
+  <Target Name="VerifyHy2Payload" BeforeTargets="PrepareResources">
+    <VerifyFileHash File="$(Hy2Payload)" Algorithm="SHA256" Hash="D36C7CB83934D8D88C3E96DFBE25CBBB0056053085AF1CD7B1F96358B171B2A3" />
+  </Target>
+
   <ItemGroup>
     <!-- SMB 路径映射 / 错误翻译等 internal 逻辑由 Windows 集成测试直接覆盖。 -->
     <InternalsVisibleTo Include="RemoteFlow.IntegrationTests.Windows" />

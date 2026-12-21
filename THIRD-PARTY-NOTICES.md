@@ -29,6 +29,20 @@ RemoteFlow 按GPL-3.0 许可证发布。本文件列出随源码分发 / 运行�
 - **libjpeg-turbo / TurboJPEG**（3.2.1，`turbojpeg.dll` 随程序分发，VNC Tight 编码的 JPEG 解码）—— IJG License + Modified (3-clause) BSD License，https://libjpeg-turbo.org ；来源与校验值见 `native/turbojpeg/README.md`，许可证全文见文末。
 - **Fluent UI System Icons**（Microsoft，界面线性操作图标的矢量几何，由 `scripts/build-ui-icons.py` 生成 `Themes/UiIcons.xaml`）—— MIT，https://github.com/microsoft/fluentui-system-icons ；许可证全文见文末。
 
+### Windows 网络加速内嵌组件（`remoteflow-hy2`）
+
+本应用随 `RemoteFlow.Infrastructure.Windows.dll` 内嵌由 `native/hy2/` 源码构建的极简 Windows amd64 Hysteria2 系统代理客户端（`RemoteFlow.Acceleration.remoteflow-hy2.exe.gz`），仅使用宽松开源协议组件，不含任何内核/虚拟网卡驱动或 GPL/LGPL 模块；源码、构建脚本与校验值见 [`native/hy2/README.md`](native/hy2/README.md)：
+
+| 组件 | 版本 | 许可证 | 用途 |
+| --- | --- | --- | --- |
+| `github.com/apernet/hysteria/core/v2` | v2.14.1 | MIT | Hysteria2 QUIC 客户端协议与 BBR/Brutal 拥塞控制 |
+| `github.com/apernet/quic-go` | v0.65.1-0.20261109005002-2895f039137a | MIT | QUIC 传输层 |
+| `github.com/quic-go/qpack` | v0.6.0 | MIT | HTTP/3 QPACK 头部压缩 |
+| `github.com/refraction-networking/utls` | v1.8.2 | BSD-3-Clause | TLS 握手与指纹适配 |
+| `github.com/andybalholm/brotli` | v1.1.0 | MIT | 压缩支持 |
+| `github.com/klauspost/compress` | v1.20.2 | BSD-3-Clause / Apache-2.0 / MIT | 压缩支持 |
+| `golang.org/x/{crypto,exp,net,sys,text}` 与 Go 标准库 | go1.27.5 | BSD-3-Clause | BLAKE2b、网络与运行库 |
+
 ## macOS 平台
 
 - **Avalonia**（12.1.2，含 Avalonia.Desktop / Themes.Fluent / Controls.WebView）—— MIT

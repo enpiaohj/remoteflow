@@ -146,8 +146,10 @@
             <MenuItem Tag="wake" Header="网络唤醒" views:MenuItemAssist.IconKey="Ui.Power" Click="OnWakeMenuClick" />
             <MenuItem Tag="filetransfer" Header="文件传输…" views:MenuItemAssist.IconKey="Ui.FileTransfer" Click="OnFileTransferMenuClick" />
             <MenuItem Tag="copyaddress" Header="复制地址" views:MenuItemAssist.IconKey="Ui.Copy" Click="OnCopyAddressMenuClick" />
-            <!-- 仅在线的 SSH 连接显示：设为本机系统代理（SOCKS5）；已代理时在守卫里改名为「停止系统代理」 -->
-            <MenuItem Tag="setproxy" Header="设为系统代理" views:MenuItemAssist.IconKey="Ui.Proxy" Click="OnSetProxyMenuClick" />
+            <!-- 独立网络代理（Hysteria2 / QUIC + BBR）：SSH 仅作控制面一键部署与检测，数据流量走 QUIC -->
+            <MenuItem Tag="acceleration" Header="网络代理" views:MenuItemAssist.IconKey="Ui.Proxy" SubmenuOpened="OnAccelerationSubmenuOpened">
+                <MenuItem Header="加载状态…" IsEnabled="False" />
+            </MenuItem>
             <Separator />
             <MenuItem Tag="edit" Header="编辑连接" InputGestureText="F2" views:MenuItemAssist.IconKey="Ui.Edit" Click="OnEditMenuClick" />
             <MenuItem Tag="duplicate" Header="创建副本" views:MenuItemAssist.IconKey="Ui.Clipboard" Click="OnDuplicateMenuClick" />
@@ -244,6 +246,37 @@
                     <ContentControl Content="{Binding}" ContentTemplate="{StaticResource RouteBadge.Template}"
                                     Visibility="{Binding HasRoute, Converter={StaticResource BoolToVisibility}}"
                                     Margin="0,0,4,0" VerticalAlignment="Center" Focusable="False" />
+                    <!-- 加速通道状态图标（已部署=灰 / 过渡中=琥珀呼吸 / 运行中=绿 / 错误=红），替代文字徽标 -->
+                    <Grid Width="18" Height="18" VerticalAlignment="Center" Margin="0,0,4,0"
+                          Visibility="{Binding HasAccelerationState, Converter={StaticResource BoolToVisibility}}"
+                          ToolTip="{Binding AccelerationTooltip}">
+                        <Path Data="{StaticResource Ui.Proxy}" Width="14" Height="14" Stretch="Uniform"
+                              HorizontalAlignment="Center" VerticalAlignment="Center"
+                              Fill="{Binding AccelerationBrushKey, Converter={StaticResource KeyToBrush}}">
+                            <Path.Style>
+                                <Style TargetType="Path">
+                                    <Setter Property="Opacity" Value="0.92" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsAccelerationTransitioning}" Value="True">
+                                            <DataTrigger.EnterActions>
+                                                <BeginStoryboard x:Name="AccelPulse">
+                                                    <Storyboard RepeatBehavior="Forever" AutoReverse="True">
+                                                        <DoubleAnimation Storyboard.TargetProperty="Opacity" From="1.0" To="0.3" Duration="0:0:0.65" />
+                                                    </Storyboard>
+                                                </BeginStoryboard>
+                                            </DataTrigger.EnterActions>
+                                            <DataTrigger.ExitActions>
+                                                <StopStoryboard BeginStoryboardName="AccelPulse" />
+                                            </DataTrigger.ExitActions>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Path.Style>
+                        </Path>
+                        <Ellipse Width="6" Height="6" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                 Fill="{Binding AccelerationBrushKey, Converter={StaticResource KeyToBrush}}"
+                                 Stroke="{DynamicResource Bg.Window}" StrokeThickness="1" />
+                    </Grid>
                 </StackPanel>
 
                 <TextBlock Grid.Column="2" Visibility="{DynamicResource ConnCol.HostVis}" Text="{Binding HostDisplay}" ToolTip="{Binding HostDisplay}" Style="{StaticResource Text.BodySecondary}"

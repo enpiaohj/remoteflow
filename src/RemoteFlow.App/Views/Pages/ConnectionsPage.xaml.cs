@@ -661,6 +661,9 @@ public partial class ConnectionsPage : UserControl
                 case "copyaddress":
                     item.IsEnabled = !string.IsNullOrEmpty(row?.Host);
                     break;
+                case "acceleration":
+                    ConfigureAccelerationSubmenu(item, vm, row);
+                    break;
                 case "wake":
                     item.Visibility = vm.SupportsWake ? Visibility.Visible : Visibility.Collapsed;
                     item.Header = vm.IsWaitingForWake(row) ? "取消唤醒后连接" : "网络唤醒";
@@ -678,17 +681,6 @@ public partial class ConnectionsPage : UserControl
                     // VNC 协议本身没有文件传输通道：菜单项置灰并在提示里说明，而不是悄悄隐藏让人找不到。
                     item.IsEnabled = row?.SupportsFileTransfer != false;
                     item.ToolTip = row?.FileTransferHint;
-                    break;
-                case "setproxy":
-                    // 仅 SSH 连接可设为系统代理；已是代理目标时改名为「停止系统代理」。
-                    // 不在线也显示但提示（命令里会说明需要先连接），与「网络唤醒」同理。
-                    item.Visibility = row?.Profile.Protocol == ProtocolType.Ssh
-                        ? Visibility.Visible
-                        : Visibility.Collapsed;
-                    item.Header = row is not null && vm.IsProxyTarget(row) ? "停止系统代理" : "设为系统代理";
-                    item.ToolTip = row?.Profile.Protocol == ProtocolType.Ssh
-                        ? "通过该 SSH 连接转发本机全部上网流量（SOCKS5）"
-                        : null;
                     break;
                 case "favorite":
                     // 收藏页（Filter=Favorites）展示的都是收藏，恒「取消收藏」；其它页按行当前状态。
@@ -854,13 +846,85 @@ public partial class ConnectionsPage : UserControl
         }
     }
 
-    /// <summary>右键菜单「设为系统代理 / 停止系统代理」。</summary>
-    private async void OnSetProxyMenuClick(object sender, RoutedEventArgs e)
+    private static void ConfigureAccelerationSubmenu(MenuItem accelMenu, ConnectionsPageViewModel vm, ConnectionItemViewModel? row)
     {
-        if (ResolveItem(sender) is { } item && ViewModel is { } viewModel)
+        var visible = vm.IsAccelerationAvailable && row?.Profile.Protocol == ProtocolType.Ssh;
+        accelMenu.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        if (!visible || row is null) return;
+
+        // 菜单项标题保持简洁稳定；状态由行内图标与子菜单首行状态点表达。
+        accelMenu.Header = "网络代理";
+    }
+
+    private void OnAccelerationSubmenuOpened(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuItem accelMenu || ViewModel is not { } vm) return;
+        var menu = FindParentContextMenu(accelMenu);
+        var row = menu?.DataContext as ConnectionItemViewModel
+            ?? (menu?.PlacementTarget as FrameworkElement)?.DataContext as ConnectionItemViewModel
+            ?? accelMenu.DataContext as ConnectionItemViewModel;
+        if (row is null || row.Profile.Protocol != ProtocolType.Ssh) return;
+
+        var deployed = vm.GetLinkedAccelerationNode(row) is not null;
+        var active = vm.IsAccelerationTarget(row);
+        var busy = vm.IsAccelerationBusy;
+        var (statusBrushKey, statusText) = vm.GetAccelerationStatusDisplay(row);
+
+        accelMenu.Items.Clear();
+
+        var statusDot = new System.Windows.Shapes.Ellipse
         {
-            await viewModel.ToggleProxyCommand.ExecuteAsync(item);
+            Width = 8, Height = 8,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center,
+        };
+        statusDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, statusBrushKey);
+        accelMenu.Items.Add(new MenuItem { Header = statusText, Icon = statusDot, IsEnabled = false });
+        accelMenu.Items.Add(new Separator());
+
+        MenuItem Add(string header, string iconKey, RoutedEventHandler? onClick, bool enabled = true, bool isDanger = false)
+        {
+            var mi = new MenuItem { Header = header, IsEnabled = enabled };
+            MenuItemAssist.SetIconKey(mi, iconKey);
+            if (isDanger) MenuItemAssist.SetIsDanger(mi, true);
+            if (onClick is not null) mi.Click += onClick;
+            accelMenu.Items.Add(mi);
+            return mi;
         }
+
+        if (active)
+        {
+            Add("停止代理", "Ui.Disconnected", (_, _) => _ = vm.StopAccelerationForRowCommand.ExecuteAsync(null), !busy);
+            Add("测试连接", "Ui.Connect", (_, _) => _ = vm.TestAccelerationForRowCommand.ExecuteAsync(null), !busy);
+            Add("复制 PowerShell 代理命令", "Ui.Copy", (_, _) => _ = vm.CopyAccelerationEnvCommand.ExecuteAsync(null), !busy);
+            accelMenu.Items.Add(new Separator());
+        }
+        else if (deployed)
+        {
+            Add("启动代理", "Ui.Proxy", (_, _) => _ = vm.StartAccelerationProxyCommand.ExecuteAsync(row), !busy);
+            accelMenu.Items.Add(new Separator());
+        }
+
+        Add("检查远程环境与 BBR", "Ui.Pending", (_, _) => _ = vm.ProbeAccelerationForRowCommand.ExecuteAsync(row), !busy);
+        Add(deployed ? "重新部署或更新…" : "部署并启动…", "Ui.Add", (_, _) => _ = vm.DeployAccelerationForRowCommand.ExecuteAsync(row), !busy);
+        if (deployed)
+            Add("更改端口并重新部署…", "Ui.Edit", (_, _) => _ = vm.ChangePortAndRedeployCommand.ExecuteAsync(row), !busy);
+        Add("网络代理设置…", "Ui.Settings", (_, _) => vm.OpenAccelerationSettingsCommand.Execute(null));
+
+        if (deployed)
+        {
+            accelMenu.Items.Add(new Separator());
+            Add("卸载远程服务…", "Ui.Delete", (_, _) => _ = vm.UninstallAccelerationForRowCommand.ExecuteAsync(row), !busy, isDanger: true);
+        }
+    }
+
+    private static ContextMenu? FindParentContextMenu(DependencyObject element)
+    {
+        for (var cur = element; cur is not null; cur = System.Windows.LogicalTreeHelper.GetParent(cur))
+        {
+            if (cur is ContextMenu cm) return cm;
+        }
+        return null;
     }
 
     private async void OnRowConnectClick(object sender, RoutedEventArgs e)

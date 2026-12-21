@@ -239,6 +239,9 @@ public sealed class DialogService(
     public Task<string?> PromptTextAsync(string title, string label, string initialText = "")
         => InvokeOnUiAsync(() => TextPromptDialog.Prompt(Owner, title, label, initialText));
 
+    public Task<int?> ConfirmDeployAccelerationAsync(string title, string message, int defaultPort, string confirmText = "部署并启动")
+        => InvokeOnUiAsync(() => AccelerationDeployDialog.Confirm(Owner, title, message, defaultPort, confirmText));
+
     public Task<ConflictDecision> ResolveTransferConflictAsync(
         TransferConflict conflict, CancellationToken cancellationToken)
         => InvokeOnUiAsync(() => TransferConflictDialog.Ask(Owner, conflict, cancellationToken));

@@ -129,7 +129,7 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
         PresenceProbeService? probe = null,
         IFileTransferLauncher? fileTransferLauncher = null,
         IWakeOnLanSender? wakeSender = null,
-        ISshProxyService? proxy = null)
+        RemoteFlow.Core.Acceleration.IAccelerationService? acceleration = null)
     {
         _wakeSender = wakeSender;
         _connections = connections;
@@ -145,7 +145,7 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
         _sessions = sessions;
         _probe = probe;
         _fileTransferLauncher = fileTransferLauncher;
-        _proxy = proxy;
+        _acceleration = acceleration;
 
         Items = [];
 
@@ -157,10 +157,9 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
             _sessions.LastConnectedUpdated += OnLastConnectedUpdated;
         }
 
-        // 代理状态跳变（启动 / 停止 / SSH 断开自动停）刷新行徽标与状态栏。
-        if (_proxy is not null)
+        if (_acceleration is not null)
         {
-            _proxy.StateChanged += OnProxyStateChanged;
+            _acceleration.StateChanged += OnAccelerationStateChanged;
         }
     }
 
@@ -1065,7 +1064,7 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
             ApplyFilter();
             RaiseViewCounts();
             SyncSmartViewSelection();
-            ApplyProxyRowState();
+            ApplyAccelerationRowState();
 
             // 进入工作台自动探测当前视图（设置开关可关）；工具条「探测」随时手动重跑。
             if (PresenceProbeEnabled)

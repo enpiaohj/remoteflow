@@ -17,6 +17,9 @@ internal sealed partial class KillOnCloseJob : IDisposable
 
     private KillOnCloseJob(SafeFileHandle handle) => _handle = handle;
 
+    // PROC_THREAD_ATTRIBUTE_JOB_LIST 在创建子进程的同一步绑定作业，没有先启动再加入的竞态。
+    internal SafeFileHandle Handle => _handle;
+
     public static KillOnCloseJob Create()
     {
         var handle = CreateJobObject(IntPtr.Zero, IntPtr.Zero);
