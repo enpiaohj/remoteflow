@@ -141,7 +141,7 @@ public sealed partial class ConnectionItemViewModel(ConnectionProfile profile) :
     [ObservableProperty]
     private bool _hasAccelerationState;
 
-    /// <summary>加速状态图标语义色资源键（Status.Success / Status.Warning / Status.Danger / Status.Idle）。</summary>
+    /// <summary>加速状态图标语义色资源键（Status.Success / Brand.Default / Status.Warning / Status.Danger / Status.Idle）。</summary>
     [ObservableProperty]
     private string _accelerationBrushKey = "Status.Idle";
 
@@ -149,9 +149,34 @@ public sealed partial class ConnectionItemViewModel(ConnectionProfile profile) :
     [ObservableProperty]
     private string _accelerationTooltip = string.Empty;
 
-    /// <summary>是否为过渡态（启动 / 停止 / 部署），用于图标呼吸反馈。</summary>
+    /// <summary>是否为过渡态（启动 / 停止 / 部署），用于图标呼吸反馈与禁用重复点击。</summary>
     [ObservableProperty]
     private bool _isAccelerationTransitioning;
+
+    partial void OnIsAccelerationTransitioningChanged(bool value)
+        => OnPropertyChanged(nameof(CanToggleAcceleration));
+
+    /// <summary>是否允许单击启停网络代理。</summary>
+    public bool CanToggleAcceleration => !IsAccelerationTransitioning;
+
+    /// <summary>本地网络代理当前是否正经由该主机运行。</summary>
+    [ObservableProperty]
+    private bool _isAccelerationRunning;
+
+    /// <summary>当前设备是否为该主机的代理管理员（用于属性面板区分“管理用户”与“移除本设备”）。</summary>
+    [ObservableProperty]
+    private bool _isAccelerationAdmin = true;
+
+    /// <summary>属性面板「网络代理」卡片的简短状态标签（如“正在运行”“远程在线 1/3”“已关闭”）。</summary>
+    [ObservableProperty]
+    private string _accelerationStatusTitle = string.Empty;
+
+    /// <summary>属性面板「网络代理」卡片的摘要信息（端口、本地入口、帐户或在线成员）。</summary>
+    [ObservableProperty]
+    private string _accelerationSummaryText = string.Empty;
+
+    /// <summary>强制通知绑定了 OneWay 开关的 UI 重新同步状态（防止启停失败时开关视觉偏移）。</summary>
+    public void NotifyAccelerationToggleSynced() => OnPropertyChanged(nameof(IsAccelerationRunning));
 
     /// <summary>多选模式下是否被勾选。</summary>
     [ObservableProperty]

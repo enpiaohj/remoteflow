@@ -242,6 +242,16 @@ public sealed class DialogService(
     public Task<int?> ConfirmDeployAccelerationAsync(string title, string message, int defaultPort, string confirmText = "部署并启动")
         => InvokeOnUiAsync(() => AccelerationDeployDialog.Confirm(Owner, title, message, defaultPort, confirmText));
 
+    public Task<ImportProxyNodeResult?> PromptImportProxyNodeAsync()
+        => InvokeOnUiAsync(() => ImportProxyNodeDialog.Prompt(Owner));
+
+    public Task ManageProxyUsersAsync(ProxyUsersDialogViewModel viewModel)
+        => InvokeOnUiAsync(() =>
+        {
+            ProxyUsersDialog.Show(Owner, viewModel);
+            return true;
+        });
+
     public Task<ConflictDecision> ResolveTransferConflictAsync(
         TransferConflict conflict, CancellationToken cancellationToken)
         => InvokeOnUiAsync(() => TransferConflictDialog.Ask(Owner, conflict, cancellationToken));

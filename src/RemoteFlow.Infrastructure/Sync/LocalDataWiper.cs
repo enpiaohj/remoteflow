@@ -1,17 +1,27 @@
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging;
 using RemoteFlow.Core.Abstractions;
+using RemoteFlow.Core.Acceleration;
+using RemoteFlow.Core.Models;
 using RemoteFlow.Infrastructure.Data;
+using RemoteFlow.Infrastructure.Settings;
 
 namespace RemoteFlow.Infrastructure.Sync;
 
 /// <summary>
 /// 「清除本地数据并从云端恢复」的落地：清空本机全部业务数据（连接 / 凭据及 Secret /
-/// 分组 / 标签 / 连接历史）+ 四张同步表，保留云会话与设备身份。
+/// 分组 / 标签 / 连接历史 / 网络代理节点与密钥）+ 四张同步表，保留云会话与设备身份。
 /// 与 <see cref="SqliteSyncStore.ResetAsync"/>（清同步状态、保留本地业务数据）语义相反。
 /// 系统分组「未分组」保留（本机概念，不参与同步）；ssh_host_keys 为本地安全数据，不在此清除。
 /// </summary>
-public sealed class LocalDataWiper(RemoteFlowDatabase database, ICredentialVault vault, ILogger<LocalDataWiper> logger)
+public sealed class LocalDataWiper(
+    RemoteFlowDatabase database,
+    ICredentialVault vault,
+    ILogger<LocalDataWiper> logger,
+    AppSettings? settings = null,
+    JsonSettingsStore? settingsStore = null,
+    IAccelerationSecretStore? proxySecretStore = null,
+    ProxyNodeChangeBus? proxyChangeBus = null)
 {
     /// <summary>
     /// 事务性清空。凭据的 Secret / 私钥先经平台密钥库删除（不写入 SQLite）。
@@ -52,6 +62,19 @@ public sealed class LocalDataWiper(RemoteFlowDatabase database, ICredentialVault
         {
             await transaction.RollbackAsync(ct);
             throw;
+        }
+
+        // 清除本机网络代理节点与 DPAPI 密钥，以便从云端干净恢复。
+        if (settings is not null && settingsStore is not null && proxySecretStore is not null && settings.Acceleration.Nodes.Count > 0)
+        {
+            foreach (var node in settings.Acceleration.Nodes.ToList())
+            {
+                await proxySecretStore.DeleteAsync(node.Id, ct);
+            }
+            settings.Acceleration.Nodes.Clear();
+            settings.Acceleration.ActiveNodeId = null;
+            await settingsStore.SaveAsync(settings, ct);
+            proxyChangeBus?.NotifyChanged();
         }
 
         logger.LogInformation("已清除本地业务数据与同步状态（{SecretRefs} 个凭据 Secret 已从平台保险库删除）",

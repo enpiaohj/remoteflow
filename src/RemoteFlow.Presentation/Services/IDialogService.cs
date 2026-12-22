@@ -103,6 +103,14 @@ public interface IDialogService
     Task<int?> ConfirmDeployAccelerationAsync(string title, string message, int defaultPort, string confirmText = "部署并启动")
         => Task.FromResult<int?>(null);
 
+    /// <summary>粘贴导入标准 hysteria2:// 分享链接的对话框（带实时解析预览）。取消返回 null。</summary>
+    Task<ImportProxyNodeResult?> PromptImportProxyNodeAsync()
+        => Task.FromResult<ImportProxyNodeResult?>(null);
+
+    /// <summary>远程代理多用户管理对话框，关闭后返回。</summary>
+    Task ManageProxyUsersAsync(ProxyUsersDialogViewModel viewModel)
+        => Task.CompletedTask;
+
     /// <summary>
     /// 文件传输遇到同名冲突时询问用户（覆盖 / 跳过 / 保留两者 / 取消，可「对全部应用」）。
     /// 未实现的平台保守地选「跳过」——绝不在用户没确认的情况下静默覆盖。
@@ -168,6 +176,9 @@ public sealed record TagEditorResult(
     string Color,
     string Description,
     string Icon = TagIconCatalog.DefaultKey);
+
+/// <summary>导入网络代理节点对话框的返回结果。</summary>
+public sealed record ImportProxyNodeResult(string ShareUri, bool StartImmediately);
 
 /// <summary>
 /// 凭据编辑结果。

@@ -1,6 +1,9 @@
 using Microsoft.Extensions.DependencyInjection;
+using RemoteFlow.Core.Acceleration;
 using RemoteFlow.Core.Cloud;
+using RemoteFlow.Core.Models;
 using RemoteFlow.Infrastructure.Security;
+using RemoteFlow.Infrastructure.Settings;
 using RemoteFlow.Infrastructure.Sync;
 using RemoteFlow.Infrastructure.Sync.Sources;
 
@@ -35,6 +38,12 @@ public static class CloudSyncRegistration
         services.AddSingleton<ISyncEntitySource, CredentialSecretSyncSource>();
         services.AddSingleton<ISyncEntitySource, GroupSyncSource>();
         services.AddSingleton<ISyncEntitySource, TagSyncSource>();
+        services.AddSingleton<ProxyNodeChangeBus>();
+        services.AddSingleton<ISyncEntitySource>(sp => new ProxyNodeSyncSource(
+            sp.GetService<AppSettings>(),
+            sp.GetService<JsonSettingsStore>(),
+            sp.GetService<IAccelerationSecretStore>(),
+            sp.GetService<ProxyNodeChangeBus>()));
 
         services.AddSingleton<SyncEntityLabeler>();
         services.AddSingleton<ICloudFirstJoinAdopter, CloudFirstJoinAdopter>();

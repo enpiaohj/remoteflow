@@ -51,6 +51,12 @@ public sealed class AccelerationNode
     /// <summary>关联的 SSH 控制面连接 Id（仅用于远端检测、一键部署、BBR 调优与卸载，不参与流量转发）。</summary>
     public Guid? LinkedSshProfileId { get; set; }
 
+    /// <summary>节点所属的代理用户名（仅展示用途，如 DESKTOP-A、alice；为空表示旧版未命名或外部导入）。</summary>
+    public string? AccountName { get; set; }
+
+    /// <summary>当前设备是否为该远程代理服务的管理员（true = 首次部署者/云同步主设备；false = 普通接入设备或共享链接导入；null = 旧版兼容）。</summary>
+    public bool? IsAdmin { get; set; }
+
     public DateTimeOffset UpdatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
 
     public AccelerationNode Clone() => (AccelerationNode)MemberwiseClone();
@@ -162,3 +168,51 @@ public sealed record AccelerationStatusSnapshot(
 
 /// <summary>加速通道本机端到端隧道探测结果。</summary>
 public sealed record AccelerationProbeResult(bool Success, long ElapsedMs, string Message);
+
+/// <summary>远程 Hysteria2 服务端上的单个代理用户（密钥仅在管理/分享期间短暂驻留内存，绝不落盘或记日志）。</summary>
+public sealed record RemoteProxyUser(string Name, string Password);
+
+/// <summary>远程代理服务单个用户的实时在线活动统计（不含目标域名/URL，仅聚合连接数与流量）。</summary>
+public sealed record RemoteProxyUserActivity(
+    string Name,
+    int ActiveConnections,
+    long UploadBytes,
+    long DownloadBytes,
+    int ClientIpCount)
+{
+    public bool IsOnline => ActiveConnections > 0;
+}
+
+/// <summary>单台管理员主机的实时在线用户汇总快照（按 SshProfileId 隔离，互不串台）。</summary>
+public sealed record RemoteProxyOnlineSummary(
+    Guid SshProfileId,
+    Guid NodeId,
+    string ServerName,
+    int ServerPort,
+    bool MonitoringEnabled,
+    int OnlineUserCount,
+    int AuthorizedUserCount,
+    int TotalActiveConnections,
+    IReadOnlyList<RemoteProxyUserActivity> OnlineUsers,
+    DateTimeOffset UpdatedAtUtc)
+{
+    public bool HasOnlineUsers => MonitoringEnabled && OnlineUserCount > 0;
+}
+
+/// <summary>远程服务器上未部署或已卸载 RemoteFlow 网络代理服务（配置不存在，退出码 20）。</summary>
+public sealed class RemoteProxyServiceNotDeployedException(string message) : InvalidOperationException(message);
+
+/// <summary>远程 Hysteria2 服务端的配置、多用户与实时在线状态快照。</summary>
+public sealed record RemoteServerUsersSnapshot(
+    string ServerHost,
+    int ListenPort,
+    string Sni,
+    string CertificatePem,
+    string TlsFingerprintSha256,
+    bool UseSalamanderObfs,
+    string? ObfsPassword,
+    int UpMbps,
+    int DownMbps,
+    IReadOnlyList<RemoteProxyUser> Users,
+    IReadOnlyList<RemoteProxyUserActivity>? Activities = null,
+    bool OnlineMonitoringEnabled = false);

@@ -1,0 +1,265 @@
+<Window x:Class="RemoteFlow.App.Views.Dialogs.ProxyUsersDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:conv="clr-namespace:RemoteFlow.App.Converters"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        ResizeMode="NoResize"
+        ShowInTaskbar="False"
+        SizeToContent="Height"
+        Width="600"
+        WindowStartupLocation="CenterOwner"
+        FontFamily="{StaticResource UiFont}"
+        UseLayoutRounding="True"
+        TextElement.Foreground="{DynamicResource Text.Primary}">
+
+    <Window.Resources>
+        <conv:BoolToVisibilityConverter x:Key="BoolToVisibility" />
+        <conv:InverseBoolConverter x:Key="InverseBool" />
+    </Window.Resources>
+
+    <Border Background="{DynamicResource Bg.Layer}"
+            BorderBrush="{DynamicResource Stroke.Default}"
+            BorderThickness="1"
+            CornerRadius="12"
+            Margin="16">
+        <Border.Effect>
+            <DropShadowEffect BlurRadius="24" ShadowDepth="6" Opacity="0.24" Direction="270" />
+        </Border.Effect>
+
+        <StackPanel>
+            <StackPanel Margin="28,26,28,0">
+                <StackPanel Orientation="Horizontal">
+                    <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.Proxy}" Width="20" Height="20"
+                          Fill="{DynamicResource Brand.Default}" VerticalAlignment="Center" />
+                    <TextBlock Text="{Binding ServerTitle}"
+                               Style="{StaticResource Text.SectionTitle}"
+                               Margin="11,0,0,0"
+                               TextTrimming="CharacterEllipsis"
+                               VerticalAlignment="Center" />
+                </StackPanel>
+
+                <TextBlock Text="{Binding Subtitle}"
+                           Style="{StaticResource Text.Caption}"
+                           TextWrapping="Wrap"
+                           Margin="31,4,0,0" />
+
+                <ProgressBar IsIndeterminate="True" Height="2" Margin="0,12,0,0"
+                             Foreground="{DynamicResource Brand.Default}"
+                             Background="{DynamicResource Bg.Subtle}"
+                             BorderThickness="0"
+                             Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisibility}}" />
+
+                <!-- 旧服务端一键开启本机回环在线监控 -->
+                <Border Margin="0,14,0,0"
+                        Padding="12,9"
+                        CornerRadius="8"
+                        Background="{DynamicResource Bg.Subtle}"
+                        BorderBrush="{DynamicResource Stroke.Subtle}"
+                        BorderThickness="1"
+                        Visibility="{Binding NeedsEnableMonitoring, Converter={StaticResource BoolToVisibility}}">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0"
+                                   Text="此远程服务尚未开启实时在线监控（仅监听 127.0.0.1，不对外开放端口、不重置密钥）。"
+                                   Style="{StaticResource Text.Caption}"
+                                   Foreground="{DynamicResource Text.Secondary}"
+                                   TextWrapping="Wrap"
+                                   VerticalAlignment="Center"
+                                   Margin="0,0,12,0" />
+                        <Button Grid.Column="1"
+                                Style="{StaticResource Button.Secondary}"
+                                Content="启用在线监控"
+                                Padding="10,4"
+                                FontSize="12"
+                                VerticalAlignment="Center"
+                                IsEnabled="{Binding IsBusy, Converter={StaticResource InverseBool}}"
+                                Command="{Binding EnableMonitoringCommand}" />
+                    </Grid>
+                </Border>
+
+                <!-- 管理员新增用户栏 -->
+                <Grid Margin="0,14,0,0"
+                      Visibility="{Binding IsCurrentUserAdmin, Converter={StaticResource BoolToVisibility}}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBox Grid.Column="0"
+                             x:Name="NewUserInput"
+                             Style="{StaticResource Input.TextBox}"
+                             Text="{Binding NewUserName, UpdateSourceTrigger=PropertyChanged}"
+                             Tag="输入新用户名（如 alice 或 laptop）"
+                             MaxLength="32"
+                             AutomationProperties.Name="新用户名"
+                             KeyDown="OnNewUserKeyDown" />
+                    <Button Grid.Column="1"
+                            Style="{StaticResource Button.Primary}"
+                            Content="添加并复制链接"
+                            Margin="10,0,0,0"
+                            IsEnabled="{Binding CanAddUser}"
+                            Command="{Binding AddUserCommand}" />
+                </Grid>
+
+                <!-- 非管理员角色权限说明 -->
+                <Border Margin="0,14,0,0"
+                        Padding="12,9"
+                        CornerRadius="8"
+                        Background="{DynamicResource Bg.Subtle}"
+                        BorderBrush="{DynamicResource Stroke.Subtle}"
+                        BorderThickness="1"
+                        Visibility="{Binding ShowRoleNotice, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock Text="{Binding RoleNoticeText}"
+                               Style="{StaticResource Text.Caption}"
+                               Foreground="{DynamicResource Text.Secondary}"
+                               TextWrapping="Wrap" />
+                </Border>
+
+                <!-- 已授权设备与用户列表 -->
+                <Border Margin="0,14,0,0"
+                        CornerRadius="8"
+                        Background="{DynamicResource Bg.Subtle}"
+                        BorderBrush="{DynamicResource Stroke.Subtle}"
+                        BorderThickness="1">
+                    <ScrollViewer MaxHeight="260" VerticalScrollBarVisibility="Auto">
+                        <ItemsControl ItemsSource="{Binding Users}" Margin="4">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Padding="12,9" CornerRadius="6">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <Ellipse Grid.Column="0" Width="8" Height="8"
+                                                     VerticalAlignment="Center" Margin="0,0,10,0">
+                                                <Ellipse.Style>
+                                                    <Style TargetType="Ellipse">
+                                                        <Setter Property="Fill" Value="{DynamicResource Status.Idle}" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsOnline}" Value="True">
+                                                                <Setter Property="Fill" Value="{DynamicResource Status.Success}" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Ellipse.Style>
+                                            </Ellipse>
+                                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding Name}" Style="{StaticResource Text.Body}"
+                                                               FontWeight="SemiBold" VerticalAlignment="Center"
+                                                               TextTrimming="CharacterEllipsis" MaxWidth="160" />
+                                                    <Border Margin="8,0,0,0" Padding="6,1" CornerRadius="4"
+                                                            Background="{DynamicResource Brand.Subtle}"
+                                                            Visibility="{Binding IsAdmin, Converter={StaticResource BoolToVisibility}}">
+                                                        <TextBlock Text="管理员" FontSize="10" FontWeight="SemiBold"
+                                                                   Foreground="{DynamicResource Brand.Default}" />
+                                                    </Border>
+                                                    <Border Margin="6,0,0,0" Padding="6,1" CornerRadius="4"
+                                                            Background="{DynamicResource Bg.Layer}"
+                                                            BorderBrush="{DynamicResource Stroke.Subtle}"
+                                                            BorderThickness="1"
+                                                            Visibility="{Binding IsCurrentDevice, Converter={StaticResource BoolToVisibility}}">
+                                                        <TextBlock Text="当前设备" FontSize="10"
+                                                                   Foreground="{DynamicResource Text.Secondary}" />
+                                                    </Border>
+                                                </StackPanel>
+                                                <TextBlock Text="{Binding OnlineText}"
+                                                           FontSize="11"
+                                                           Margin="0,2,0,0"
+                                                           Visibility="{Binding HasOnlineText, Converter={StaticResource BoolToVisibility}}">
+                                                    <TextBlock.Style>
+                                                        <Style TargetType="TextBlock">
+                                                            <Setter Property="Foreground" Value="{DynamicResource Text.Tertiary}" />
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding IsOnline}" Value="True">
+                                                                    <Setter Property="Foreground" Value="{DynamicResource Status.Success}" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBlock.Style>
+                                                </TextBlock>
+                                            </StackPanel>
+                                            <Button Grid.Column="2"
+                                                    Style="{StaticResource Button.Secondary}"
+                                                    Content="复制链接"
+                                                    ToolTip="{Binding CopyTooltip}"
+                                                    Padding="10,4"
+                                                    FontSize="12"
+                                                    Margin="8,0,0,0"
+                                                    VerticalAlignment="Center"
+                                                    IsEnabled="{Binding CanCopyLink}"
+                                                    Command="{Binding DataContext.CopyShareUriCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                    CommandParameter="{Binding}" />
+                                            <Button Grid.Column="3"
+                                                    Style="{StaticResource Button.Secondary}"
+                                                    Content="{Binding RemoveLabel}"
+                                                    ToolTip="{Binding RemoveTooltip}"
+                                                    Foreground="{DynamicResource Status.Danger}"
+                                                    Padding="10,4"
+                                                    FontSize="12"
+                                                    Margin="6,0,0,0"
+                                                    VerticalAlignment="Center"
+                                                    IsEnabled="{Binding CanRemove}"
+                                                    Command="{Binding DataContext.RemoveUserCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                    CommandParameter="{Binding}" />
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
+                </Border>
+
+                <!-- 状态提示 -->
+                <TextBlock Text="{Binding StatusMessage}"
+                           TextWrapping="Wrap"
+                           Margin="2,10,2,0"
+                           Visibility="{Binding HasStatus, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Caption}">
+                            <Setter Property="Foreground" Value="{DynamicResource Status.Success}" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsStatusError}" Value="True">
+                                    <Setter Property="Foreground" Value="{DynamicResource Status.Danger}" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+            </StackPanel>
+
+            <Border Background="{DynamicResource Bg.Subtle}"
+                    CornerRadius="0,0,11,11"
+                    Margin="0,20,0,0"
+                    Padding="24,14">
+                <DockPanel LastChildFill="False">
+                    <Button DockPanel.Dock="Left"
+                            Style="{StaticResource Button.Secondary}"
+                            Content="刷新"
+                            IsEnabled="{Binding IsBusy, Converter={StaticResource InverseBool}}"
+                            Command="{Binding LoadCommand}" />
+                    <Button DockPanel.Dock="Left"
+                            Style="{StaticResource Text.StatLink}"
+                            Content="网络代理设置…"
+                            FontSize="12"
+                            Margin="14,0,0,0"
+                            VerticalAlignment="Center"
+                            Visibility="{Binding ShowOpenSettingsLink, Converter={StaticResource BoolToVisibility}}"
+                            Click="OnOpenSettingsClick" />
+                    <Button DockPanel.Dock="Right"
+                            Style="{StaticResource Button.Primary}"
+                            Content="完成"
+                            IsCancel="True"
+                            Click="OnCloseClick" />
+                </DockPanel>
+            </Border>
+        </StackPanel>
+    </Border>
+</Window>

@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Extensions.Logging;
 using RemoteFlow.Core.Acceleration;
 using RemoteFlow.Core.Models;
@@ -23,8 +24,13 @@ public sealed class SshAccelerationDeployer(
     ILogger<SshAccelerationDeployer> logger) : IAccelerationDeployer
 {
     public const string SingBoxVersion = "1.14.9";
+    public const string LoopbackClashController = "127.0.0.1:19090";
     private const string CertBegin = "===RF_CERT_BEGIN===";
     private const string CertEnd = "===RF_CERT_END===";
+    private const string ConfigBegin = "===RF_CONFIG_BEGIN===";
+    private const string ConfigEnd = "===RF_CONFIG_END===";
+    private const string ConnBegin = "===RF_CONN_BEGIN===";
+    private const string ConnEnd = "===RF_CONN_END===";
     private const string StatusBegin = "===RF_STATUS_BEGIN===";
     private const string StatusEnd = "===RF_STATUS_END===";
     private const string FirewallPrefix = "RF_FIREWALL=";
@@ -63,7 +69,8 @@ public sealed class SshAccelerationDeployer(
         var san = IPAddress.TryParse(host, out var ip) ? $"IP:{ip}" : $"DNS:{sni}";
         var password = GenerateSecret();
         var obfsPassword = options.UseSalamanderObfs ? GenerateSecret() : null;
-        var serverConfigJson = BuildServerConfigJson(options, password, obfsPassword);
+        var initialUserName = GetDefaultDeviceUserName();
+        var serverConfigJson = BuildServerConfigJson(options, password, obfsPassword, initialUserName);
         var script = ToUnixLf(BuildDeployScript(options, sni, san, serverConfigJson));
 
         logger.LogInformation("开始通过 SSH 控制面部署 Hysteria2 服务端（端口 UDP {Port}，BBR 调优={Bbr}）",
@@ -98,6 +105,8 @@ public sealed class SshAccelerationDeployer(
             UpMbps = Math.Max(0, options.UpMbps),
             DownMbps = Math.Max(0, options.DownMbps),
             LinkedSshProfileId = sshProfile.Id,
+            AccountName = initialUserName,
+            IsAdmin = true,
             UpdatedAtUtc = DateTimeOffset.UtcNow,
         };
 
@@ -124,15 +133,578 @@ public sealed class SshAccelerationDeployer(
             throw new InvalidOperationException(DescribeRemoteFailure("远程卸载失败", result.ExitCode, result.Error));
     }
 
-    internal static string BuildServerConfigJson(AccelerationDeployOptions options, string password, string? obfsPassword)
+    public async Task<AccelerationDeployResult> AdoptExistingAsync(
+        ConnectionProfile sshProfile,
+        ResolvedCredential credential,
+        string? preferredUserName = null,
+        CancellationToken ct = default)
     {
+        ArgumentNullException.ThrowIfNull(sshProfile);
+        ArgumentNullException.ThrowIfNull(credential);
+
+        await using var shell = await shellFactory.ConnectAsync(sshProfile, credential, hostKeyPolicy, authPrompt, ct)
+            .ConfigureAwait(false);
+        var result = await shell.RunAsync("sh -s", ToUnixLf(BuildReadExistingScript()), ct).ConfigureAwait(false);
+        if (result.ExitCode == 20)
+            throw new RemoteProxyServiceNotDeployedException(DescribeRemoteFailure("读取远程代理配置失败", result.ExitCode, result.Error));
+        if (result.ExitCode != 0)
+            throw new InvalidOperationException(DescribeRemoteFailure("读取远程代理配置失败", result.ExitCode, result.Error));
+
+        var configJson = ExtractBlock(result.Output, ConfigBegin, ConfigEnd)
+            ?? throw new InvalidOperationException("未读取到远程代理配置文件，请先在此服务器上部署服务。");
+        var certPem = ExtractBlock(result.Output, CertBegin, CertEnd)
+            ?? throw new InvalidOperationException("未读取到远程服务端 TLS 公钥证书。");
+        var status = ParseStatus(result.Output);
+        var snapshot = ParseServerSnapshot(sshProfile.Host.Trim(), configJson, certPem);
+
+        RemoteProxyUser chosen;
+        bool isAdminAccount;
+        if (!string.IsNullOrWhiteSpace(preferredUserName))
+        {
+            chosen = snapshot.Users.FirstOrDefault(u => string.Equals(u.Name, preferredUserName.Trim(), StringComparison.OrdinalIgnoreCase))
+                ?? throw new InvalidOperationException($"远程服务上未找到用户“{preferredUserName.Trim()}”。");
+            isAdminAccount = snapshot.Users.Count > 0 && string.Equals(snapshot.Users[0].Name, chosen.Name, StringComparison.OrdinalIgnoreCase);
+        }
+        else
+        {
+            // 一机一密：为新接入设备按当前计算机名分配独立密钥（追加到 users[] 末尾，保留 users[0] 管理员及既有成员不变）。
+            var deviceUserName = AllocateUniqueDeviceUserName(snapshot.Users, GetDefaultDeviceUserName());
+            chosen = new RemoteProxyUser(deviceUserName, GenerateSecret());
+            isAdminAccount = false;
+            var updatedUsers = snapshot.Users.Append(chosen).ToList();
+            var updatedConfigJson = RewriteConfigUsers(configJson, updatedUsers, ensureClashApi: true);
+
+            var apply = await shell.RunAsync("sh -s", ToUnixLf(BuildUpdateConfigScript(updatedConfigJson)), ct).ConfigureAwait(false);
+            if (apply.ExitCode != 0)
+                throw new InvalidOperationException(DescribeRemoteFailure("为当前设备分配独立密钥失败", apply.ExitCode, apply.Error));
+
+            logger.LogInformation("已为当前设备分配独立代理密钥（远程当前共 {Count} 个授权设备/用户）", updatedUsers.Count);
+        }
+
+        var node = new AccelerationNode
+        {
+            Id = Guid.NewGuid(),
+            Name = $"{sshProfile.Name} · Hy2",
+            ServerHost = snapshot.ServerHost,
+            ServerPort = snapshot.ListenPort,
+            Sni = snapshot.Sni,
+            CertificatePem = snapshot.CertificatePem,
+            TlsFingerprintSha256 = snapshot.TlsFingerprintSha256,
+            UseSalamanderObfs = snapshot.UseSalamanderObfs,
+            UpMbps = snapshot.UpMbps,
+            DownMbps = snapshot.DownMbps,
+            LinkedSshProfileId = sshProfile.Id,
+            AccountName = chosen.Name,
+            IsAdmin = isAdminAccount,
+            UpdatedAtUtc = DateTimeOffset.UtcNow,
+        };
+
+        return new AccelerationDeployResult(
+            node,
+            new AccelerationSecret(chosen.Password, snapshot.UseSalamanderObfs ? snapshot.ObfsPassword : null),
+            status,
+            FirewallHint: null);
+    }
+
+    public async Task<RemoteServerUsersSnapshot> ListUsersAsync(
+        ConnectionProfile sshProfile,
+        ResolvedCredential credential,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(sshProfile);
+        ArgumentNullException.ThrowIfNull(credential);
+
+        await using var shell = await shellFactory.ConnectAsync(sshProfile, credential, hostKeyPolicy, authPrompt, ct)
+            .ConfigureAwait(false);
+        var (snapshot, _) = await ReadExistingConfigLockedAsync(shell, sshProfile.Host.Trim(), ct).ConfigureAwait(false);
+        return snapshot;
+    }
+
+    public async Task<RemoteServerUsersSnapshot> AddUserAsync(
+        ConnectionProfile sshProfile,
+        ResolvedCredential credential,
+        string userName,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(sshProfile);
+        ArgumentNullException.ThrowIfNull(credential);
+        var cleanName = NormalizeUserName(userName);
+
+        await using var shell = await shellFactory.ConnectAsync(sshProfile, credential, hostKeyPolicy, authPrompt, ct)
+            .ConfigureAwait(false);
+        var (snapshot, rawConfigJson) = await ReadExistingConfigLockedAsync(shell, sshProfile.Host.Trim(), ct).ConfigureAwait(false);
+        if (snapshot.Users.Any(u => string.Equals(u.Name, cleanName, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException($"用户“{cleanName}”已存在，请使用其他名称。");
+
+        var newUser = new RemoteProxyUser(cleanName, GenerateSecret());
+        var updatedUsers = snapshot.Users.Append(newUser).ToList();
+        var updatedConfigJson = RewriteConfigUsers(rawConfigJson, updatedUsers, ensureClashApi: true);
+
+        var apply = await shell.RunAsync("sh -s", ToUnixLf(BuildUpdateConfigScript(updatedConfigJson)), ct).ConfigureAwait(false);
+        if (apply.ExitCode != 0)
+            throw new InvalidOperationException(DescribeRemoteFailure("更新远程代理用户失败", apply.ExitCode, apply.Error));
+
+        logger.LogInformation("已在远程代理服务上新增用户（当前共 {Count} 名）", updatedUsers.Count);
+        return snapshot with { Users = updatedUsers, OnlineMonitoringEnabled = true };
+    }
+
+    public async Task<RemoteServerUsersSnapshot> RemoveUserAsync(
+        ConnectionProfile sshProfile,
+        ResolvedCredential credential,
+        string userName,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(sshProfile);
+        ArgumentNullException.ThrowIfNull(credential);
+        var cleanName = NormalizeUserName(userName);
+
+        await using var shell = await shellFactory.ConnectAsync(sshProfile, credential, hostKeyPolicy, authPrompt, ct)
+            .ConfigureAwait(false);
+        var (snapshot, rawConfigJson) = await ReadExistingConfigLockedAsync(shell, sshProfile.Host.Trim(), ct).ConfigureAwait(false);
+        if (snapshot.Users.Count > 0 && string.Equals(snapshot.Users[0].Name, cleanName, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("不能移除管理员帐户。如需彻底停用代理服务，请执行卸载远程服务。");
+        var remaining = snapshot.Users.Where(u => !string.Equals(u.Name, cleanName, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (remaining.Count == snapshot.Users.Count)
+            throw new InvalidOperationException($"未找到用户“{cleanName}”。");
+        if (remaining.Count == 0)
+            throw new InvalidOperationException("远程代理服务至少需要保留一名用户；如需彻底停用，请卸载远程服务。");
+
+        var updatedConfigJson = RewriteConfigUsers(rawConfigJson, remaining, ensureClashApi: true);
+        var apply = await shell.RunAsync("sh -s", ToUnixLf(BuildUpdateConfigScript(updatedConfigJson)), ct).ConfigureAwait(false);
+        if (apply.ExitCode != 0)
+            throw new InvalidOperationException(DescribeRemoteFailure("移除远程代理用户失败", apply.ExitCode, apply.Error));
+
+        logger.LogInformation("已从远程代理服务移除一名用户（剩余 {Count} 名）", remaining.Count);
+        return snapshot with { Users = remaining, OnlineMonitoringEnabled = true };
+    }
+
+    public async Task<RemoteServerUsersSnapshot> EnableOnlineMonitoringAsync(
+        ConnectionProfile sshProfile,
+        ResolvedCredential credential,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(sshProfile);
+        ArgumentNullException.ThrowIfNull(credential);
+
+        await using var shell = await shellFactory.ConnectAsync(sshProfile, credential, hostKeyPolicy, authPrompt, ct)
+            .ConfigureAwait(false);
+        var (snapshot, rawConfigJson) = await ReadExistingConfigLockedAsync(shell, sshProfile.Host.Trim(), ct).ConfigureAwait(false);
+        if (snapshot.OnlineMonitoringEnabled) return snapshot;
+
+        var updatedConfigJson = RewriteConfigUsers(rawConfigJson, snapshot.Users, ensureClashApi: true);
+        var apply = await shell.RunAsync("sh -s", ToUnixLf(BuildUpdateConfigScript(updatedConfigJson)), ct).ConfigureAwait(false);
+        if (apply.ExitCode != 0)
+            throw new InvalidOperationException(DescribeRemoteFailure("启用在线用户监控失败", apply.ExitCode, apply.Error));
+
+        var (refreshed, _) = await ReadExistingConfigLockedAsync(shell, sshProfile.Host.Trim(), ct).ConfigureAwait(false);
+        return refreshed;
+    }
+
+    private static async Task<(RemoteServerUsersSnapshot Snapshot, string RawConfigJson)> ReadExistingConfigLockedAsync(
+        IRemoteShell shell,
+        string serverHost,
+        CancellationToken ct)
+    {
+        var result = await shell.RunAsync("sh -s", ToUnixLf(BuildReadExistingScript()), ct).ConfigureAwait(false);
+        if (result.ExitCode == 20)
+            throw new RemoteProxyServiceNotDeployedException(DescribeRemoteFailure("读取远程代理配置失败", result.ExitCode, result.Error));
+        if (result.ExitCode != 0)
+            throw new InvalidOperationException(DescribeRemoteFailure("读取远程代理配置失败", result.ExitCode, result.Error));
+
+        var configJson = ExtractBlock(result.Output, ConfigBegin, ConfigEnd)
+            ?? throw new InvalidOperationException("未读取到远程代理配置文件，请先在此服务器上部署服务。");
+        var certPem = ExtractBlock(result.Output, CertBegin, CertEnd)
+            ?? throw new InvalidOperationException("未读取到远程服务端 TLS 公钥证书。");
+        var connectionsJson = ExtractBlock(result.Output, ConnBegin, ConnEnd);
+        return (ParseServerSnapshot(serverHost, configJson, certPem, connectionsJson), configJson);
+    }
+
+    internal static string NormalizeUserName(string userName)
+    {
+        var trimmed = (userName ?? string.Empty).Trim();
+        if (trimmed.Length is < 1 or > 32)
+            throw new ArgumentException("用户名长度必须在 1–32 个字符之间。", nameof(userName));
+        if (trimmed.Any(char.IsControl))
+            throw new ArgumentException("用户名不能包含控制字符。", nameof(userName));
+        return trimmed;
+    }
+
+    internal static RemoteServerUsersSnapshot ParseServerSnapshot(
+        string serverHost,
+        string configJson,
+        string certPem,
+        string? connectionsJson = null)
+    {
+        using var doc = JsonDocument.Parse(configJson);
+        if (!doc.RootElement.TryGetProperty("inbounds", out var inbounds) || inbounds.ValueKind != JsonValueKind.Array || inbounds.GetArrayLength() == 0)
+            throw new InvalidOperationException("远程配置文件格式无效：缺少 inbounds 定义。");
+
+        JsonElement inbound = default;
+        bool found = false;
+        foreach (var item in inbounds.EnumerateArray())
+        {
+            if (item.TryGetProperty("type", out var t) && string.Equals(t.GetString(), "hysteria2", StringComparison.OrdinalIgnoreCase))
+            {
+                inbound = item;
+                found = true;
+                break;
+            }
+        }
+        if (!found)
+            throw new InvalidOperationException("远程配置文件中未找到 hysteria2 入口。");
+
+        int port = inbound.TryGetProperty("listen_port", out var pEl) && pEl.TryGetInt32(out var pVal) && pVal is >= 1 and <= 65535
+            ? pVal
+            : throw new InvalidOperationException("远程配置文件缺少有效的 listen_port。");
+
+        var users = new List<RemoteProxyUser>();
+        if (inbound.TryGetProperty("users", out var usersEl) && usersEl.ValueKind == JsonValueKind.Array)
+        {
+            int idx = 0;
+            foreach (var u in usersEl.EnumerateArray())
+            {
+                var pwd = u.TryGetProperty("password", out var pwdEl) ? pwdEl.GetString() : null;
+                if (string.IsNullOrWhiteSpace(pwd)) continue;
+                var name = u.TryGetProperty("name", out var nameEl) ? nameEl.GetString()?.Trim() : null;
+                if (string.IsNullOrEmpty(name))
+                    name = idx == 0 ? "default" : $"user-{idx + 1}";
+                users.Add(new RemoteProxyUser(name, pwd));
+                idx++;
+            }
+        }
+        if (users.Count == 0)
+            throw new InvalidOperationException("远程配置文件中没有任何有效用户密钥。");
+
+        bool useObfs = false;
+        string? obfsPassword = null;
+        if (inbound.TryGetProperty("obfs", out var obfsEl) && obfsEl.ValueKind == JsonValueKind.Object)
+        {
+            var obfsType = obfsEl.TryGetProperty("type", out var ot) ? ot.GetString() : null;
+            if (string.Equals(obfsType, "salamander", StringComparison.OrdinalIgnoreCase))
+            {
+                useObfs = true;
+                obfsPassword = obfsEl.TryGetProperty("password", out var op) ? op.GetString() : null;
+            }
+        }
+
+        int upMbps = inbound.TryGetProperty("up_mbps", out var upEl) && upEl.TryGetInt32(out var upVal) ? Math.Max(0, upVal) : 0;
+        int downMbps = inbound.TryGetProperty("down_mbps", out var dnEl) && dnEl.TryGetInt32(out var dnVal) ? Math.Max(0, dnVal) : 0;
+
+        bool hasClashApi = doc.RootElement.TryGetProperty("experimental", out var expEl)
+            && expEl.ValueKind == JsonValueKind.Object
+            && expEl.TryGetProperty("clash_api", out var apiEl)
+            && apiEl.ValueKind == JsonValueKind.Object
+            && apiEl.TryGetProperty("external_controller", out var ctrlEl)
+            && !string.IsNullOrWhiteSpace(ctrlEl.GetString());
+
+        bool hasAuthUserRules = doc.RootElement.TryGetProperty("route", out var routeEl)
+            && routeEl.ValueKind == JsonValueKind.Object
+            && routeEl.TryGetProperty("rules", out var rulesEl)
+            && rulesEl.ValueKind == JsonValueKind.Array
+            && rulesEl.EnumerateArray().Any(r => r.ValueKind == JsonValueKind.Object && r.TryGetProperty("auth_user", out _));
+
+        // 必须同时具备本机回环 Clash API 与按 auth_user 归属的路由规则，才能在 sing-box v1.14.9 中精确按人统计在线连接。
+        bool monitoringEnabled = hasClashApi && hasAuthUserRules;
+
+        var activities = ParseOnlineActivities(connectionsJson, users);
+
+        var trimmedCert = certPem.Trim();
+        var fingerprint = ComputeCertFingerprintSha256(trimmedCert);
+        var sni = ExtractSniFromCertOrHost(trimmedCert, serverHost);
+
+        return new RemoteServerUsersSnapshot(
+            ServerHost: serverHost,
+            ListenPort: port,
+            Sni: sni,
+            CertificatePem: trimmedCert,
+            TlsFingerprintSha256: fingerprint,
+            UseSalamanderObfs: useObfs,
+            ObfsPassword: obfsPassword,
+            UpMbps: upMbps,
+            DownMbps: downMbps,
+            Users: users,
+            Activities: activities,
+            OnlineMonitoringEnabled: monitoringEnabled);
+    }
+
+    /// <summary>聚合 Clash API /connections 中的实时连接与流量（按用户汇总，不记录任何目标域名或 URL）。</summary>
+    internal static IReadOnlyList<RemoteProxyUserActivity> ParseOnlineActivities(
+        string? connectionsJson,
+        IReadOnlyList<RemoteProxyUser> users)
+    {
+        var stats = new Dictionary<string, (int Count, long Up, long Down, HashSet<string> Ips)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var u in users)
+            stats[u.Name] = (0, 0, 0, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+
+        if (!string.IsNullOrWhiteSpace(connectionsJson))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(connectionsJson);
+                if (doc.RootElement.TryGetProperty("connections", out var arr) && arr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var conn in arr.EnumerateArray())
+                    {
+                        string? userName = null;
+                        string? sourceIp = null;
+
+                        // sing-box v1.14.9 Clash API 的 /connections 通过 rule 字段返回 "auth_user=<name> => route(direct)"。
+                        if (conn.TryGetProperty("rule", out var ruleEl) && ruleEl.ValueKind == JsonValueKind.String)
+                            userName = ExtractAuthUserFromRule(ruleEl.GetString());
+
+                        if (conn.TryGetProperty("metadata", out var meta) && meta.ValueKind == JsonValueKind.Object)
+                        {
+                            if (string.IsNullOrEmpty(userName))
+                            {
+                                if (meta.TryGetProperty("inboundUser", out var iu) && !string.IsNullOrWhiteSpace(iu.GetString()))
+                                    userName = iu.GetString()!.Trim();
+                                else if (meta.TryGetProperty("user", out var u) && !string.IsNullOrWhiteSpace(u.GetString()))
+                                    userName = u.GetString()!.Trim();
+                            }
+                            if (meta.TryGetProperty("sourceIP", out var ip) && !string.IsNullOrWhiteSpace(ip.GetString()))
+                                sourceIp = ip.GetString()!.Trim();
+                        }
+
+                        // 绝不把无法归属用户的连接错误计入管理员（users[0]）。
+                        if (string.IsNullOrEmpty(userName))
+                            continue;
+
+                        long up = conn.TryGetProperty("upload", out var upEl) && upEl.TryGetInt64(out var uVal) ? Math.Max(0, uVal) : 0;
+                        long down = conn.TryGetProperty("download", out var dnEl) && dnEl.TryGetInt64(out var dVal) ? Math.Max(0, dVal) : 0;
+
+                        if (!stats.TryGetValue(userName, out var entry))
+                            entry = (0, 0, 0, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+                        if (!string.IsNullOrEmpty(sourceIp)) entry.Ips.Add(sourceIp);
+                        stats[userName] = (entry.Count + 1, entry.Up + up, entry.Down + down, entry.Ips);
+                    }
+                }
+            }
+            catch (JsonException) { /* 忽略无法解析的回环响应，不影响用户列表读取 */ }
+        }
+
+        return stats.Select(kv => new RemoteProxyUserActivity(
+            Name: kv.Key,
+            ActiveConnections: kv.Value.Count,
+            UploadBytes: kv.Value.Up,
+            DownloadBytes: kv.Value.Down,
+            ClientIpCount: kv.Value.Ips.Count)).ToList();
+    }
+
+    internal static string? ExtractAuthUserFromRule(string? rule)
+    {
+        if (string.IsNullOrWhiteSpace(rule)) return null;
+        const string prefix = "auth_user=";
+        var idx = rule.IndexOf(prefix, StringComparison.OrdinalIgnoreCase);
+        if (idx < 0) return null;
+        var rest = rule[(idx + prefix.Length)..];
+        var arrow = rest.IndexOf("=>", StringComparison.Ordinal);
+        if (arrow >= 0) rest = rest[..arrow];
+        var name = rest.Trim().Trim('[', ']').Trim();
+        return string.IsNullOrEmpty(name) ? null : name;
+    }
+
+    internal static string RewriteConfigUsers(
+        string rawConfigJson,
+        IReadOnlyList<RemoteProxyUser> users,
+        bool ensureClashApi = false)
+    {
+        var root = JsonNode.Parse(rawConfigJson) as JsonObject
+            ?? throw new InvalidOperationException("远程配置文件不是有效的 JSON 对象。");
+        var inbounds = root["inbounds"] as JsonArray
+            ?? throw new InvalidOperationException("远程配置文件缺少 inbounds。");
+
+        JsonObject? hy2 = null;
+        foreach (var item in inbounds)
+        {
+            if (item is JsonObject obj && string.Equals(obj["type"]?.GetValue<string>(), "hysteria2", StringComparison.OrdinalIgnoreCase))
+            {
+                hy2 = obj;
+                break;
+            }
+        }
+        if (hy2 is null)
+            throw new InvalidOperationException("远程配置文件中未找到 hysteria2 入口。");
+
+        var arr = new JsonArray();
+        foreach (var u in users)
+        {
+            arr.Add(new JsonObject
+            {
+                ["name"] = u.Name,
+                ["password"] = u.Password,
+            });
+        }
+        hy2["users"] = arr;
+
+        if (ensureClashApi)
+        {
+            var exp = root["experimental"] as JsonObject ?? new JsonObject();
+            var api = exp["clash_api"] as JsonObject;
+            if (api is null || string.IsNullOrWhiteSpace(api["external_controller"]?.GetValue<string>()))
+            {
+                exp["clash_api"] = new JsonObject
+                {
+                    ["external_controller"] = LoopbackClashController,
+                    ["secret"] = GenerateSecret(),
+                };
+                root["experimental"] = exp;
+            }
+        }
+
+        // 始终同步每名用户的 auth_user 路由归属规则，确保 Clash API /connections 精确区分每台设备。
+        var route = root["route"] as JsonObject ?? new JsonObject();
+        var rules = new JsonArray();
+        foreach (var u in users)
+        {
+            rules.Add(new JsonObject
+            {
+                ["auth_user"] = new JsonArray(u.Name),
+                ["action"] = "route",
+                ["outbound"] = "direct",
+            });
+        }
+        route["rules"] = rules;
+        route["final"] = "direct";
+        root["route"] = route;
+
+        return root.ToJsonString();
+    }
+
+    internal static string BuildReadExistingScript() => ToUnixLf("""
+        set -eu
+        if [ "$(id -u)" -eq 0 ]; then
+          SUDO=""
+        elif command -v sudo >/dev/null 2>&1; then
+          if ! sudo -n true 2>/dev/null; then
+            echo "当前 SSH 帐户不是 root，且 sudo 需要输入密码。请改用 root 或免密码 sudo 帐户后重试。" >&2
+            exit 10
+          fi
+          SUDO="sudo -n"
+        else
+          echo "需要 root 或免密码 sudo 权限以读取远程代理配置。" >&2
+          exit 10
+        fi
+        CONF_DIR="/etc/remoteflow-hy2"
+        if ! $SUDO test -s "$CONF_DIR/config.json" || ! $SUDO test -s "$CONF_DIR/cert.pem"; then
+          echo "远程服务器上尚未部署 RemoteFlow 网络代理服务，请先执行“部署并启动”。" >&2
+          exit 20
+        fi
+        CFG_CONTENT=$($SUDO cat "$CONF_DIR/config.json")
+        echo "===RF_CONFIG_BEGIN==="
+        printf '%s\n' "$CFG_CONTENT"
+        echo "===RF_CONFIG_END==="
+        echo "===RF_CERT_BEGIN==="
+        $SUDO cat "$CONF_DIR/cert.pem"
+        echo ""
+        echo "===RF_CERT_END==="
+        API_ADDR=$(printf '%s' "$CFG_CONTENT" | sed -n 's/.*"external_controller"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
+        API_SECRET=$(printf '%s' "$CFG_CONTENT" | sed -n 's/.*"clash_api"[^}]*"secret"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
+        if [ -n "$API_ADDR" ]; then
+          echo "===RF_CONN_BEGIN==="
+          if command -v curl >/dev/null 2>&1; then
+            if [ -n "$API_SECRET" ]; then
+              curl -fsS --max-time 2 -H "Authorization: Bearer $API_SECRET" "http://${API_ADDR}/connections" 2>/dev/null || true
+            else
+              curl -fsS --max-time 2 "http://${API_ADDR}/connections" 2>/dev/null || true
+            fi
+          elif command -v wget >/dev/null 2>&1; then
+            if [ -n "$API_SECRET" ]; then
+              wget -q -T 2 -O - --header="Authorization: Bearer $API_SECRET" "http://${API_ADDR}/connections" 2>/dev/null || true
+            else
+              wget -q -T 2 -O - "http://${API_ADDR}/connections" 2>/dev/null || true
+            fi
+          fi
+          echo ""
+          echo "===RF_CONN_END==="
+        fi
+        """) + "\n" + BuildProbeScript();
+
+    internal static string BuildUpdateConfigScript(string updatedConfigJson)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("set -eu");
+        sb.AppendLine("umask 077");
+        sb.AppendLine("""
+            if [ "$(id -u)" -eq 0 ]; then
+              SUDO=""
+            elif command -v sudo >/dev/null 2>&1; then
+              if ! sudo -n true 2>/dev/null; then
+                echo "当前 SSH 帐户不是 root，且 sudo 需要输入密码。请改用 root 或免密码 sudo 帐户后重试。" >&2
+                exit 10
+              fi
+              SUDO="sudo -n"
+            else
+              echo "需要 root 或免密码 sudo 权限以更新远程代理配置。" >&2
+              exit 10
+            fi
+            BIN="/usr/local/lib/remoteflow-hy2/sing-box"
+            CONF_DIR="/etc/remoteflow-hy2"
+            $SUDO test -x "$BIN" || { echo "远程服务器上未找到已安装的代理服务端，请先执行部署。" >&2; exit 21; }
+            TMP_CFG=$(mktemp)
+            trap 'rm -f "$TMP_CFG"' EXIT
+            cat > "$TMP_CFG" <<'EOF_RF_CFG'
+            """);
+        sb.AppendLine(updatedConfigJson);
+        sb.AppendLine("""
+            EOF_RF_CFG
+            $SUDO "$BIN" check -c "$TMP_CFG"
+            $SUDO install -m 0600 "$TMP_CFG" "$CONF_DIR/config.json"
+            $SUDO systemctl restart remoteflow-hy2.service
+            """);
+        return ToUnixLf(sb.ToString());
+    }
+
+    private static string ExtractSniFromCertOrHost(string certPem, string serverHost)
+    {
+        try
+        {
+            using var cert = X509Certificate2.CreateFromPem(certPem);
+            var cn = cert.GetNameInfo(X509NameType.SimpleName, forIssuer: false)?.Trim();
+            if (!string.IsNullOrEmpty(cn) && !IPAddress.TryParse(cn, out _))
+                return cn;
+        }
+        catch { /* 忽略证书解析异常，回退默认 SNI */ }
+
+        return IPAddress.TryParse(serverHost, out _) ? "remoteflow.internal" : SanitizeHost(serverHost);
+    }
+
+    internal static string GetDefaultDeviceUserName()
+    {
+        var raw = (Environment.MachineName ?? string.Empty).Trim();
+        var clean = new string(raw.Where(c => !char.IsControl(c)).ToArray()).Trim();
+        if (string.IsNullOrEmpty(clean)) return "device";
+        return clean.Length > 28 ? clean[..28] : clean;
+    }
+
+    internal static string AllocateUniqueDeviceUserName(IReadOnlyList<RemoteProxyUser> existing, string baseName)
+    {
+        var seed = NormalizeUserName(baseName);
+        if (!existing.Any(u => string.Equals(u.Name, seed, StringComparison.OrdinalIgnoreCase)))
+            return seed;
+        var prefix = seed.Length > 28 ? seed[..28] : seed;
+        for (int i = 2; i < 1000; i++)
+        {
+            var candidate = $"{prefix}-{i.ToString(CultureInfo.InvariantCulture)}";
+            if (!existing.Any(u => string.Equals(u.Name, candidate, StringComparison.OrdinalIgnoreCase)))
+                return candidate;
+        }
+        return $"{prefix}-{Guid.NewGuid().ToString("N")[..4]}";
+    }
+
+    internal static string BuildServerConfigJson(
+        AccelerationDeployOptions options,
+        string password,
+        string? obfsPassword,
+        string initialUserName = "default")
+    {
+        var userName = NormalizeUserName(initialUserName);
         var inbound = new Dictionary<string, object?>
         {
             ["type"] = "hysteria2",
             ["tag"] = "hy2-in",
             ["listen"] = "::",
             ["listen_port"] = options.ListenPort,
-            ["users"] = new[] { new { password } },
+            ["users"] = new[] { new { name = userName, password } },
             ["tls"] = new
             {
                 enabled = true,
@@ -152,8 +724,24 @@ public sealed class SshAccelerationDeployer(
         return JsonSerializer.Serialize(new
         {
             log = new { level = "warn" },
+            experimental = new
+            {
+                clash_api = new
+                {
+                    external_controller = LoopbackClashController,
+                    secret = GenerateSecret(),
+                },
+            },
             inbounds = new[] { inbound },
             outbounds = new[] { new { type = "direct", tag = "direct" } },
+            route = new
+            {
+                rules = new[]
+                {
+                    new { auth_user = new[] { userName }, action = "route", outbound = "direct" },
+                },
+                final = "direct",
+            },
         });
     }
 
@@ -236,12 +824,12 @@ public sealed class SshAccelerationDeployer(
               SUDO=""
             elif command -v sudo >/dev/null 2>&1; then
               if ! sudo -n true 2>/dev/null; then
-                echo "当前 SSH 账号不是 root，且 sudo 需要输入密码；请改用 root 或免密 sudo 账号后重试。" >&2
+                echo "当前 SSH 帐户不是 root，且 sudo 需要输入密码。请改用 root 或免密码 sudo 帐户后重试。" >&2
                 exit 10
               fi
               SUDO="sudo -n"
             else
-              echo "需要 root 或免密 sudo 权限以安装系统服务与 BBR 参数。" >&2
+              echo "需要 root 或免密码 sudo 权限以安装系统服务与 BBR 参数。" >&2
               exit 10
             fi
             command -v openssl >/dev/null 2>&1 || { echo "缺少 openssl，请先安装。" >&2; exit 11; }
@@ -356,7 +944,7 @@ public sealed class SshAccelerationDeployer(
         elif command -v sudo >/dev/null 2>&1; then
           SUDO="sudo -n"
         else
-          echo "需要 root 或免密 sudo 权限以卸载服务。" >&2
+          echo "需要 root 或免密码 sudo 权限以卸载服务。" >&2
           exit 10
         fi
         if command -v systemctl >/dev/null 2>&1; then

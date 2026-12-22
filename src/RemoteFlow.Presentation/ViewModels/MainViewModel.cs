@@ -277,6 +277,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         NavigateTo(NavigationPage.Settings);
     }
 
+    [RelayCommand]
+    private Task OpenAccelerationStatusAsync()
+        => _settingsPage.OpenAccelerationStatusFromBarAsync(OpenAccelerationSettings);
+
     public HomePageViewModel HomePage { get; }
 
     /// <summary>应用内更新；没有更新实现的平台为 null。状态栏的「有新版本」提示绑定它。</summary>

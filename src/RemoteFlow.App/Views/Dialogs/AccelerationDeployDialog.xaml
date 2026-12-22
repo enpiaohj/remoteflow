@@ -38,7 +38,7 @@
                            TextWrapping="Wrap"
                            Margin="0,12,0,0" />
 
-                <TextBlock Text="服务器 UDP 端口（默认读取「设置」中的值）"
+                <TextBlock Text="服务器 UDP 端口（默认读取“设置”中的值）"
                            Style="{StaticResource Text.Caption}"
                            Margin="0,16,0,6" />
                 <TextBox x:Name="PortInput"

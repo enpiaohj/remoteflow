@@ -1,6 +1,7 @@
 using System.Text.Json;
 using RemoteFlow.Core.Abstractions;
 using RemoteFlow.Core.Cloud;
+using RemoteFlow.Core.Models;
 
 namespace RemoteFlow.Infrastructure.Sync;
 
@@ -12,7 +13,8 @@ public sealed class SyncEntityLabeler(
     IConnectionRepository connections,
     ICredentialRepository credentials,
     IGroupRepository groups,
-    ITagRepository tags)
+    ITagRepository tags,
+    AppSettings? settings = null)
 {
     /// <summary>实体类型的中文名（用于分组标题 / 冲突类型）。</summary>
     public static string TypeLabel(string entityType) => entityType switch
@@ -22,6 +24,7 @@ public sealed class SyncEntityLabeler(
         SyncEntityTypes.CredentialSecret => "密码",
         SyncEntityTypes.Group => "分组",
         SyncEntityTypes.Tag => "标签",
+        SyncEntityTypes.ProxyNode => "网络代理",
         _ => entityType,
     };
 
@@ -66,6 +69,12 @@ public sealed class SyncEntityLabeler(
                 return credential is null ? "（已删除凭据的密码）" : $"{credential.Name} 的密码";
             }
 
+            case SyncEntityTypes.ProxyNode:
+            {
+                var node = settings?.Acceleration.Nodes.FirstOrDefault(n => n.Id == id);
+                return node is null ? "（已删除的代理节点）" : $"{node.Name}（{node.ServerHost}:{node.ServerPort}）";
+            }
+
             default:
                 return id.ToString("D")[..8];
         }
@@ -89,6 +98,8 @@ public sealed class SyncEntityLabeler(
                     ? g.Name : null,
                 SyncEntityTypes.Tag => SyncSerializer.Deserialize<Core.Models.Tag>(plaintext) is var (_, t)
                     ? t.Name : null,
+                SyncEntityTypes.ProxyNode => SyncSerializer.Deserialize<Sources.ProxyNodeSyncSource.SyncedProxyNodePayload>(plaintext) is var (_, p)
+                    ? $"{p.Node.Name}（{p.Node.ServerHost}:{p.Node.ServerPort}）" : null,
                 _ => null,
             };
         }

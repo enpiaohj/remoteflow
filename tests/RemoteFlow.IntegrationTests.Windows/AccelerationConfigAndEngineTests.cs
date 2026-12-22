@@ -106,6 +106,41 @@ public sealed class AccelerationConfigAndEngineTests
     }
 
     [Fact]
+    public void Embedded_hy2_engine_validates_imported_uri_node_with_sha256_pin_only()
+    {
+        var (_, fp) = CreateSelfSignedPemAndFingerprint();
+        var uri = Hysteria2Uri.BuildShareUri("203.0.113.10", 8443, "shared-pass", "remoteflow.internal", fp, true, "obfs-pass", 50, 200, "Shared");
+        Assert.True(Hysteria2Uri.TryParse(uri, out var node, out var secret, out var err), err);
+        Assert.Equal(string.Empty, node!.CertificatePem);
+
+        var builder = new AccelerationConfigBuilder();
+        var json = builder.BuildClientConfig(node, secret!, AccelerationMode.SystemProxy, 10808, "localhost;127.*;<local>", [IPAddress.Parse("203.0.113.10")]);
+
+        var workspace = Hy2EngineInstallation.MaterializeForUser(allowCache: false);
+        try
+        {
+            var exe = Path.Combine(workspace, Hy2EngineInstallation.ImageName);
+            using var process = Process.Start(new ProcessStartInfo(exe, "check -c stdin")
+            {
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            })!;
+            process.StandardInput.Write(json);
+            process.StandardInput.Close();
+            var stderr = process.StandardError.ReadToEnd();
+            Assert.True(process.WaitForExit(10000), "remoteflow-hy2 check 超时");
+            Assert.True(process.ExitCode == 0, $"仅 pinSHA256 的导入节点校验失败：{stderr}");
+        }
+        finally
+        {
+            Hy2EngineInstallation.CleanupUserWorkspace(workspace);
+        }
+    }
+
+    [Fact]
     public async Task Embedded_hy2_engine_starts_proxies_bypassed_connect_and_stops_cleanly()
     {
         // 启动一个本地 TCP echo 服务用于验证代理端口与旁路直连完整链路。

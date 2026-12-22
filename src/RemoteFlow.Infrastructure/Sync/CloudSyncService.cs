@@ -274,7 +274,7 @@ public sealed class CloudSyncService(
         string[] order =
         [
             SyncEntityTypes.Connection, SyncEntityTypes.Credential, SyncEntityTypes.CredentialSecret,
-            SyncEntityTypes.Group, SyncEntityTypes.Tag,
+            SyncEntityTypes.Group, SyncEntityTypes.Tag, SyncEntityTypes.ProxyNode,
         ];
         return
         [

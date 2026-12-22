@@ -160,6 +160,7 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
         if (_acceleration is not null)
         {
             _acceleration.StateChanged += OnAccelerationStateChanged;
+            _acceleration.OnlineSummariesChanged += OnAccelerationOnlineSummariesChanged;
         }
     }
 
@@ -2052,7 +2053,11 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
     private void ClearSearch() => SearchText = string.Empty;
 
     [RelayCommand]
-    private async Task RefreshAsync() => await LoadAsync();
+    private async Task RefreshAsync()
+    {
+        await LoadAsync();
+        await RefreshAccelerationOnUserRefreshAsync();
+    }
 
     // ── 在线探测（连接工作台）────────────────────────────────────
 

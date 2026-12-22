@@ -1004,11 +1004,23 @@
                                             MaxWidth="560" HorizontalAlignment="Left">
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                         <Ellipse Width="10" Height="10" VerticalAlignment="Center" Margin="0,0,9,0"
-                                                 Fill="{Binding AccelerationStatusBrushKey, Converter={StaticResource KeyToBrush}}" />
+                                                 Fill="{Binding HeroStatusBrushKey, Converter={StaticResource KeyToBrush}}" />
                                         <TextBlock Text="{Binding AccelerationStatusText}" Style="{StaticResource Text.SectionTitle}" TextWrapping="Wrap" VerticalAlignment="Center" />
                                     </StackPanel>
                                     <TextBlock Text="{Binding AccelerationTargetDisplay}"
                                                Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="19,4,0,0" />
+                                    <!-- 本地未开启但当前选中的管理员主机有其他成员在线时，给出清晰的蓝色提示与一键入口 -->
+                                    <StackPanel Orientation="Horizontal" Margin="19,6,0,0" VerticalAlignment="Center"
+                                                Visibility="{Binding ShowSelectedNodeRemoteOnline, Converter={StaticResource BoolToVisibility}}">
+                                        <Ellipse Width="6" Height="6" VerticalAlignment="Center" Margin="0,0,6,0"
+                                                 Fill="{DynamicResource Brand.Default}" />
+                                        <TextBlock Text="{Binding SelectedNodeRemoteOnlineText}" Style="{StaticResource Text.Caption}"
+                                                   Foreground="{DynamicResource Brand.Default}" VerticalAlignment="Center" />
+                                        <Button Style="{StaticResource Text.StatLink}" Content="查看在线用户…" FontSize="12" Margin="10,0,0,0"
+                                                VerticalAlignment="Center"
+                                                IsEnabled="{Binding IsAccelerationBusy, Converter={StaticResource InverseBool}}"
+                                                Command="{Binding OpenSelectedNodeOnlineUsersCommand}" />
+                                    </StackPanel>
                                     <ProgressBar IsIndeterminate="True" Height="2" Margin="19,10,0,0" MaxWidth="320" HorizontalAlignment="Left"
                                                  Foreground="{DynamicResource Brand.Default}" Background="{DynamicResource Bg.Subtle}" BorderThickness="0"
                                                  Visibility="{Binding IsAccelerationTransitioning, Converter={StaticResource BoolToVisibility}}" />
@@ -1017,8 +1029,12 @@
                                         <Button Style="{StaticResource Text.StatLink}" Content="测试连接" FontSize="12" Margin="0,0,14,0"
                                                 IsEnabled="{Binding IsAccelerationBusy, Converter={StaticResource InverseBool}}"
                                                 Command="{Binding TestAccelerationCommand}" />
-                                        <Button Style="{StaticResource Text.StatLink}" Content="复制 PowerShell 代理命令" FontSize="12"
+                                        <Button Style="{StaticResource Text.StatLink}" Content="复制 PowerShell 代理命令" FontSize="12" Margin="0,0,14,0"
                                                 Command="{Binding CopyAccelerationEnvCommand}" />
+                                        <Button Style="{StaticResource Text.StatLink}" Content="查看在线用户…" FontSize="12"
+                                                Visibility="{Binding ShowActiveAdminOnlineLink, Converter={StaticResource BoolToVisibility}}"
+                                                IsEnabled="{Binding IsAccelerationBusy, Converter={StaticResource InverseBool}}"
+                                                Command="{Binding OpenSelectedNodeOnlineUsersCommand}" />
                                     </StackPanel>
                                 </StackPanel>
                                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
@@ -1043,11 +1059,11 @@
                                 <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,24,0"
                                             MaxWidth="560" HorizontalAlignment="Left">
                                     <TextBlock Text="当前节点" Style="{StaticResource Text.Body}" />
-                                    <TextBlock Text="固定自签名证书指纹，私网与裸 IP 均可直接使用。" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                    <TextBlock Text="固定证书 SHA-256 指纹；支持导入他人共享的 hysteria2:// 链接，无需 SSH 权限。" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" Margin="0,2,0,0" />
                                 </StackPanel>
                                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"
                                             Visibility="{Binding HasAccelerationNodes, Converter={StaticResource BoolToVisibility}}">
-                                    <ComboBox Width="260" Style="{StaticResource Input.ComboBox}" VerticalAlignment="Center"
+                                    <ComboBox Width="220" Style="{StaticResource Input.ComboBox}" VerticalAlignment="Center"
                                               ItemsSource="{Binding AccelerationNodes}"
                                               SelectedItem="{Binding SelectedAccelerationNode}"
                                               AutomationProperties.Name="当前节点">
@@ -1065,19 +1081,33 @@
                                             </DataTemplate>
                                         </ComboBox.ItemTemplate>
                                     </ComboBox>
-                                    <Button Style="{StaticResource Button.Secondary}" Content="删除" Margin="8,0,0,0" VerticalAlignment="Center"
+                                    <Button Style="{StaticResource Button.Secondary}" Content="共享" Margin="8,0,0,0" VerticalAlignment="Center"
+                                            ToolTip="复制当前节点的 hysteria2:// 共享链接供其他设备导入"
+                                            IsEnabled="{Binding IsAccelerationBusy, Converter={StaticResource InverseBool}}"
+                                            Command="{Binding ShareAccelerationNodeCommand}" />
+                                    <Button Style="{StaticResource Button.Secondary}" Content="导入…" Margin="6,0,0,0" VerticalAlignment="Center"
+                                            ToolTip="粘贴 hysteria2:// 共享链接导入节点（无需 SSH 权限）"
+                                            IsEnabled="{Binding IsAccelerationBusy, Converter={StaticResource InverseBool}}"
+                                            Command="{Binding ImportAccelerationNodeCommand}" />
+                                    <Button Style="{StaticResource Button.Secondary}" Content="删除" Margin="6,0,0,0" VerticalAlignment="Center"
                                             IsEnabled="{Binding IsAccelerationBusy, Converter={StaticResource InverseBool}}"
                                             Command="{Binding DeleteAccelerationNodeCommand}" />
                                 </StackPanel>
-                                <Border Grid.Column="1" VerticalAlignment="Center" Padding="12,6" CornerRadius="6"
-                                        Background="{DynamicResource Bg.Subtle}"
-                                        Visibility="{Binding HasNoAccelerationNodes, Converter={StaticResource BoolToVisibility}}">
-                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                        <Ellipse Width="6" Height="6" Fill="{DynamicResource Status.Idle}" Margin="0,0,7,0" VerticalAlignment="Center" />
-                                        <TextBlock Text="暂无已部署节点" Style="{StaticResource Text.Caption}"
-                                                   Foreground="{DynamicResource Text.Secondary}" VerticalAlignment="Center" />
-                                    </StackPanel>
-                                </Border>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"
+                                            Visibility="{Binding HasNoAccelerationNodes, Converter={StaticResource BoolToVisibility}}">
+                                    <Border VerticalAlignment="Center" Padding="12,6" CornerRadius="6"
+                                            Background="{DynamicResource Bg.Subtle}">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Ellipse Width="6" Height="6" Fill="{DynamicResource Status.Idle}" Margin="0,0,7,0" VerticalAlignment="Center" />
+                                            <TextBlock Text="暂无代理节点" Style="{StaticResource Text.Caption}"
+                                                       Foreground="{DynamicResource Text.Secondary}" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                    </Border>
+                                    <Button Style="{StaticResource Button.Secondary}" Content="导入链接…" Margin="8,0,0,0" VerticalAlignment="Center"
+                                            ToolTip="粘贴 hysteria2:// 共享链接导入节点（无需 SSH 权限）"
+                                            IsEnabled="{Binding IsAccelerationBusy, Converter={StaticResource InverseBool}}"
+                                            Command="{Binding ImportAccelerationNodeCommand}" />
+                                </StackPanel>
                             </Grid>
                         </StackPanel>
                     </Border>
@@ -1213,20 +1243,55 @@
 
                             <Border Style="{StaticResource Surface.Divider}" Margin="0,16,0,14" />
 
-                            <DockPanel LastChildFill="False">
-                                <Button DockPanel.Dock="Left" Style="{StaticResource Button.Primary}" Content="部署"
-                                        Margin="0,0,10,0" VerticalAlignment="Center"
-                                        IsEnabled="{Binding IsAccelerationBusy, Converter={StaticResource InverseBool}}"
-                                        Command="{Binding DeployRemoteAccelerationCommand}" />
-                                <Button DockPanel.Dock="Left" Style="{StaticResource Button.Secondary}" Content="检查环境"
-                                        VerticalAlignment="Center"
-                                        IsEnabled="{Binding IsAccelerationBusy, Converter={StaticResource InverseBool}}"
-                                        Command="{Binding ProbeRemoteBbrCommand}" />
-                                <Button DockPanel.Dock="Right" Style="{StaticResource Button.Secondary}" Content="卸载服务"
-                                        Foreground="{DynamicResource Status.Danger}" VerticalAlignment="Center"
-                                        IsEnabled="{Binding IsAccelerationBusy, Converter={StaticResource InverseBool}}"
-                                        Command="{Binding UninstallRemoteAccelerationCommand}" />
-                            </DockPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <WrapPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <!-- 检测到远程已部署服务且本地未接入时，主按钮自动切换为“接入现有服务”，防止误重复部署 -->
+                                    <Button Style="{StaticResource Button.Primary}" Content="接入现有服务"
+                                            ToolTip="读取该服务器现有的代理配置与证书并导入本地，不重置密钥，也不影响其他设备"
+                                            Margin="0,0,8,4" VerticalAlignment="Center"
+                                            Visibility="{Binding ShowAdoptAsPrimary, Converter={StaticResource BoolToVisibility}}"
+                                            IsEnabled="{Binding IsAccelerationBusy, Converter={StaticResource InverseBool}}"
+                                            Command="{Binding AdoptRemoteAccelerationCommand}" />
+                                    <Button Style="{StaticResource Button.Primary}" Content="{Binding DeployButtonLabel}"
+                                            Margin="0,0,8,4" VerticalAlignment="Center"
+                                            Visibility="{Binding ShowDeployAsPrimary, Converter={StaticResource BoolToVisibility}}"
+                                            IsEnabled="{Binding IsAccelerationBusy, Converter={StaticResource InverseBool}}"
+                                            Command="{Binding DeployRemoteAccelerationCommand}" />
+                                    <Button Style="{StaticResource Button.Secondary}" Content="接入现有服务"
+                                            ToolTip="读取该服务器现有的代理配置与证书并导入本地，不重置密钥，也不影响其他设备"
+                                            Margin="0,0,8,4" VerticalAlignment="Center"
+                                            Visibility="{Binding ShowDeployAsPrimary, Converter={StaticResource BoolToVisibility}}"
+                                            IsEnabled="{Binding IsAccelerationBusy, Converter={StaticResource InverseBool}}"
+                                            Command="{Binding AdoptRemoteAccelerationCommand}" />
+                                    <Button Style="{StaticResource Button.Secondary}" Content="管理用户…"
+                                            ToolTip="查看在线用户并为多名成员分配独立密钥与专属共享链接"
+                                            Margin="0,0,8,4" VerticalAlignment="Center"
+                                            IsEnabled="{Binding IsAccelerationBusy, Converter={StaticResource InverseBool}}"
+                                            Command="{Binding ManageRemoteUsersCommand}" />
+                                    <Button Style="{StaticResource Button.Secondary}" Content="检查环境"
+                                            Margin="0,0,8,4" VerticalAlignment="Center"
+                                            IsEnabled="{Binding IsAccelerationBusy, Converter={StaticResource InverseBool}}"
+                                            Command="{Binding ProbeRemoteBbrCommand}" />
+                                </WrapPanel>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button Style="{StaticResource Button.Secondary}" Content="卸载服务"
+                                            Foreground="{DynamicResource Status.Danger}" Margin="12,0,0,4" VerticalAlignment="Center"
+                                            ToolTip="仅管理员设备可卸载远程代理服务"
+                                            Visibility="{Binding CanUninstallSelectedRemote, Converter={StaticResource BoolToVisibility}}"
+                                            IsEnabled="{Binding IsAccelerationBusy, Converter={StaticResource InverseBool}}"
+                                            Command="{Binding UninstallRemoteAccelerationCommand}" />
+                                    <Button Style="{StaticResource Button.Secondary}" Content="移除本设备"
+                                            Foreground="{DynamicResource Status.Danger}" Margin="12,0,0,4" VerticalAlignment="Center"
+                                            ToolTip="仅从远程服务移除当前设备并清理本地节点，不影响管理员及其他设备"
+                                            Visibility="{Binding CanRemoveSelfFromSelectedRemote, Converter={StaticResource BoolToVisibility}}"
+                                            IsEnabled="{Binding IsAccelerationBusy, Converter={StaticResource InverseBool}}"
+                                            Command="{Binding RemoveSelfFromSelectedRemoteCommand}" />
+                                </StackPanel>
+                            </Grid>
                         </StackPanel>
                     </Border>
 

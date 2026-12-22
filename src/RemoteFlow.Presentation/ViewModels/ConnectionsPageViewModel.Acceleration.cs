@@ -53,11 +53,22 @@ public sealed partial class ConnectionsPageViewModel
         if (node is not null && _acceleration.LastErrorNodeId == node.Id && _acceleration.State == AccelerationState.Error)
             return ("Status.Danger", _acceleration.LastError ?? "代理错误");
         if (node is not null)
+        {
+            var summary = node.IsAdmin != false ? _acceleration.GetRemoteOnlineSummary(row.Profile.Id) : null;
+            if (summary is { HasOnlineUsers: true })
+                return ("Brand.Default", $"远程在线 {summary.OnlineUserCount}/{summary.AuthorizedUserCount} · UDP {node.ServerPort}");
             return ("Status.Idle", $"已部署 · UDP {node.ServerPort}");
+        }
         return ("Status.Idle", "未部署");
     }
 
     private void OnAccelerationStateChanged(object? sender, AccelerationStateChangedEventArgs e)
+    {
+        if (_ui.IsOnUiThread) ApplyAccelerationRowState();
+        else _ui.Post(ApplyAccelerationRowState);
+    }
+
+    private void OnAccelerationOnlineSummariesChanged(object? sender, EventArgs e)
     {
         if (_ui.IsOnUiThread) ApplyAccelerationRowState();
         else _ui.Post(ApplyAccelerationRowState);
@@ -78,45 +89,138 @@ public sealed partial class ConnectionsPageViewModel
             {
                 item.HasAccelerationState = false;
                 item.IsAccelerationTransitioning = false;
+                item.IsAccelerationRunning = false;
+                item.AccelerationStatusTitle = string.Empty;
+                item.AccelerationSummaryText = string.Empty;
                 continue;
             }
 
             var node = _acceleration.FindNodeForSshProfile(item.Profile.Id);
+            var isAdmin = node is null || node.IsAdmin != false;
+            var summary = node is { IsAdmin: not false } ? _acceleration.GetRemoteOnlineSummary(item.Profile.Id) : null;
+            item.IsAccelerationAdmin = isAdmin;
+
             if (activeProfileId is { } activeId && item.Profile.Id == activeId)
             {
                 item.HasAccelerationState = true;
                 item.IsAccelerationTransitioning = state is AccelerationState.Starting or AccelerationState.Stopping;
+                item.IsAccelerationRunning = state == AccelerationState.Active;
                 item.AccelerationBrushKey = state == AccelerationState.Active ? "Status.Success" : "Status.Warning";
+                item.AccelerationStatusTitle = state switch
+                {
+                    AccelerationState.Starting => "正在启动…",
+                    AccelerationState.Stopping => "正在停止…",
+                    _ => "正在运行",
+                };
+                item.AccelerationSummaryText = state switch
+                {
+                    AccelerationState.Starting => _acceleration.ProgressMessage ?? "正在启动系统代理…",
+                    AccelerationState.Stopping => _acceleration.ProgressMessage ?? "正在停止并恢复代理设置…",
+                    _ => BuildActiveDetailSummary(node, _acceleration.LocalMixedPort, summary),
+                };
                 item.AccelerationTooltip = state switch
                 {
                     AccelerationState.Starting => _acceleration.ProgressMessage ?? "正在启动代理…",
                     AccelerationState.Stopping => _acceleration.ProgressMessage ?? "正在停止代理…",
-                    _ => _acceleration.LocalMixedPort is { } port
-                        ? $"正在运行：{modeLabel} (127.0.0.1:{port})"
-                        : $"正在运行：{modeLabel}",
+                    _ => BuildActiveRowTooltip(modeLabel, _acceleration.LocalMixedPort, summary) + "\n单击停止网络代理",
                 };
             }
             else if (node is not null && errorNodeId == node.Id)
             {
                 item.HasAccelerationState = true;
                 item.IsAccelerationTransitioning = false;
+                item.IsAccelerationRunning = false;
                 item.AccelerationBrushKey = "Status.Danger";
-                item.AccelerationTooltip = _acceleration.LastError ?? "代理错误";
+                item.AccelerationStatusTitle = "代理错误";
+                item.AccelerationSummaryText = _acceleration.LastError ?? "请重试启动或检查远程端口与防火墙。";
+                item.AccelerationTooltip = (_acceleration.LastError ?? "代理错误") + "\n单击重试启动网络代理";
+            }
+            else if (node is not null && summary is { HasOnlineUsers: true })
+            {
+                item.HasAccelerationState = true;
+                item.IsAccelerationTransitioning = false;
+                item.IsAccelerationRunning = false;
+                item.AccelerationBrushKey = "Brand.Default";
+                item.AccelerationStatusTitle = $"远程在线 {summary.OnlineUserCount}/{summary.AuthorizedUserCount}";
+                item.AccelerationSummaryText = BuildRemoteOnlineDetailSummary(node, summary);
+                item.AccelerationTooltip = BuildRemoteOnlineTooltip(node, summary) + "\n单击启动网络代理";
             }
             else if (node is not null)
             {
                 item.HasAccelerationState = true;
                 item.IsAccelerationTransitioning = false;
+                item.IsAccelerationRunning = false;
                 item.AccelerationBrushKey = "Status.Idle";
-                item.AccelerationTooltip = $"已部署 Hysteria2 代理服务（UDP {node.ServerPort}，已关闭）";
+                var acct = string.IsNullOrWhiteSpace(node.AccountName) ? string.Empty : $" · 帐户 {node.AccountName}";
+                var onlineNote = summary is { MonitoringEnabled: true }
+                    ? $" · 在线 0/{summary.AuthorizedUserCount}"
+                    : string.Empty;
+                item.AccelerationStatusTitle = "已关闭";
+                item.AccelerationSummaryText = $"UDP {node.ServerPort}{acct}{onlineNote}";
+                item.AccelerationTooltip = $"已部署 Hysteria2 代理服务（UDP {node.ServerPort}{acct}{onlineNote}，本地未开启）\n单击启动网络代理";
             }
             else
             {
                 item.HasAccelerationState = false;
                 item.IsAccelerationTransitioning = false;
+                item.IsAccelerationRunning = false;
+                item.AccelerationStatusTitle = string.Empty;
+                item.AccelerationSummaryText = string.Empty;
                 item.AccelerationTooltip = string.Empty;
             }
+            item.NotifyAccelerationToggleSynced();
         }
+    }
+
+    private static string BuildActiveDetailSummary(AccelerationNode? node, int? localPort, RemoteProxyOnlineSummary? summary)
+    {
+        var head = node is not null && localPort is { } port
+            ? $"UDP {node.ServerPort} → 127.0.0.1:{port}"
+            : localPort is { } p ? $"127.0.0.1:{p}（系统代理）" : "系统代理运行中";
+        if (summary is { MonitoringEnabled: true })
+            return $"{head} · 在线 {summary.OnlineUserCount}/{summary.AuthorizedUserCount}";
+        return head;
+    }
+
+    private static string BuildRemoteOnlineDetailSummary(AccelerationNode node, RemoteProxyOnlineSummary summary)
+    {
+        var names = string.Join("、", summary.OnlineUsers.Take(2).Select(u => u.Name));
+        var more = summary.OnlineUsers.Count > 2 ? $" 等 {summary.OnlineUsers.Count} 人" : string.Empty;
+        return $"UDP {node.ServerPort} · {names}{more}（{summary.TotalActiveConnections} 条连接）";
+    }
+
+    private static string BuildActiveRowTooltip(string modeLabel, int? localPort, RemoteProxyOnlineSummary? summary)
+    {
+        var head = localPort is { } port
+            ? $"正在运行：{modeLabel} (127.0.0.1:{port})"
+            : $"正在运行：{modeLabel}";
+        if (summary is not { MonitoringEnabled: true })
+            return head;
+
+        var lines = new List<string> { head, $"在线用户：{summary.OnlineUserCount}/{summary.AuthorizedUserCount}" };
+        AppendOnlineUsers(lines, summary);
+        return string.Join('\n', lines);
+    }
+
+    private static string BuildRemoteOnlineTooltip(AccelerationNode node, RemoteProxyOnlineSummary summary)
+    {
+        var lines = new List<string>
+        {
+            $"本地未开启 · 远程在线 {summary.OnlineUserCount}/{summary.AuthorizedUserCount}（UDP {node.ServerPort}）",
+        };
+        AppendOnlineUsers(lines, summary);
+        return string.Join('\n', lines);
+    }
+
+    private static void AppendOnlineUsers(List<string> lines, RemoteProxyOnlineSummary summary)
+    {
+        const int maxVisible = 6;
+        foreach (var u in summary.OnlineUsers.Take(maxVisible))
+        {
+            lines.Add($"• {u.Name} · {u.ActiveConnections} 条连接 · {ProxyUsersDialogViewModel.FormatBytes(u.UploadBytes + u.DownloadBytes)}");
+        }
+        if (summary.OnlineUsers.Count > maxVisible)
+            lines.Add($"• 另有 {summary.OnlineUsers.Count - maxVisible} 位在线用户…");
     }
 
     [RelayCommand]
@@ -125,6 +229,32 @@ public sealed partial class ConnectionsPageViewModel
     [RelayCommand]
     private async Task StartAccelerationProxyAsync(ConnectionItemViewModel? row)
         => await StartAccelerationForRowAsync(row, AccelerationMode.SystemProxy);
+
+    /// <summary>单击列表行代理图标或属性面板开关：本机正在运行该主机代理则停止，否则立即启动（自动切换其他运行中节点）。</summary>
+    [RelayCommand]
+    private async Task ToggleAccelerationForRowAsync(ConnectionItemViewModel? row)
+    {
+        if (_acceleration is null || row is null || row.Profile.Protocol != ProtocolType.Ssh)
+            return;
+        if (IsAccelerationBusy)
+        {
+            row.NotifyAccelerationToggleSynced();
+            return;
+        }
+
+        try
+        {
+            if (IsAccelerationTarget(row))
+                await StopAccelerationForRowAsync();
+            else
+                await StartAccelerationForRowAsync(row, AccelerationMode.SystemProxy);
+        }
+        finally
+        {
+            ApplyAccelerationRowState();
+            row.NotifyAccelerationToggleSynced();
+        }
+    }
 
     private async Task StartAccelerationForRowAsync(ConnectionItemViewModel? row, AccelerationMode mode)
     {
@@ -263,6 +393,46 @@ public sealed partial class ConnectionsPageViewModel
             }
             else
             {
+                // 首次在本机部署时，先轻量探测远端是否已装过服务，避免在第二台电脑上误覆盖密钥把第一台踢下线。
+                if (existing is null)
+                {
+                    RemoteBbrStatus? probed = null;
+                    try { probed = await _acceleration.ProbeRemoteAsync(row.Profile, credential); }
+                    catch (Exception probeEx) when (probeEx.Message.Contains("Windows", StringComparison.OrdinalIgnoreCase))
+                    {
+                        await _dialogs.ShowMessageAsync("不支持的目标系统", probeEx.Message, DialogKind.Error);
+                        return;
+                    }
+                    catch (Exception) { }
+
+                    if (probed?.ServiceInstalled == true)
+                    {
+                        var detectedPort = probed.ServicePort is > 0 ? $"UDP {probed.ServicePort}" : "现有端口";
+                        var adopt = await _dialogs.ConfirmAsync(
+                            "检测到远程已部署网络代理",
+                            $"“{row.Name}”({row.Host}) 上已安装网络代理服务（{detectedPort}）。\n\n" +
+                            "直接接入现有服务不会重置密钥，也不会影响其他已连接的设备。是否直接接入并启动？",
+                            "直接接入并启动",
+                            isDanger: false);
+                        if (!adopt) return;
+
+                        try
+                        {
+                            if (_acceleration.State is AccelerationState.Active or AccelerationState.Starting)
+                                await _acceleration.StopAsync();
+                            var adopted = await _acceleration.AdoptRemoteAsync(row.Profile, enteredCredential: credential);
+                            await _acceleration.StartAsync(adopted.Node.Id, AccelerationMode.SystemProxy);
+                            ApplyAccelerationRowState();
+                        }
+                        catch (Exception ex)
+                        {
+                            _logger.LogWarning(ex, "从右键菜单接入并启动已有网络代理失败");
+                            await _dialogs.ShowMessageAsync("接入失败", ex.Message, DialogKind.Error);
+                        }
+                        return;
+                    }
+                }
+
                 var chosenPort = await _dialogs.ConfirmDeployAccelerationAsync(
                     existing is null ? "部署并启动网络代理" : "重新部署并启动",
                     $"将在“{row.Name}”({row.Host}) 上安装或更新 Hysteria2 并启用 Linux BBR 优化，完成后立即启动。请确保网络安全组 (NSG) 或防火墙允许入站对应 UDP 端口。",
@@ -308,6 +478,160 @@ public sealed partial class ConnectionsPageViewModel
         var cmd = $"$env:HTTP_PROXY='socks5h://127.0.0.1:{port}'; $env:HTTPS_PROXY='socks5h://127.0.0.1:{port}'; $env:ALL_PROXY='socks5h://127.0.0.1:{port}'";
         await _dialogs.CopyToClipboardAsync(cmd);
         await _dialogs.ShowMessageAsync("已复制到剪贴板", $"已复制 PowerShell 代理环境变量命令。在已打开的终端中粘贴并运行即可生效：\n\n{cmd}", DialogKind.Info);
+    }
+
+    [RelayCommand]
+    private async Task AdoptAccelerationForRowAsync(ConnectionItemViewModel? row)
+    {
+        if (_acceleration is null || row is null || row.Profile.Protocol != ProtocolType.Ssh) return;
+        var (proceed, credential) = await ResolveAccelCredentialAsync(row.Profile);
+        if (!proceed) return;
+
+        using (credential)
+        {
+            try
+            {
+                if (_acceleration.State is AccelerationState.Active or AccelerationState.Starting)
+                    await _acceleration.StopAsync();
+                var adopted = await _acceleration.AdoptRemoteAsync(row.Profile, enteredCredential: credential);
+                await _acceleration.StartAsync(adopted.Node.Id, AccelerationMode.SystemProxy);
+                ApplyAccelerationRowState();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "从右键菜单接入已有网络代理服务失败");
+                await _dialogs.ShowMessageAsync("接入失败", ex.Message, DialogKind.Error);
+            }
+        }
+    }
+
+    [RelayCommand]
+    private async Task ShareAccelerationForRowAsync(ConnectionItemViewModel? row)
+    {
+        if (_acceleration is null || row is null) return;
+        var node = _acceleration.FindNodeForSshProfile(row.Profile.Id);
+        if (node is null)
+        {
+            await _dialogs.ShowMessageAsync("尚未配置", "本地尚未保存此服务器的代理节点，请先部署或接入现有服务。", DialogKind.Info);
+            return;
+        }
+        try
+        {
+            var uri = await _acceleration.ExportShareUriAsync(node.Id);
+            await _dialogs.CopyToClipboardAsync(uri);
+            await _dialogs.ShowMessageAsync(
+                "已复制共享链接",
+                $"已复制“{node.Name}”的 hysteria2:// 共享链接。\n\n其他设备可在“设置” > “网络代理”中单击“导入…”粘贴该链接并直接启用，无需服务器 SSH 权限。\n\n如需为每位成员分配独立密钥并可单独撤销，请使用“管理代理用户…”。",
+                DialogKind.Info);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "复制代理共享链接失败");
+            await _dialogs.ShowMessageAsync("共享失败", ex.Message, DialogKind.Error);
+        }
+    }
+
+    [RelayCommand]
+    private async Task ManageAccelerationUsersForRowAsync(ConnectionItemViewModel? row)
+    {
+        if (_acceleration is null || row is null || row.Profile.Protocol != ProtocolType.Ssh) return;
+        var (proceed, credential) = await ResolveAccelCredentialAsync(row.Profile);
+        if (!proceed) return;
+
+        using (credential)
+        {
+            var localNode = _acceleration.FindNodeForSshProfile(row.Profile.Id);
+            using var vm = new ProxyUsersDialogViewModel(
+                row.Profile,
+                ct => _acceleration.ListRemoteUsersAsync(row.Profile, credential, ct),
+                (userName, ct) => _acceleration.AddRemoteUserAsync(row.Profile, userName, credential, ct),
+                (userName, ct) => _acceleration.RemoveRemoteUserAsync(row.Profile, userName, credential, ct),
+                _dialogs,
+                currentAccountName: localNode?.AccountName,
+                matchesLocalPasswordAsync: localNode is null
+                    ? null
+                    : (pwd, ct) => _acceleration.MatchesLocalNodePasswordAsync(localNode.Id, pwd, ct),
+                onSelfRemovedAsync: localNode is null
+                    ? null
+                    : async () =>
+                    {
+                        await _acceleration.DeleteNodeAsync(localNode.Id);
+                        ApplyAccelerationRowState();
+                    },
+                enableMonitoringAsync: ct => _acceleration.EnableRemoteOnlineMonitoringAsync(row.Profile, credential, ct));
+            await _dialogs.ManageProxyUsersAsync(vm);
+        }
+    }
+
+    [RelayCommand]
+    private async Task RemoveSelfDeviceForRowAsync(ConnectionItemViewModel? row)
+    {
+        if (_acceleration is null || row is null || row.Profile.Protocol != ProtocolType.Ssh) return;
+        var localNode = _acceleration.FindNodeForSshProfile(row.Profile.Id);
+        if (localNode is null) return;
+
+        var deviceLabel = string.IsNullOrWhiteSpace(localNode.AccountName) ? localNode.Name : localNode.AccountName;
+        var ok = await _dialogs.ConfirmAsync(
+            "移除当前设备",
+            $"确定从“{row.Name}”上移除当前设备“{deviceLabel}”？移除后将立即停止本地网络代理并删除本地节点，不会影响管理员及其他设备。",
+            "移除本设备",
+            isDanger: true);
+        if (!ok) return;
+
+        try
+        {
+            var (proceed, credential) = await ResolveAccelCredentialAsync(row.Profile);
+            if (!proceed) return;
+            using (credential)
+            {
+                var removedRemotely = await _acceleration.RemoveSelfDeviceAsync(row.Profile, credential);
+                ApplyAccelerationRowState();
+                var msg = removedRemotely
+                    ? $"已移除当前设备“{deviceLabel}”并清理本地节点。"
+                    : "远程代理服务已不存在或当前设备已被移除，已停止本地代理并清理本地节点。";
+                await _dialogs.ShowMessageAsync("已移除", msg, DialogKind.Info);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "从右键菜单移除当前设备失败");
+            var forceLocal = await _dialogs.ConfirmAsync(
+                "远程移除未完成",
+                $"无法从远程服务器移除当前设备：{ex.Message}\n\n是否仅停止本地代理并删除本地保存的代理节点？",
+                "仅删除本地节点",
+                isDanger: true);
+            if (forceLocal)
+            {
+                await _acceleration.DeleteNodeAsync(localNode.Id);
+                ApplyAccelerationRowState();
+                await _dialogs.ShowMessageAsync("已清理", "已停止本地代理并清理本地节点。", DialogKind.Info);
+            }
+        }
+    }
+
+    internal async Task RefreshAccelerationOnUserRefreshAsync()
+    {
+        if (_acceleration is null) return;
+        try { await _acceleration.RefreshAsync(); }
+        catch (Exception ex) { _logger.LogWarning(ex, "刷新网络代理状态失败"); }
+        ApplyAccelerationRowState();
+
+        var sshProfiles = _allItems
+            .Where(i => i.Profile.Protocol == ProtocolType.Ssh)
+            .Select(i => i.Profile)
+            .ToList();
+        if (sshProfiles.Count > 0)
+        {
+            try
+            {
+                await _acceleration.RefreshRemoteStatesAsync(sshProfiles, includeNonAdminPresenceCheck: true);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "刷新远程代理状态失败");
+            }
+            ApplyAccelerationRowState();
+        }
     }
 
     [RelayCommand]

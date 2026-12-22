@@ -430,6 +430,7 @@ public partial class ConnectionsPage : UserControl
         }
 
         if (e.OriginalSource is DependencyObject source
+            && FindAncestor<System.Windows.Controls.Primitives.ButtonBase>(source) is null
             && FindAncestor<ListBoxItem>(source)?.DataContext is ConnectionItemViewModel item
             && ViewModel is { } viewModel)
         {
@@ -865,7 +866,9 @@ public partial class ConnectionsPage : UserControl
             ?? accelMenu.DataContext as ConnectionItemViewModel;
         if (row is null || row.Profile.Protocol != ProtocolType.Ssh) return;
 
-        var deployed = vm.GetLinkedAccelerationNode(row) is not null;
+        var linkedNode = vm.GetLinkedAccelerationNode(row);
+        var deployed = linkedNode is not null;
+        var isAdmin = linkedNode?.IsAdmin != false;
         var active = vm.IsAccelerationTarget(row);
         var busy = vm.IsAccelerationBusy;
         var (statusBrushKey, statusText) = vm.GetAccelerationStatusDisplay(row);
@@ -897,24 +900,38 @@ public partial class ConnectionsPage : UserControl
             Add("停止代理", "Ui.Disconnected", (_, _) => _ = vm.StopAccelerationForRowCommand.ExecuteAsync(null), !busy);
             Add("测试连接", "Ui.Connect", (_, _) => _ = vm.TestAccelerationForRowCommand.ExecuteAsync(null), !busy);
             Add("复制 PowerShell 代理命令", "Ui.Copy", (_, _) => _ = vm.CopyAccelerationEnvCommand.ExecuteAsync(null), !busy);
+            Add("复制共享链接", "Ui.Copy", (_, _) => _ = vm.ShareAccelerationForRowCommand.ExecuteAsync(row), !busy);
             accelMenu.Items.Add(new Separator());
         }
         else if (deployed)
         {
             Add("启动代理", "Ui.Proxy", (_, _) => _ = vm.StartAccelerationProxyCommand.ExecuteAsync(row), !busy);
+            Add("复制共享链接", "Ui.Copy", (_, _) => _ = vm.ShareAccelerationForRowCommand.ExecuteAsync(row), !busy);
+            accelMenu.Items.Add(new Separator());
+        }
+        else
+        {
+            Add("启用网络代理…", "Ui.Proxy", (_, _) => _ = vm.DeployAccelerationForRowCommand.ExecuteAsync(row), !busy);
+            Add("接入现有服务并启动", "Ui.Connect", (_, _) => _ = vm.AdoptAccelerationForRowCommand.ExecuteAsync(row), !busy);
             accelMenu.Items.Add(new Separator());
         }
 
+        Add("管理代理用户与在线状态…", "Ui.Edit", (_, _) => _ = vm.ManageAccelerationUsersForRowCommand.ExecuteAsync(row), !busy);
         Add("检查远程环境与 BBR", "Ui.Pending", (_, _) => _ = vm.ProbeAccelerationForRowCommand.ExecuteAsync(row), !busy);
-        Add(deployed ? "重新部署或更新…" : "部署并启动…", "Ui.Add", (_, _) => _ = vm.DeployAccelerationForRowCommand.ExecuteAsync(row), !busy);
-        if (deployed)
+        if (deployed && isAdmin)
+        {
+            Add("重新部署或更新…", "Ui.Add", (_, _) => _ = vm.DeployAccelerationForRowCommand.ExecuteAsync(row), !busy);
             Add("更改端口并重新部署…", "Ui.Edit", (_, _) => _ = vm.ChangePortAndRedeployCommand.ExecuteAsync(row), !busy);
+        }
         Add("网络代理设置…", "Ui.Settings", (_, _) => vm.OpenAccelerationSettingsCommand.Execute(null));
 
         if (deployed)
         {
             accelMenu.Items.Add(new Separator());
-            Add("卸载远程服务…", "Ui.Delete", (_, _) => _ = vm.UninstallAccelerationForRowCommand.ExecuteAsync(row), !busy, isDanger: true);
+            if (isAdmin)
+                Add("卸载远程服务…", "Ui.Delete", (_, _) => _ = vm.UninstallAccelerationForRowCommand.ExecuteAsync(row), !busy, isDanger: true);
+            else
+                Add("移除本设备…", "Ui.Delete", (_, _) => _ = vm.RemoveSelfDeviceForRowCommand.ExecuteAsync(row), !busy, isDanger: true);
         }
     }
 

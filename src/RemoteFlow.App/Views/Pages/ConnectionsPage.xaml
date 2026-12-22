@@ -246,37 +246,62 @@
                     <ContentControl Content="{Binding}" ContentTemplate="{StaticResource RouteBadge.Template}"
                                     Visibility="{Binding HasRoute, Converter={StaticResource BoolToVisibility}}"
                                     Margin="0,0,4,0" VerticalAlignment="Center" Focusable="False" />
-                    <!-- 加速通道状态图标（已部署=灰 / 过渡中=琥珀呼吸 / 运行中=绿 / 错误=红），替代文字徽标 -->
-                    <Grid Width="18" Height="18" VerticalAlignment="Center" Margin="0,0,4,0"
-                          Visibility="{Binding HasAccelerationState, Converter={StaticResource BoolToVisibility}}"
-                          ToolTip="{Binding AccelerationTooltip}">
-                        <Path Data="{StaticResource Ui.Proxy}" Width="14" Height="14" Stretch="Uniform"
-                              HorizontalAlignment="Center" VerticalAlignment="Center"
-                              Fill="{Binding AccelerationBrushKey, Converter={StaticResource KeyToBrush}}">
-                            <Path.Style>
-                                <Style TargetType="Path">
-                                    <Setter Property="Opacity" Value="0.92" />
-                                    <Style.Triggers>
-                                        <DataTrigger Binding="{Binding IsAccelerationTransitioning}" Value="True">
-                                            <DataTrigger.EnterActions>
-                                                <BeginStoryboard x:Name="AccelPulse">
-                                                    <Storyboard RepeatBehavior="Forever" AutoReverse="True">
-                                                        <DoubleAnimation Storyboard.TargetProperty="Opacity" From="1.0" To="0.3" Duration="0:0:0.65" />
-                                                    </Storyboard>
-                                                </BeginStoryboard>
-                                            </DataTrigger.EnterActions>
-                                            <DataTrigger.ExitActions>
-                                                <StopStoryboard BeginStoryboardName="AccelPulse" />
-                                            </DataTrigger.ExitActions>
-                                        </DataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </Path.Style>
-                        </Path>
-                        <Ellipse Width="6" Height="6" HorizontalAlignment="Right" VerticalAlignment="Bottom"
-                                 Fill="{Binding AccelerationBrushKey, Converter={StaticResource KeyToBrush}}"
-                                 Stroke="{DynamicResource Bg.Window}" StrokeThickness="1" />
-                    </Grid>
+                    <!-- 加速通道状态图标按钮（已部署=灰 / 远程在线=蓝 / 过渡中=琥珀呼吸 / 运行中=绿 / 错误=红）：单击直接启停 -->
+                    <Button Width="22" Height="22" VerticalAlignment="Center" Margin="0,0,2,0"
+                            Cursor="Hand" Focusable="False"
+                            Foreground="{DynamicResource Text.Primary}"
+                            Visibility="{Binding HasAccelerationState, Converter={StaticResource BoolToVisibility}}"
+                            IsEnabled="{Binding CanToggleAcceleration}"
+                            ToolTip="{Binding AccelerationTooltip}"
+                            AutomationProperties.Name="启用或停止网络代理"
+                            Command="{Binding DataContext.ToggleAccelerationForRowCommand, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                            CommandParameter="{Binding}">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border x:Name="Root" Background="Transparent" CornerRadius="5" Padding="2">
+                                    <Grid Width="18" Height="18" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <Path Data="{StaticResource Ui.Proxy}" Width="14" Height="14" Stretch="Uniform"
+                                              HorizontalAlignment="Center" VerticalAlignment="Center"
+                                              Fill="{Binding AccelerationBrushKey, Converter={StaticResource KeyToBrush}}">
+                                            <Path.Style>
+                                                <Style TargetType="Path">
+                                                    <Setter Property="Opacity" Value="0.92" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsAccelerationTransitioning}" Value="True">
+                                                            <DataTrigger.EnterActions>
+                                                                <BeginStoryboard x:Name="AccelPulse">
+                                                                    <Storyboard RepeatBehavior="Forever" AutoReverse="True">
+                                                                        <DoubleAnimation Storyboard.TargetProperty="Opacity" From="1.0" To="0.3" Duration="0:0:0.65" />
+                                                                    </Storyboard>
+                                                                </BeginStoryboard>
+                                                            </DataTrigger.EnterActions>
+                                                            <DataTrigger.ExitActions>
+                                                                <StopStoryboard BeginStoryboardName="AccelPulse" />
+                                                            </DataTrigger.ExitActions>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Path.Style>
+                                        </Path>
+                                        <Ellipse Width="6" Height="6" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                                 Fill="{Binding AccelerationBrushKey, Converter={StaticResource KeyToBrush}}"
+                                                 Stroke="{DynamicResource Bg.Window}" StrokeThickness="1" />
+                                    </Grid>
+                                </Border>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True">
+                                        <Setter TargetName="Root" Property="Background" Value="{DynamicResource Bg.Hover}" />
+                                    </Trigger>
+                                    <Trigger Property="IsPressed" Value="True">
+                                        <Setter TargetName="Root" Property="Background" Value="{DynamicResource Bg.Pressed}" />
+                                    </Trigger>
+                                    <Trigger Property="IsEnabled" Value="False">
+                                        <Setter TargetName="Root" Property="Opacity" Value="0.65" />
+                                    </Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Button.Template>
+                    </Button>
                 </StackPanel>
 
                 <TextBlock Grid.Column="2" Visibility="{DynamicResource ConnCol.HostVis}" Text="{Binding HostDisplay}" ToolTip="{Binding HostDisplay}" Style="{StaticResource Text.BodySecondary}"

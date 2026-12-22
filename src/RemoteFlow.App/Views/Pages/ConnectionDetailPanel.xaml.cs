@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using RemoteFlow.Presentation.ViewModels;
 
 namespace RemoteFlow.App.Views.Pages;
@@ -11,6 +12,31 @@ namespace RemoteFlow.App.Views.Pages;
 public partial class ConnectionDetailPanel : UserControl
 {
     public ConnectionDetailPanel() => InitializeComponent();
+
+    /// <summary>
+    /// 拦截代理开关的本地翻转，交由 ViewModel 异步启停后经 OneWay 绑定驱动视觉状态，
+    /// 避免 WPF CheckBox 本地写入 IsChecked 冲掉 OneWay 绑定或在启动失败时状态错位。
+    /// </summary>
+    private void OnProxySwitchPreviewClick(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is FrameworkElement { IsEnabled: true, DataContext: ConnectionItemViewModel item }
+            && DataContext is ConnectionsPageViewModel vm)
+        {
+            e.Handled = true;
+            vm.ToggleAccelerationForRowCommand.Execute(item);
+        }
+    }
+
+    private void OnProxySwitchPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key is Key.Space or Key.Enter
+            && sender is FrameworkElement { IsEnabled: true, DataContext: ConnectionItemViewModel item }
+            && DataContext is ConnectionsPageViewModel vm)
+        {
+            e.Handled = true;
+            vm.ToggleAccelerationForRowCommand.Execute(item);
+        }
+    }
 
     /// <summary>复制主机 / IP 到剪贴板。</summary>
     private void OnCopyHostClick(object sender, RoutedEventArgs e)

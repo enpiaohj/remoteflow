@@ -253,6 +253,87 @@
                           HorizontalScrollBarVisibility="Disabled">
                 <StackPanel Margin="20,18,20,24" DataContext="{Binding SelectedItem}">
 
+                    <!-- 网络代理精简卡片：仅在已部署代理服务的 SSH 主机上显示，提供一键开关与常用快捷入口 -->
+                    <Border Background="{DynamicResource Bg.Subtle}"
+                            BorderBrush="{DynamicResource Stroke.Subtle}"
+                            BorderThickness="1"
+                            CornerRadius="{StaticResource Radius.Medium}"
+                            Padding="12,10"
+                            Margin="0,0,0,16"
+                            Visibility="{Binding HasAccelerationState, Converter={StaticResource BoolToVisibility}}">
+                        <StackPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
+                                    <Ellipse Width="8" Height="8" VerticalAlignment="Center" Margin="0,0,7,0"
+                                             Fill="{Binding AccelerationBrushKey, Converter={StaticResource KeyToBrush}}" />
+                                    <TextBlock Text="网络代理" Style="{StaticResource Text.Body}" FontSize="12.5" FontWeight="SemiBold"
+                                               VerticalAlignment="Center" />
+                                    <TextBlock Text="{Binding AccelerationStatusTitle}" Style="{StaticResource Text.Caption}"
+                                               Foreground="{Binding AccelerationBrushKey, Converter={StaticResource KeyToBrush}}"
+                                               Margin="6,0,0,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                                <CheckBox Grid.Column="1" Style="{StaticResource Toggle.Switch}" VerticalAlignment="Center"
+                                          IsChecked="{Binding IsAccelerationRunning, Mode=OneWay}"
+                                          IsEnabled="{Binding CanToggleAcceleration}"
+                                          ToolTip="启用或停止网络代理"
+                                          AutomationProperties.Name="启用或停止网络代理"
+                                          PreviewMouseLeftButtonDown="OnProxySwitchPreviewClick"
+                                          PreviewKeyDown="OnProxySwitchPreviewKeyDown" />
+                            </Grid>
+
+                            <TextBlock Text="{Binding AccelerationSummaryText}"
+                                       Style="{StaticResource Text.Caption}"
+                                       TextWrapping="Wrap"
+                                       Margin="0,6,0,0" />
+
+                            <ProgressBar IsIndeterminate="True" Height="2" Margin="0,8,0,0"
+                                         Foreground="{DynamicResource Brand.Default}"
+                                         Background="{DynamicResource Bg.Layer}"
+                                         BorderThickness="0"
+                                         Visibility="{Binding IsAccelerationTransitioning, Converter={StaticResource BoolToVisibility}}" />
+
+                            <!-- 运行中快捷操作 -->
+                            <WrapPanel Orientation="Horizontal" Margin="0,8,0,0"
+                                       Visibility="{Binding IsAccelerationRunning, Converter={StaticResource BoolToVisibility}}">
+                                <Button Style="{StaticResource Text.StatLink}" Content="测试连接" FontSize="11.5" Margin="0,0,12,2"
+                                        ToolTip="测试代理隧道握手延迟与出口 IP"
+                                        Command="{Binding DataContext.TestAccelerationForRowCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" />
+                                <Button Style="{StaticResource Text.StatLink}" Content="复制命令" FontSize="11.5" Margin="0,0,12,2"
+                                        ToolTip="复制 PowerShell 代理环境变量命令"
+                                        Command="{Binding DataContext.CopyAccelerationEnvCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" />
+                                <Button Style="{StaticResource Text.StatLink}" Content="在线用户…" FontSize="11.5" Margin="0,0,0,2"
+                                        ToolTip="查看在线用户与管理代理成员"
+                                        Visibility="{Binding IsAccelerationAdmin, Converter={StaticResource BoolToVisibility}}"
+                                        Command="{Binding DataContext.ManageAccelerationUsersForRowCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                        CommandParameter="{Binding}" />
+                            </WrapPanel>
+
+                            <!-- 未开启快捷操作 -->
+                            <WrapPanel Orientation="Horizontal" Margin="0,8,0,0"
+                                       Visibility="{Binding IsAccelerationRunning, Converter={StaticResource InverseBoolToVisibility}}">
+                                <Button Style="{StaticResource Text.StatLink}" Content="共享链接" FontSize="11.5" Margin="0,0,12,2"
+                                        ToolTip="复制此主机的 hysteria2:// 共享链接"
+                                        Command="{Binding DataContext.ShareAccelerationForRowCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                        CommandParameter="{Binding}" />
+                                <Button Style="{StaticResource Text.StatLink}" Content="管理用户…" FontSize="11.5" Margin="0,0,12,2"
+                                        ToolTip="查看在线用户并为多名成员分配独立密钥"
+                                        Visibility="{Binding IsAccelerationAdmin, Converter={StaticResource BoolToVisibility}}"
+                                        Command="{Binding DataContext.ManageAccelerationUsersForRowCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                        CommandParameter="{Binding}" />
+                                <Button Style="{StaticResource Text.StatLink}" Content="移除本设备" FontSize="11.5" Margin="0,0,0,2"
+                                        Foreground="{DynamicResource Status.Danger}"
+                                        ToolTip="从远程服务移除当前设备并清理本地节点"
+                                        Visibility="{Binding IsAccelerationAdmin, Converter={StaticResource InverseBoolToVisibility}}"
+                                        Command="{Binding DataContext.RemoveSelfDeviceForRowCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                        CommandParameter="{Binding}" />
+                            </WrapPanel>
+                        </StackPanel>
+                    </Border>
+
                     <!-- 连接信息（可折叠，默认展开） -->
                     <Expander IsExpanded="True" Margin="0,0,0,6">
                         <Expander.Header>

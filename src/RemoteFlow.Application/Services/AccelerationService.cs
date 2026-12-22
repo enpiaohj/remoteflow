@@ -1,9 +1,11 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using Microsoft.Extensions.Logging;
 using RemoteFlow.Core.Acceleration;
+using RemoteFlow.Core.Cloud;
 using RemoteFlow.Core.Diagnostics;
 using RemoteFlow.Core.Models;
 using RemoteFlow.Core.Sessions;
@@ -15,21 +17,55 @@ namespace RemoteFlow.Application.Services;
 /// 独立的高性能加速通道服务（Hysteria2 / QUIC + BBR/Brutal + 内置纯 MIT Hysteria2 系统代理引擎）。
 /// SSH 仅作为控制面用于部署、检测、BBR 调优与卸载，数据流量完全不走 SSH 动态转发。
 /// </summary>
-public sealed class AccelerationService(
-    IAccelerationConfigBuilder configBuilder,
-    IAccelerationEngine engine,
-    IAccelerationSystemProxy systemProxy,
-    IAccelerationSecretStore secretStore,
-    IAccelerationDeployer deployer,
-    CredentialService credentials,
-    AppSettings settings,
-    JsonSettingsStore settingsStore,
-    ILogger<AccelerationService> logger,
-    Func<int, TimeSpan, CancellationToken, Task<AccelerationProbeResult>>? tunnelProbe = null) : IAccelerationService
+public sealed class AccelerationService : IAccelerationService
 {
-    private readonly Func<int, TimeSpan, CancellationToken, Task<AccelerationProbeResult>> _tunnelProbe =
-        tunnelProbe ?? ProbeTunnelThroughMixedPortAsync;
+    private readonly IAccelerationConfigBuilder configBuilder;
+    private readonly IAccelerationEngine engine;
+    private readonly IAccelerationSystemProxy systemProxy;
+    private readonly IAccelerationSecretStore secretStore;
+    private readonly IAccelerationDeployer deployer;
+    private readonly CredentialService credentials;
+    private readonly AppSettings settings;
+    private readonly JsonSettingsStore settingsStore;
+    private readonly ILogger<AccelerationService> logger;
+    private readonly ISyncChangeTracker _sync;
+    private readonly ProxyNodeChangeBus? _changeBus;
+    private readonly Func<int, TimeSpan, CancellationToken, Task<AccelerationProbeResult>> _tunnelProbe;
+
+    public AccelerationService(
+        IAccelerationConfigBuilder configBuilder,
+        IAccelerationEngine engine,
+        IAccelerationSystemProxy systemProxy,
+        IAccelerationSecretStore secretStore,
+        IAccelerationDeployer deployer,
+        CredentialService credentials,
+        AppSettings settings,
+        JsonSettingsStore settingsStore,
+        ILogger<AccelerationService> logger,
+        Func<int, TimeSpan, CancellationToken, Task<AccelerationProbeResult>>? tunnelProbe = null,
+        ISyncChangeTracker? syncTracker = null,
+        ProxyNodeChangeBus? changeBus = null)
+    {
+        this.configBuilder = configBuilder;
+        this.engine = engine;
+        this.systemProxy = systemProxy;
+        this.secretStore = secretStore;
+        this.deployer = deployer;
+        this.credentials = credentials;
+        this.settings = settings;
+        this.settingsStore = settingsStore;
+        this.logger = logger;
+        _tunnelProbe = tunnelProbe ?? ProbeTunnelThroughMixedPortAsync;
+        _sync = syncTracker ?? NoOpSyncChangeTracker.Instance;
+        _changeBus = changeBus;
+        if (_changeBus is not null)
+            _changeBus.NodesChanged += OnExternalNodesChanged;
+    }
+
+    private void OnExternalNodesChanged(object? sender, EventArgs e)
+        => SetState(_state, LastError, ProgressMessage);
     private readonly SemaphoreSlim _mutex = new(1, 1);
+    private readonly ConcurrentDictionary<Guid, RemoteProxyOnlineSummary> _onlineSummaries = new();
     private readonly object _lifecycle = new();
     private CancellationTokenSource? _starting;
     private CancellationTokenSource? _watch;
@@ -44,6 +80,15 @@ public sealed class AccelerationService(
     public string? ProgressMessage { get; private set; }
     public Guid? LastErrorNodeId { get; private set; }
     public event EventHandler<AccelerationStateChangedEventArgs>? StateChanged;
+    public event EventHandler? OnlineSummariesChanged;
+
+    public RemoteProxyOnlineSummary? GetRemoteOnlineSummary(Guid sshProfileId) =>
+        _onlineSummaries.TryGetValue(sshProfileId, out var summary) ? summary : null;
+
+    public IReadOnlyList<RemoteProxyOnlineSummary> GetAllRemoteOnlineSummaries() =>
+        _onlineSummaries.Values
+            .OrderBy(s => s.ServerName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
 
     public string? DescribeSystemProxyConflict() => systemProxy.DescribeExistingProxy();
 
@@ -209,10 +254,21 @@ public sealed class AccelerationService(
                 // 先安全加密保存密钥，再持久化非敏感节点元数据（绝不向日志输出密钥）。
                 await secretStore.SaveAsync(result.Node.Id, result.Secret, ct).ConfigureAwait(false);
 
+                var replacedIds = settings.Acceleration.Nodes
+                    .Where(n => n.LinkedSshProfileId == sshProfile.Id)
+                    .Select(n => n.Id)
+                    .ToList();
                 settings.Acceleration.Nodes.RemoveAll(n => n.LinkedSshProfileId == sshProfile.Id);
                 settings.Acceleration.Nodes.Add(result.Node);
                 settings.Acceleration.ActiveNodeId = result.Node.Id;
                 await settingsStore.SaveAsync(settings, ct).ConfigureAwait(false);
+
+                foreach (var oldId in replacedIds)
+                {
+                    await secretStore.DeleteAsync(oldId, ct).ConfigureAwait(false);
+                    await _sync.TrackDeleteAsync(SyncEntityTypes.ProxyNode, oldId.ToString(), ct).ConfigureAwait(false);
+                }
+                await _sync.TrackUpsertAsync(SyncEntityTypes.ProxyNode, result.Node.Id.ToString(), ct).ConfigureAwait(false);
 
                 SetState(AccelerationState.Idle);
                 return result;
@@ -234,11 +290,42 @@ public sealed class AccelerationService(
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(sshProfile);
+        var localNode = FindNodeForSshProfile(sshProfile.Id);
+        if (localNode?.IsAdmin == false)
+            throw new InvalidOperationException("仅管理员设备可以卸载远程代理服务；普通设备请在“管理代理用户”中移除本设备。");
+
+        using var stored = await ResolveCredentialAsync(sshProfile, enteredCredential, ct).ConfigureAwait(false);
+        var cred = enteredCredential ?? stored!;
+
+        // 服务端双重校验：若远程服务存在用户列表，确认当前设备确为管理员（users[0]），防止第 2 台未接入或普通设备误卸载。
+        RemoteServerUsersSnapshot? remoteSnap = null;
+        try { remoteSnap = await deployer.ListUsersAsync(sshProfile, cred, ct).ConfigureAwait(false); }
+        catch (Exception) { /* 远程配置已损坏或半安装状态时仍允许管理员尝试清理 */ }
+
+        if (remoteSnap is { Users.Count: > 0 })
+        {
+            var adminUser = remoteSnap.Users[0];
+            bool isVerifiedAdmin = false;
+            if (localNode is not null)
+            {
+                if (!string.IsNullOrWhiteSpace(localNode.AccountName)
+                    && string.Equals(localNode.AccountName, adminUser.Name, StringComparison.OrdinalIgnoreCase))
+                {
+                    isVerifiedAdmin = true;
+                }
+                else if (await MatchesLocalNodePasswordAsync(localNode.Id, adminUser.Password, ct).ConfigureAwait(false))
+                {
+                    isVerifiedAdmin = true;
+                }
+            }
+            if (!isVerifiedAdmin)
+                throw new InvalidOperationException("仅管理员设备可以卸载远程代理服务，以避免影响其他已连接设备。");
+        }
+
         if (ActiveNode?.LinkedSshProfileId == sshProfile.Id)
             await StopAsync(ct).ConfigureAwait(false);
 
-        using var stored = await ResolveCredentialAsync(sshProfile, enteredCredential, ct).ConfigureAwait(false);
-        await deployer.UninstallAsync(sshProfile, enteredCredential ?? stored!, removeBbrSysctl, ct).ConfigureAwait(false);
+        await deployer.UninstallAsync(sshProfile, cred, removeBbrSysctl, ct).ConfigureAwait(false);
 
         var removed = settings.Acceleration.Nodes.Where(n => n.LinkedSshProfileId == sshProfile.Id).ToList();
         foreach (var node in removed)
@@ -247,8 +334,12 @@ public sealed class AccelerationService(
             settings.Acceleration.Nodes.Remove(node);
             if (settings.Acceleration.ActiveNodeId == node.Id)
                 settings.Acceleration.ActiveNodeId = null;
+            await _sync.TrackDeleteAsync(SyncEntityTypes.ProxyNode, node.Id.ToString(), ct).ConfigureAwait(false);
         }
         await settingsStore.SaveAsync(settings, ct).ConfigureAwait(false);
+        if (_onlineSummaries.TryRemove(sshProfile.Id, out _))
+            RaiseOnlineSummariesChanged();
+        SetState(State == AccelerationState.Error ? AccelerationState.Idle : State);
     }
 
     public async Task StartAsync(Guid nodeId, AccelerationMode? modeOverride = null, CancellationToken ct = default)
@@ -368,11 +459,21 @@ public sealed class AccelerationService(
         await _mutex.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            var removedSshIds = settings.Acceleration.Nodes
+                .Where(n => n.Id == nodeId && n.LinkedSshProfileId is not null)
+                .Select(n => n.LinkedSshProfileId!.Value)
+                .ToList();
             await secretStore.DeleteAsync(nodeId, ct).ConfigureAwait(false);
             settings.Acceleration.Nodes.RemoveAll(n => n.Id == nodeId);
             if (settings.Acceleration.ActiveNodeId == nodeId)
                 settings.Acceleration.ActiveNodeId = null;
             await settingsStore.SaveAsync(settings, ct).ConfigureAwait(false);
+            await _sync.TrackDeleteAsync(SyncEntityTypes.ProxyNode, nodeId.ToString(), ct).ConfigureAwait(false);
+            bool removedSummary = false;
+            foreach (var sshId in removedSshIds)
+                removedSummary |= _onlineSummaries.TryRemove(sshId, out _);
+            if (removedSummary) RaiseOnlineSummariesChanged();
+            SetState(State == AccelerationState.Error ? AccelerationState.Idle : State);
         }
         finally { _mutex.Release(); }
     }
@@ -382,6 +483,372 @@ public sealed class AccelerationService(
         await _mutex.WaitAsync(ct).ConfigureAwait(false);
         try { await CheckHealthLockedAsync().ConfigureAwait(false); }
         finally { _mutex.Release(); }
+    }
+
+    public async Task<AccelerationDeployResult> AdoptRemoteAsync(
+        ConnectionProfile sshProfile,
+        string? preferredUserName = null,
+        ResolvedCredential? enteredCredential = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(sshProfile);
+        if (sshProfile.Protocol != RemoteFlow.Core.Models.ProtocolType.Ssh)
+            throw new InvalidOperationException("只有 SSH 服务器可用于接入现有代理服务。");
+
+        await _mutex.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            using var stored = await ResolveCredentialAsync(sshProfile, enteredCredential, ct).ConfigureAwait(false);
+            var result = await deployer.AdoptExistingAsync(sshProfile, enteredCredential ?? stored!, preferredUserName, ct)
+                .ConfigureAwait(false);
+
+            await secretStore.SaveAsync(result.Node.Id, result.Secret, ct).ConfigureAwait(false);
+
+            var replacedIds = settings.Acceleration.Nodes
+                .Where(n => n.LinkedSshProfileId == sshProfile.Id)
+                .Select(n => n.Id)
+                .ToList();
+            settings.Acceleration.Nodes.RemoveAll(n => n.LinkedSshProfileId == sshProfile.Id);
+            settings.Acceleration.Nodes.Add(result.Node);
+            settings.Acceleration.ActiveNodeId = result.Node.Id;
+            await settingsStore.SaveAsync(settings, ct).ConfigureAwait(false);
+            foreach (var oldId in replacedIds)
+            {
+                await secretStore.DeleteAsync(oldId, ct).ConfigureAwait(false);
+                await _sync.TrackDeleteAsync(SyncEntityTypes.ProxyNode, oldId.ToString(), ct).ConfigureAwait(false);
+            }
+            await _sync.TrackUpsertAsync(SyncEntityTypes.ProxyNode, result.Node.Id.ToString(), ct).ConfigureAwait(false);
+            SetState(State == AccelerationState.Error ? AccelerationState.Idle : State);
+            return result;
+        }
+        finally { _mutex.Release(); }
+    }
+
+    public async Task<AccelerationNode> ImportShareUriAsync(string shareUri, CancellationToken ct = default)
+    {
+        if (!Hysteria2Uri.TryParse(shareUri, out var parsedNode, out var parsedSecret, out var error)
+            || parsedNode is null || parsedSecret is null)
+            throw new InvalidOperationException(error);
+
+        await _mutex.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var existing = settings.Acceleration.Nodes.FirstOrDefault(n =>
+                n.LinkedSshProfileId is null &&
+                string.Equals(n.ServerHost, parsedNode.ServerHost, StringComparison.OrdinalIgnoreCase) &&
+                n.ServerPort == parsedNode.ServerPort &&
+                string.Equals(n.Name, parsedNode.Name, StringComparison.OrdinalIgnoreCase));
+
+            var target = existing ?? parsedNode;
+            if (existing is not null)
+            {
+                existing.Sni = parsedNode.Sni;
+                existing.CertificatePem = parsedNode.CertificatePem;
+                existing.TlsFingerprintSha256 = parsedNode.TlsFingerprintSha256;
+                existing.UseSalamanderObfs = parsedNode.UseSalamanderObfs;
+                existing.UpMbps = parsedNode.UpMbps;
+                existing.DownMbps = parsedNode.DownMbps;
+                existing.UpdatedAtUtc = DateTimeOffset.UtcNow;
+            }
+            else
+            {
+                settings.Acceleration.Nodes.Add(parsedNode);
+            }
+
+            await secretStore.SaveAsync(target.Id, parsedSecret, ct).ConfigureAwait(false);
+            settings.Acceleration.ActiveNodeId = target.Id;
+            await settingsStore.SaveAsync(settings, ct).ConfigureAwait(false);
+            await _sync.TrackUpsertAsync(SyncEntityTypes.ProxyNode, target.Id.ToString(), ct).ConfigureAwait(false);
+            return target.Clone();
+        }
+        finally { _mutex.Release(); }
+    }
+
+    public async Task<string> ExportShareUriAsync(Guid nodeId, CancellationToken ct = default)
+    {
+        var node = settings.Acceleration.Nodes.FirstOrDefault(n => n.Id == nodeId)
+            ?? throw new InvalidOperationException("未找到指定的代理节点。");
+        var secret = await secretStore.LoadAsync(node.Id, ct).ConfigureAwait(false)
+            ?? throw new InvalidOperationException("未找到此代理节点的安全密钥，无法生成共享链接。");
+        return Hysteria2Uri.BuildShareUri(node, secret);
+    }
+
+    public async Task<bool> MatchesLocalNodePasswordAsync(Guid nodeId, string candidatePassword, CancellationToken ct = default)
+    {
+        if (string.IsNullOrEmpty(candidatePassword)) return false;
+        var secret = await secretStore.LoadAsync(nodeId, ct).ConfigureAwait(false);
+        return secret is not null && string.Equals(secret.Password, candidatePassword, StringComparison.Ordinal);
+    }
+
+    public async Task<RemoteServerUsersSnapshot> ListRemoteUsersAsync(
+        ConnectionProfile sshProfile,
+        ResolvedCredential? enteredCredential = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(sshProfile);
+        if (sshProfile.Protocol != RemoteFlow.Core.Models.ProtocolType.Ssh)
+            throw new InvalidOperationException("只有 SSH 服务器支持管理远程代理用户。");
+
+        using var stored = await ResolveCredentialAsync(sshProfile, enteredCredential, ct).ConfigureAwait(false);
+        try
+        {
+            var snap = await deployer.ListUsersAsync(sshProfile, enteredCredential ?? stored!, ct).ConfigureAwait(false);
+            await TryRecordOnlineSummaryAsync(sshProfile, snap, ct).ConfigureAwait(false);
+            return snap;
+        }
+        catch (RemoteProxyServiceNotDeployedException)
+        {
+            if (_onlineSummaries.TryRemove(sshProfile.Id, out _))
+                RaiseOnlineSummariesChanged();
+            throw;
+        }
+    }
+
+    public async Task<RemoteServerUsersSnapshot> AddRemoteUserAsync(
+        ConnectionProfile sshProfile,
+        string userName,
+        ResolvedCredential? enteredCredential = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(sshProfile);
+        if (sshProfile.Protocol != RemoteFlow.Core.Models.ProtocolType.Ssh)
+            throw new InvalidOperationException("只有 SSH 服务器支持管理远程代理用户。");
+
+        using var stored = await ResolveCredentialAsync(sshProfile, enteredCredential, ct).ConfigureAwait(false);
+        var snap = await deployer.AddUserAsync(sshProfile, enteredCredential ?? stored!, userName, ct).ConfigureAwait(false);
+        await TryRecordOnlineSummaryAsync(sshProfile, snap, ct).ConfigureAwait(false);
+        return snap;
+    }
+
+    public async Task<RemoteServerUsersSnapshot> RemoveRemoteUserAsync(
+        ConnectionProfile sshProfile,
+        string userName,
+        ResolvedCredential? enteredCredential = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(sshProfile);
+        if (sshProfile.Protocol != RemoteFlow.Core.Models.ProtocolType.Ssh)
+            throw new InvalidOperationException("只有 SSH 服务器支持管理远程代理用户。");
+
+        using var stored = await ResolveCredentialAsync(sshProfile, enteredCredential, ct).ConfigureAwait(false);
+        var snap = await deployer.RemoveUserAsync(sshProfile, enteredCredential ?? stored!, userName, ct).ConfigureAwait(false);
+        await TryRecordOnlineSummaryAsync(sshProfile, snap, ct).ConfigureAwait(false);
+        return snap;
+    }
+
+    public async Task<bool> RemoveSelfDeviceAsync(
+        ConnectionProfile sshProfile,
+        ResolvedCredential? enteredCredential = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(sshProfile);
+        var localNode = FindNodeForSshProfile(sshProfile.Id);
+        if (localNode is null) return false;
+
+        bool removedRemotely = false;
+        if (!string.IsNullOrWhiteSpace(localNode.AccountName))
+        {
+            try
+            {
+                await RemoveRemoteUserAsync(sshProfile, localNode.AccountName, enteredCredential, ct).ConfigureAwait(false);
+                removedRemotely = true;
+            }
+            catch (RemoteProxyServiceNotDeployedException)
+            {
+                // 管理员已卸载远程服务（退出码 20）：视为远程已无此设备，继续清理本地节点。
+                removedRemotely = false;
+            }
+            catch (InvalidOperationException ex) when (ex.Message.Contains("未找到用户", StringComparison.Ordinal))
+            {
+                // 管理员已在远程移除当前设备：继续清理本地节点。
+                removedRemotely = false;
+            }
+        }
+
+        await DeleteNodeAsync(localNode.Id, ct).ConfigureAwait(false);
+        return removedRemotely;
+    }
+
+    public async Task<RemoteServerUsersSnapshot> EnableRemoteOnlineMonitoringAsync(
+        ConnectionProfile sshProfile,
+        ResolvedCredential? enteredCredential = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(sshProfile);
+        if (sshProfile.Protocol != RemoteFlow.Core.Models.ProtocolType.Ssh)
+            throw new InvalidOperationException("只有 SSH 服务器支持在线用户监控。");
+
+        using var stored = await ResolveCredentialAsync(sshProfile, enteredCredential, ct).ConfigureAwait(false);
+        var snap = await deployer.EnableOnlineMonitoringAsync(sshProfile, enteredCredential ?? stored!, ct).ConfigureAwait(false);
+        await TryRecordOnlineSummaryAsync(sshProfile, snap, ct).ConfigureAwait(false);
+        return snap;
+    }
+
+    public Task RefreshAdminOnlineSummariesAsync(
+        IReadOnlyList<ConnectionProfile> sshProfiles,
+        CancellationToken ct = default)
+        => RefreshRemoteStatesAsync(sshProfiles, includeNonAdminPresenceCheck: false, ct);
+
+    public async Task RefreshRemoteStatesAsync(
+        IReadOnlyList<ConnectionProfile> sshProfiles,
+        bool includeNonAdminPresenceCheck = false,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(sshProfiles);
+        var profileById = sshProfiles
+            .Where(p => p.Protocol == RemoteFlow.Core.Models.ProtocolType.Ssh)
+            .ToDictionary(p => p.Id);
+
+        // 管理员主机探测实时在线用户与配置；普通设备仅在显式刷新（includeNonAdminPresenceCheck）时只读检查 systemd 服务是否仍在安装。
+        var adminTargets = new List<(ConnectionProfile Profile, AccelerationNode Node)>();
+        var nonAdminTargets = new List<(ConnectionProfile Profile, AccelerationNode Node)>();
+        var validAdminSshIds = new HashSet<Guid>();
+        foreach (var node in settings.Acceleration.Nodes.ToList())
+        {
+            if (node.LinkedSshProfileId is not { } sshId)
+                continue;
+            if (!profileById.TryGetValue(sshId, out var profile))
+                continue;
+
+            if (node.IsAdmin == false)
+            {
+                if (includeNonAdminPresenceCheck && profile.CredentialId is not null)
+                    nonAdminTargets.Add((profile, node));
+                continue;
+            }
+
+            validAdminSshIds.Add(sshId);
+            if (profile.CredentialId is not null)
+                adminTargets.Add((profile, node));
+        }
+
+        bool changed = false;
+        foreach (var key in _onlineSummaries.Keys.ToList())
+        {
+            if (!validAdminSshIds.Contains(key))
+                changed |= _onlineSummaries.TryRemove(key, out _);
+        }
+
+        if (adminTargets.Count > 0 || nonAdminTargets.Count > 0)
+        {
+            using var gate = new SemaphoreSlim(3, 3);
+
+            var adminTasks = adminTargets.Select(async item =>
+            {
+                await gate.WaitAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    using var perHostCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    perHostCts.CancelAfter(TimeSpan.FromSeconds(6));
+                    using var stored = await ResolveCredentialAsync(item.Profile, null, perHostCts.Token).ConfigureAwait(false);
+                    if (stored is null) return;
+                    var snap = await deployer.ListUsersAsync(item.Profile, stored, perHostCts.Token).ConfigureAwait(false);
+                    if (await TryRecordOnlineSummaryAsync(item.Profile, snap, perHostCts.Token, raiseEvent: false).ConfigureAwait(false))
+                        changed = true;
+                }
+                catch (RemoteProxyServiceNotDeployedException)
+                {
+                    // 远程服务已被卸载（退出码 20）：自动清理本地失效节点并移除在线缓存。
+                    await DeleteNodeAsync(item.Node.Id, ct).ConfigureAwait(false);
+                    changed = true;
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+                catch (Exception) { /* 单台主机离线或暂不可达不影响其余主机与界面 */ }
+                finally { gate.Release(); }
+            });
+
+            var nonAdminTasks = nonAdminTargets.Select(async item =>
+            {
+                await gate.WaitAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    using var perHostCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    perHostCts.CancelAfter(TimeSpan.FromSeconds(6));
+                    using var stored = await ResolveCredentialAsync(item.Profile, null, perHostCts.Token).ConfigureAwait(false);
+                    if (stored is null) return;
+                    // 只读检查 systemd 单元是否存在，绝不读取 config.json 或暴露其他用户在线状态。
+                    var status = await deployer.ProbeAsync(item.Profile, stored, perHostCts.Token).ConfigureAwait(false);
+                    if (!status.ServiceInstalled)
+                    {
+                        await DeleteNodeAsync(item.Node.Id, ct).ConfigureAwait(false);
+                        changed = true;
+                    }
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+                catch (Exception) { /* 静默忽略单台主机暂不可达 */ }
+                finally { gate.Release(); }
+            });
+
+            await Task.WhenAll(adminTasks.Concat(nonAdminTasks)).ConfigureAwait(false);
+        }
+
+        if (changed)
+            RaiseOnlineSummariesChanged();
+    }
+
+    private async Task<bool> TryRecordOnlineSummaryAsync(
+        ConnectionProfile sshProfile,
+        RemoteServerUsersSnapshot snap,
+        CancellationToken ct,
+        bool raiseEvent = true)
+    {
+        var node = FindNodeForSshProfile(sshProfile.Id);
+        if (node is null || node.IsAdmin == false || snap.Users.Count == 0)
+        {
+            var removed = _onlineSummaries.TryRemove(sshProfile.Id, out _);
+            if (removed && raiseEvent) RaiseOnlineSummariesChanged();
+            return removed;
+        }
+
+        var adminUser = snap.Users[0];
+        bool verifiedAdmin =
+            (!string.IsNullOrWhiteSpace(node.AccountName)
+                && string.Equals(node.AccountName, adminUser.Name, StringComparison.OrdinalIgnoreCase))
+            || await MatchesLocalNodePasswordAsync(node.Id, adminUser.Password, ct).ConfigureAwait(false);
+
+        if (!verifiedAdmin)
+        {
+            // 自愈：若本地节点实为普通用户（非 users[0]），标记 IsAdmin=false 并清理在线缓存。
+            if (node.IsAdmin != false)
+            {
+                node.IsAdmin = false;
+                try { await settingsStore.SaveAsync(settings, ct).ConfigureAwait(false); } catch { }
+            }
+            var removed = _onlineSummaries.TryRemove(sshProfile.Id, out _);
+            if (removed && raiseEvent) RaiseOnlineSummariesChanged();
+            return removed;
+        }
+
+        var onlineUsers = (snap.Activities ?? [])
+            .Where(a => a.IsOnline)
+            .OrderByDescending(a => a.ActiveConnections)
+            .ToList();
+
+        var summary = new RemoteProxyOnlineSummary(
+            SshProfileId: sshProfile.Id,
+            NodeId: node.Id,
+            ServerName: string.IsNullOrWhiteSpace(sshProfile.Name) ? node.Name : sshProfile.Name,
+            ServerPort: snap.ListenPort,
+            MonitoringEnabled: snap.OnlineMonitoringEnabled,
+            OnlineUserCount: onlineUsers.Count,
+            AuthorizedUserCount: snap.Users.Count,
+            TotalActiveConnections: onlineUsers.Sum(u => u.ActiveConnections),
+            OnlineUsers: onlineUsers,
+            UpdatedAtUtc: DateTimeOffset.UtcNow);
+
+        _onlineSummaries[sshProfile.Id] = summary;
+        if (raiseEvent) RaiseOnlineSummariesChanged();
+        return true;
+    }
+
+    private void RaiseOnlineSummariesChanged()
+    {
+        if (OnlineSummariesChanged is not { } handlers) return;
+        foreach (EventHandler handler in handlers.GetInvocationList())
+        {
+            try { handler(this, EventArgs.Empty); }
+            catch (Exception ex) { logger.LogWarning("通知在线用户统计变更失败：{ErrorType}", ex.GetType().Name); }
+        }
     }
 
     private async Task WatchAsync(CancellationToken ct)
@@ -504,6 +971,8 @@ public sealed class AccelerationService(
 
     public async ValueTask DisposeAsync()
     {
+        if (_changeBus is not null)
+            _changeBus.NodesChanged -= OnExternalNodesChanged;
         lock (_lifecycle) _disposed = true;
         await StopAsync().ConfigureAwait(false);
     }

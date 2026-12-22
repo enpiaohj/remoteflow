@@ -10,4 +10,7 @@ public static class SyncEntityTypes
     public const string CredentialSecret = "credential-secret";
     public const string Group = "group";
     public const string Tag = "tag";
+
+    /// <summary>网络代理节点及其加密密钥（经 Vault E2EE 端到端加密同步，服务端不可见明文）。</summary>
+    public const string ProxyNode = "proxy-node";
 }

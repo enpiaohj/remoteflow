@@ -571,6 +571,7 @@ public sealed class SyncCoordinator(
     {
         SyncEntityTypes.CredentialSecret => 1,
         SyncEntityTypes.Connection => 2,
+        SyncEntityTypes.ProxyNode => 3,
         _ => 0,
     };
 

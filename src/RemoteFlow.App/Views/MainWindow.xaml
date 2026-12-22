@@ -983,7 +983,7 @@
                             <Button Cursor="Hand" Focusable="True" VerticalAlignment="Center"
                                     Foreground="{DynamicResource Text.Secondary}"
                                     ToolTip="{Binding AccelerationStatusTooltip}"
-                                    Command="{Binding OpenAccelerationSettingsCommand}">
+                                    Command="{Binding OpenAccelerationStatusCommand}">
                                 <Button.Template>
                                     <ControlTemplate TargetType="Button">
                                         <Border x:Name="Root" Background="Transparent" CornerRadius="4" Padding="4,1">
