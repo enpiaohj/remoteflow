@@ -24,6 +24,8 @@ public sealed partial class ProxyUsersDialogViewModel : ObservableObject, IDispo
     private readonly Func<string, CancellationToken, Task<bool>>? _matchesLocalPasswordAsync;
     private readonly Func<Task>? _onSelfRemovedAsync;
     private readonly Func<CancellationToken, Task<RemoteServerUsersSnapshot>>? _enableMonitoringAsync;
+    private readonly Func<CancellationToken, Task<RemoteServerUsersSnapshot>>? _claimAdminAsync;
+    private readonly Action? _onAdminClaimed;
     private readonly Action? _openSettingsAction;
     private RemoteServerUsersSnapshot? _snapshot;
 
@@ -37,7 +39,9 @@ public sealed partial class ProxyUsersDialogViewModel : ObservableObject, IDispo
         Func<string, CancellationToken, Task<bool>>? matchesLocalPasswordAsync = null,
         Func<Task>? onSelfRemovedAsync = null,
         Func<CancellationToken, Task<RemoteServerUsersSnapshot>>? enableMonitoringAsync = null,
-        Action? openSettingsAction = null)
+        Action? openSettingsAction = null,
+        Func<CancellationToken, Task<RemoteServerUsersSnapshot>>? claimAdminAsync = null,
+        Action? onAdminClaimed = null)
     {
         _sshProfile = sshProfile;
         _listAsync = listAsync;
@@ -49,9 +53,11 @@ public sealed partial class ProxyUsersDialogViewModel : ObservableObject, IDispo
         _onSelfRemovedAsync = onSelfRemovedAsync;
         _enableMonitoringAsync = enableMonitoringAsync;
         _openSettingsAction = openSettingsAction;
+        _claimAdminAsync = claimAdminAsync;
+        _onAdminClaimed = onAdminClaimed;
     }
 
-    public string ServerTitle => $"管理代理用户与在线状态 · {_sshProfile.Name}";
+    public string ServerTitle => $"代理用户 · {_sshProfile.Name}";
     public ObservableCollection<ProxyUserRow> Users { get; } = [];
     public bool ShowOpenSettingsLink => _openSettingsAction is not null;
 
@@ -82,10 +88,12 @@ public sealed partial class ProxyUsersDialogViewModel : ObservableObject, IDispo
     public bool HasStatus => !string.IsNullOrEmpty(StatusMessage);
     public bool ShowRoleNotice => !IsCurrentUserAdmin && !string.IsNullOrEmpty(RoleNoticeText);
     public bool CanAddUser => IsCurrentUserAdmin && !IsBusy && !string.IsNullOrWhiteSpace(NewUserName);
+    public bool CanClaimAdmin => !IsCurrentUserAdmin && !IsBusy && _claimAdminAsync is not null && _snapshot is { Users.Count: > 0 };
 
     partial void OnIsBusyChanged(bool value)
     {
         OnPropertyChanged(nameof(CanAddUser));
+        OnPropertyChanged(nameof(CanClaimAdmin));
         RefreshRowGuards();
     }
 
@@ -93,6 +101,7 @@ public sealed partial class ProxyUsersDialogViewModel : ObservableObject, IDispo
     {
         OnPropertyChanged(nameof(CanAddUser));
         OnPropertyChanged(nameof(ShowRoleNotice));
+        OnPropertyChanged(nameof(CanClaimAdmin));
     }
 
     partial void OnRoleNoticeTextChanged(string value) => OnPropertyChanged(nameof(ShowRoleNotice));
@@ -148,6 +157,44 @@ public sealed partial class ProxyUsersDialogViewModel : ObservableObject, IDispo
 
     [RelayCommand]
     private void OpenSettings() => _openSettingsAction?.Invoke();
+
+    [RelayCommand]
+    private async Task ClaimAdminAsync()
+    {
+        if (IsCurrentUserAdmin || _claimAdminAsync is null || _snapshot is not { Users.Count: > 0 } || IsBusy)
+            return;
+
+        var oldAdmin = _snapshot.Users[0].Name;
+        var currentLabel = string.IsNullOrWhiteSpace(_currentAccountName) ? "当前设备" : $"当前设备“{_currentAccountName}”";
+        var ok = await _dialogs.ConfirmAsync(
+            "设为管理员设备",
+            $"当前远程代理管理员为“{oldAdmin}”。如因修改计算机名、重装系统或更换设备导致管理权变更，可通过已验证的 SSH 权限将{currentLabel}设为管理员。\n\n" +
+            $"• 接管后，本机将获得成员管理、在线用户监控、重新部署与卸载远程服务权限；\n" +
+            $"• 原管理员“{oldAdmin}”将保留为普通授权设备，所有既有设备密钥均不重置且不断线。\n\n是否继续？",
+            "设为管理员",
+            isDanger: false);
+        if (!ok) return;
+
+        IsBusy = true;
+        StatusMessage = string.Empty;
+        try
+        {
+            var updated = await _claimAdminAsync(CancellationToken.None);
+            if (updated.Users.Count > 0)
+                _currentAccountName = updated.Users[0].Name;
+            _onAdminClaimed?.Invoke();
+            await ApplySnapshotAsync(updated);
+            SetStatus($"已将“{_currentAccountName ?? "当前设备"}”设为管理员；原管理员“{oldAdmin}”已保留为普通授权设备。", isError: false);
+        }
+        catch (Exception ex)
+        {
+            SetStatus(ex.Message, isError: true);
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
 
     [RelayCommand]
     private async Task AddUserAsync()
@@ -327,6 +374,7 @@ public sealed partial class ProxyUsersDialogViewModel : ObservableObject, IDispo
         Subtitle = snapshot.OnlineMonitoringEnabled && isAdmin
             ? $"{snapshot.ServerHost}:{snapshot.ListenPort} (UDP) · 在线 {onlineUsers} / 已授权 {snapshot.Users.Count}（当前活跃连接 {totalConnections} 条）"
             : $"{snapshot.ServerHost}:{snapshot.ListenPort} (UDP) · 共 {snapshot.Users.Count} 个已授权设备/用户（每人独立密钥，互不影响）";
+        OnPropertyChanged(nameof(CanClaimAdmin));
     }
 
     private async Task<int> ResolveCurrentDeviceIndexAsync(RemoteServerUsersSnapshot snapshot)

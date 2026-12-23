@@ -93,11 +93,20 @@ public sealed class ProxyNodeSyncSource(
         var incoming = payload.Node.Clone();
         incoming.Id = id;
 
+        var nodes = settings!.Acceleration.Nodes;
+        var existingIndex = nodes.FindIndex(n => n.Id == id);
+        if (existingIndex < 0 && incoming.LinkedSshProfileId is { } incomingSshId)
+        {
+            // 防护：本机已作为管理员持有该 SSH 服务器的节点时，绝不被另一台普通设备同步上来的非管理员节点覆盖降权。
+            var existingLocalAdmin = nodes.FirstOrDefault(n =>
+                n.LinkedSshProfileId == incomingSshId && n.Id != id && n.IsAdmin == true);
+            if (existingLocalAdmin is not null && incoming.IsAdmin == false)
+                return;
+        }
+
         await secretStore!.SaveAsync(id, new AccelerationSecret(payload.Password, payload.ObfsPassword), ct)
             .ConfigureAwait(false);
 
-        var nodes = settings!.Acceleration.Nodes;
-        var existingIndex = nodes.FindIndex(n => n.Id == id);
         if (existingIndex >= 0)
         {
             nodes[existingIndex] = incoming;

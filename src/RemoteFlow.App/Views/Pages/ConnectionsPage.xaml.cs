@@ -916,7 +916,7 @@ public partial class ConnectionsPage : UserControl
             accelMenu.Items.Add(new Separator());
         }
 
-        Add("管理代理用户与在线状态…", "Ui.Edit", (_, _) => _ = vm.ManageAccelerationUsersForRowCommand.ExecuteAsync(row), !busy);
+        Add("管理用户…", "Ui.Edit", (_, _) => _ = vm.ManageAccelerationUsersForRowCommand.ExecuteAsync(row), !busy);
         Add("检查远程环境与 BBR", "Ui.Pending", (_, _) => _ = vm.ProbeAccelerationForRowCommand.ExecuteAsync(row), !busy);
         if (deployed && isAdmin)
         {

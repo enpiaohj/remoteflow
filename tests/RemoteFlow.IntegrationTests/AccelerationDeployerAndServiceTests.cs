@@ -665,6 +665,145 @@ public sealed class AccelerationDeployerAndServiceTests
     }
 
     [Fact]
+    public async Task ClaimRemoteAdminAsync_promotes_renamed_device_to_admin_without_resetting_keys()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "rf-acc-claim-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var settings = new AppSettings();
+            var store = new JsonSettingsStore(Path.Combine(tempDir, "settings.json"), NullLogger<JsonSettingsStore>.Instance);
+            var secretStore = new FakeSecretStore();
+            var certPem = CreateSelfSignedPem();
+            var fp = SshAccelerationDeployer.ComputeCertFingerprintSha256(certPem);
+            var sshProfile = new ConnectionProfile { Name = "Azure-US", Host = "203.0.113.44", Port = 22, Protocol = ProtocolType.Ssh };
+            var nodeId = Guid.NewGuid();
+            settings.Acceleration.Nodes.Add(new AccelerationNode
+            {
+                Id = nodeId, Name = "Azure-US · Hy2", ServerHost = sshProfile.Host, ServerPort = 8443,
+                CertificatePem = certPem, TlsFingerprintSha256 = fp, LinkedSshProfileId = sshProfile.Id,
+                AccountName = "HPC", IsAdmin = false,
+            });
+            await secretStore.SaveAsync(nodeId, new AccelerationSecret("hpc-secret"));
+
+            var deployer = new FakeDeployer(sshProfile, certPem);
+            var creds = new CredentialService(new FakeCredentialRepo(), new FakeVault(), NullLogger<CredentialService>.Instance);
+            await using var service = new AccelerationService(
+                new FakeConfigBuilder(), new FakeEngine(), new FakeSystemProxy(), secretStore, deployer, creds, settings, store,
+                NullLogger<AccelerationService>.Instance);
+
+            var cred = new ResolvedCredential { Type = CredentialType.SshPassword, Username = "root", Password = "p" };
+            var snap = await service.ClaimRemoteAdminAsync(sshProfile, cred);
+
+            Assert.Equal("HPC", snap.Users[0].Name);
+            Assert.Equal("default", snap.Users[1].Name);
+            Assert.Single(settings.Acceleration.Nodes);
+            var updatedNode = settings.Acceleration.Nodes[0];
+            Assert.Equal(nodeId, updatedNode.Id);
+            Assert.True(updatedNode.IsAdmin);
+            Assert.Equal("HPC", updatedNode.AccountName);
+            Assert.Equal("hpc-secret", (await secretStore.LoadAsync(nodeId))?.Password);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ProxyNodeSyncSource_does_not_let_non_admin_node_overwrite_local_admin_node()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "rf-sync-admin-guard-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var sshId = Guid.NewGuid();
+            var adminNodeId = Guid.NewGuid();
+            var memberNodeId = Guid.NewGuid();
+            var certPem = CreateSelfSignedPem();
+            var fp = SshAccelerationDeployer.ComputeCertFingerprintSha256(certPem);
+
+            var settingsA = new AppSettings();
+            settingsA.Acceleration.Nodes.Add(new AccelerationNode
+            {
+                Id = adminNodeId, Name = "Srv · Hy2", ServerHost = "203.0.113.99", ServerPort = 8443,
+                CertificatePem = certPem, TlsFingerprintSha256 = fp, LinkedSshProfileId = sshId,
+                AccountName = "ADMIN-PC", IsAdmin = true,
+            });
+            var storeA = new JsonSettingsStore(Path.Combine(tempDir, "settings-a.json"), NullLogger<JsonSettingsStore>.Instance);
+            var secretsA = new FakeSecretStore();
+            await secretsA.SaveAsync(adminNodeId, new AccelerationSecret("admin-secret"));
+
+            // 模拟普通设备 B 将其非管理员节点推上云端，再同步到管理员设备 A。
+            var settingsB = new AppSettings();
+            settingsB.Acceleration.Nodes.Add(new AccelerationNode
+            {
+                Id = memberNodeId, Name = "Srv · Hy2", ServerHost = "203.0.113.99", ServerPort = 8443,
+                CertificatePem = certPem, TlsFingerprintSha256 = fp, LinkedSshProfileId = sshId,
+                AccountName = "MEMBER-PC", IsAdmin = false,
+            });
+            var storeB = new JsonSettingsStore(Path.Combine(tempDir, "settings-b.json"), NullLogger<JsonSettingsStore>.Instance);
+            var secretsB = new FakeSecretStore();
+            await secretsB.SaveAsync(memberNodeId, new AccelerationSecret("member-secret"));
+
+            var sourceB = new ProxyNodeSyncSource(settingsB, storeB, secretsB);
+            var plaintext = await sourceB.GetPlaintextAsync(SyncEntityTypes.ProxyNode, memberNodeId.ToString());
+            Assert.NotNull(plaintext);
+
+            var sourceA = new ProxyNodeSyncSource(settingsA, storeA, secretsA);
+            await sourceA.ApplyAsync(SyncEntityTypes.ProxyNode, memberNodeId.ToString(), plaintext, deleted: false, schemaVersion: 1);
+
+            Assert.Single(settingsA.Acceleration.Nodes);
+            Assert.Equal(adminNodeId, settingsA.Acceleration.Nodes[0].Id);
+            Assert.True(settingsA.Acceleration.Nodes[0].IsAdmin);
+            Assert.Equal("admin-secret", (await secretsA.LoadAsync(adminNodeId))?.Password);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task SyncNodeForEditedProfileAsync_updates_node_name_and_host_on_profile_edit()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "rf-acc-rename-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var settings = new AppSettings();
+            var store = new JsonSettingsStore(Path.Combine(tempDir, "settings.json"), NullLogger<JsonSettingsStore>.Instance);
+            var secretStore = new FakeSecretStore();
+            var certPem = CreateSelfSignedPem();
+            var fp = SshAccelerationDeployer.ComputeCertFingerprintSha256(certPem);
+            var sshProfile = new ConnectionProfile { Name = "Old-VPS", Host = "203.0.113.60", Port = 22, Protocol = ProtocolType.Ssh };
+            var node = new AccelerationNode
+            {
+                Id = Guid.NewGuid(), Name = "Old-VPS · Hy2", ServerHost = "203.0.113.60", ServerPort = 8443,
+                CertificatePem = certPem, TlsFingerprintSha256 = fp, LinkedSshProfileId = sshProfile.Id,
+                AccountName = "HPC", IsAdmin = true,
+            };
+            settings.Acceleration.Nodes.Add(node);
+
+            var creds = new CredentialService(new FakeCredentialRepo(), new FakeVault(), NullLogger<CredentialService>.Instance);
+            await using var service = new AccelerationService(
+                new FakeConfigBuilder(), new FakeEngine(), new FakeSystemProxy(), secretStore,
+                new FakeDeployer(sshProfile, certPem), creds, settings, store, NullLogger<AccelerationService>.Instance);
+
+            sshProfile.Name = "New-VPS";
+            sshProfile.Host = "new-vps.example.com";
+            await service.SyncNodeForEditedProfileAsync(sshProfile, previousName: "Old-VPS");
+
+            Assert.Equal("New-VPS · Hy2", node.Name);
+            Assert.Equal("new-vps.example.com", node.ServerHost);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task UninstallRemoteAsync_blocks_non_admin_and_unjoined_devices()
     {
         var tempDir = Path.Combine(Path.GetTempPath(), "rf-acc-uninst-" + Guid.NewGuid().ToString("N"));
@@ -962,6 +1101,37 @@ public sealed class AccelerationDeployerAndServiceTests
                 false, null, 0, 0, [new RemoteProxyUser("default", "existing-shared-secret")],
                 [new RemoteProxyUserActivity("default", 1, 512, 1024, 1)],
                 OnlineMonitoringEnabled: true));
+
+        public Task<(AccelerationDeployResult DeployResult, RemoteServerUsersSnapshot Snapshot)> PromoteToAdminAsync(
+            ConnectionProfile sshProfile,
+            ResolvedCredential credential,
+            string? existingAccountName = null,
+            CancellationToken ct = default)
+        {
+            var promotedName = string.IsNullOrWhiteSpace(existingAccountName) ? "HPC" : existingAccountName.Trim();
+            var promotedSecret = string.Equals(promotedName, "HPC", StringComparison.OrdinalIgnoreCase) ? "hpc-secret" : "promoted-secret";
+            var fp = SshAccelerationDeployer.ComputeCertFingerprintSha256(certPem);
+            var node = new AccelerationNode
+            {
+                Id = Guid.NewGuid(),
+                Name = $"{sshProfile.Name} · Hy2",
+                ServerHost = sshProfile.Host,
+                ServerPort = 8443,
+                Sni = "remoteflow.internal",
+                CertificatePem = certPem,
+                TlsFingerprintSha256 = fp,
+                LinkedSshProfileId = sshProfile.Id,
+                AccountName = promotedName,
+                IsAdmin = true,
+            };
+            var status = new RemoteBbrStatus("Ubuntu", "x86_64", "6.8", "bbr", "fq", 0, 1, 16777216, 16777216, true, true, 8443);
+            var snap = new RemoteServerUsersSnapshot(
+                sshProfile.Host, 8443, "remoteflow.internal", certPem, fp, false, null, 0, 0,
+                [new RemoteProxyUser(promotedName, promotedSecret), new RemoteProxyUser("default", "existing-shared-secret")],
+                [new RemoteProxyUserActivity(promotedName, 0, 0, 0, 0)],
+                OnlineMonitoringEnabled: true);
+            return Task.FromResult((new AccelerationDeployResult(node, new AccelerationSecret(promotedSecret), status, null), snap));
+        }
     }
 
     private sealed class UninstalledRemoteDeployer : IAccelerationDeployer
@@ -990,6 +1160,8 @@ public sealed class AccelerationDeployerAndServiceTests
             => throw new RemoteProxyServiceNotDeployedException("读取远程代理配置失败（退出码 20）：远程服务器上尚未部署 RemoteFlow 网络代理服务。");
         public Task<RemoteServerUsersSnapshot> EnableOnlineMonitoringAsync(ConnectionProfile sshProfile, ResolvedCredential credential, CancellationToken ct = default)
             => throw new RemoteProxyServiceNotDeployedException("读取远程代理配置失败（退出码 20）：远程服务器上尚未部署 RemoteFlow 网络代理服务。");
+        public Task<(AccelerationDeployResult DeployResult, RemoteServerUsersSnapshot Snapshot)> PromoteToAdminAsync(ConnectionProfile sshProfile, ResolvedCredential credential, string? existingAccountName = null, CancellationToken ct = default)
+            => throw new RemoteProxyServiceNotDeployedException("读取远程代理配置失败（退出码 20）：远程服务器上尚未部署 RemoteFlow 网络代理服务。");
     }
 
     private sealed class MultiHostFakeDeployer(Dictionary<Guid, RemoteServerUsersSnapshot> snapshots) : IAccelerationDeployer
@@ -1014,6 +1186,8 @@ public sealed class AccelerationDeployerAndServiceTests
             => ListUsersAsync(sshProfile, credential, ct);
         public Task<RemoteServerUsersSnapshot> EnableOnlineMonitoringAsync(ConnectionProfile sshProfile, ResolvedCredential credential, CancellationToken ct = default)
             => ListUsersAsync(sshProfile, credential, ct);
+        public Task<(AccelerationDeployResult DeployResult, RemoteServerUsersSnapshot Snapshot)> PromoteToAdminAsync(ConnectionProfile sshProfile, ResolvedCredential credential, string? existingAccountName = null, CancellationToken ct = default)
+            => throw new NotSupportedException();
     }
 
     private sealed class InMemoryCredentialRepo(IReadOnlyList<Credential> items) : RemoteFlow.Core.Abstractions.ICredentialRepository

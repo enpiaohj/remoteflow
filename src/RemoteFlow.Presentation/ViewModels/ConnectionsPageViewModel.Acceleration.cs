@@ -521,7 +521,7 @@ public sealed partial class ConnectionsPageViewModel
             await _dialogs.CopyToClipboardAsync(uri);
             await _dialogs.ShowMessageAsync(
                 "已复制共享链接",
-                $"已复制“{node.Name}”的 hysteria2:// 共享链接。\n\n其他设备可在“设置” > “网络代理”中单击“导入…”粘贴该链接并直接启用，无需服务器 SSH 权限。\n\n如需为每位成员分配独立密钥并可单独撤销，请使用“管理代理用户…”。",
+                $"已复制“{node.Name}”的 hysteria2:// 共享链接。\n\n其他设备可在“设置” > “网络代理”中单击“导入…”粘贴该链接并直接启用，无需服务器 SSH 权限。\n\n如需为每位成员分配独立密钥并可单独撤销，请使用“管理用户…”。",
                 DialogKind.Info);
         }
         catch (Exception ex)
@@ -558,7 +558,9 @@ public sealed partial class ConnectionsPageViewModel
                         await _acceleration.DeleteNodeAsync(localNode.Id);
                         ApplyAccelerationRowState();
                     },
-                enableMonitoringAsync: ct => _acceleration.EnableRemoteOnlineMonitoringAsync(row.Profile, credential, ct));
+                enableMonitoringAsync: ct => _acceleration.EnableRemoteOnlineMonitoringAsync(row.Profile, credential, ct),
+                claimAdminAsync: ct => _acceleration.ClaimRemoteAdminAsync(row.Profile, credential, ct),
+                onAdminClaimed: ApplyAccelerationRowState);
             await _dialogs.ManageProxyUsersAsync(vm);
         }
     }

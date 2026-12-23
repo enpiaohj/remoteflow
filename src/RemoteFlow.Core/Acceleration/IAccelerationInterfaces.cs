@@ -100,6 +100,16 @@ public interface IAccelerationDeployer
         ConnectionProfile sshProfile,
         ResolvedCredential credential,
         CancellationToken ct = default);
+
+    /// <summary>
+    /// 通过 root / 免密码 sudo SSH 权限将当前设备提升为服务端管理员（移动或插入到 <c>users[0]</c>），
+    /// 原管理员保留为普通授权设备且所有既有用户密钥不变、不断线。
+    /// </summary>
+    Task<(AccelerationDeployResult DeployResult, RemoteServerUsersSnapshot Snapshot)> PromoteToAdminAsync(
+        ConnectionProfile sshProfile,
+        ResolvedCredential credential,
+        string? existingAccountName = null,
+        CancellationToken ct = default);
 }
 
 /// <summary>独立的高性能加速通道应用服务（完全不依赖 SSH 动态端口转发）。</summary>
@@ -191,6 +201,23 @@ public interface IAccelerationService : IAsyncDisposable
     Task<RemoteServerUsersSnapshot> EnableRemoteOnlineMonitoringAsync(
         ConnectionProfile sshProfile,
         ResolvedCredential? enteredCredential = null,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// 接管远程代理服务管理员权限（适用于改本机计算机名、换机或重装后通过 SSH 恢复管理权）：
+    /// 将当前设备提升为 <c>users[0]</c> 并更新本地节点为管理员，不重置任何既有用户密钥。
+    /// </summary>
+    Task<RemoteServerUsersSnapshot> ClaimRemoteAdminAsync(
+        ConnectionProfile sshProfile,
+        ResolvedCredential? enteredCredential = null,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// 编辑 SSH 连接的名称或主机地址后，同步更新本地关联代理节点的展示名与服务器地址。
+    /// </summary>
+    Task SyncNodeForEditedProfileAsync(
+        ConnectionProfile editedProfile,
+        string? previousName = null,
         CancellationToken ct = default);
 
     /// <summary>当任意管理员主机的远程在线用户快照更新时触发。</summary>

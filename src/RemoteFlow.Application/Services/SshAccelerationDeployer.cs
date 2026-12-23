@@ -300,6 +300,87 @@ public sealed class SshAccelerationDeployer(
         return refreshed;
     }
 
+    public async Task<(AccelerationDeployResult DeployResult, RemoteServerUsersSnapshot Snapshot)> PromoteToAdminAsync(
+        ConnectionProfile sshProfile,
+        ResolvedCredential credential,
+        string? existingAccountName = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(sshProfile);
+        ArgumentNullException.ThrowIfNull(credential);
+
+        await using var shell = await shellFactory.ConnectAsync(sshProfile, credential, hostKeyPolicy, authPrompt, ct)
+            .ConfigureAwait(false);
+        var (snapshot, rawConfigJson) = await ReadExistingConfigLockedAsync(shell, sshProfile.Host.Trim(), ct).ConfigureAwait(false);
+
+        RemoteProxyUser promoted;
+        List<RemoteProxyUser> reordered;
+
+        var existingIdx = !string.IsNullOrWhiteSpace(existingAccountName)
+            ? snapshot.Users.ToList().FindIndex(u => string.Equals(u.Name, existingAccountName.Trim(), StringComparison.OrdinalIgnoreCase))
+            : -1;
+
+        if (existingIdx == 0)
+        {
+            promoted = snapshot.Users[0];
+            reordered = snapshot.Users.ToList();
+        }
+        else if (existingIdx > 0)
+        {
+            promoted = snapshot.Users[existingIdx];
+            reordered = new List<RemoteProxyUser>(snapshot.Users.Count) { promoted };
+            for (int i = 0; i < snapshot.Users.Count; i++)
+            {
+                if (i != existingIdx) reordered.Add(snapshot.Users[i]);
+            }
+        }
+        else
+        {
+            var deviceUserName = AllocateUniqueDeviceUserName(snapshot.Users, GetDefaultDeviceUserName());
+            promoted = new RemoteProxyUser(deviceUserName, GenerateSecret());
+            reordered = new List<RemoteProxyUser>(snapshot.Users.Count + 1) { promoted };
+            reordered.AddRange(snapshot.Users);
+        }
+
+        if (existingIdx != 0 || !snapshot.OnlineMonitoringEnabled)
+        {
+            var updatedConfigJson = RewriteConfigUsers(rawConfigJson, reordered, ensureClashApi: true);
+            var apply = await shell.RunAsync("sh -s", ToUnixLf(BuildUpdateConfigScript(updatedConfigJson)), ct).ConfigureAwait(false);
+            if (apply.ExitCode != 0)
+                throw new InvalidOperationException(DescribeRemoteFailure("接管远程代理管理员权限失败", apply.ExitCode, apply.Error));
+            logger.LogInformation("已通过 SSH 将当前设备提升为远程代理管理员（远程共 {Count} 个授权设备/用户）", reordered.Count);
+        }
+
+        var (refreshed, _) = await ReadExistingConfigLockedAsync(shell, sshProfile.Host.Trim(), ct).ConfigureAwait(false);
+        var probeRes = await shell.RunAsync("sh -s", ToUnixLf(BuildProbeScript()), ct).ConfigureAwait(false);
+        var status = ParseStatus(probeRes.Output);
+
+        var node = new AccelerationNode
+        {
+            Id = Guid.NewGuid(),
+            Name = $"{sshProfile.Name} · Hy2",
+            ServerHost = sshProfile.Host.Trim(),
+            ServerPort = refreshed.ListenPort,
+            Sni = refreshed.Sni,
+            CertificatePem = refreshed.CertificatePem,
+            TlsFingerprintSha256 = refreshed.TlsFingerprintSha256,
+            UseSalamanderObfs = refreshed.UseSalamanderObfs,
+            UpMbps = refreshed.UpMbps,
+            DownMbps = refreshed.DownMbps,
+            LinkedSshProfileId = sshProfile.Id,
+            AccountName = promoted.Name,
+            IsAdmin = true,
+            UpdatedAtUtc = DateTimeOffset.UtcNow,
+        };
+
+        var deployResult = new AccelerationDeployResult(
+            node,
+            new AccelerationSecret(promoted.Password, refreshed.ObfsPassword),
+            status,
+            FirewallHint: null);
+        return (deployResult, refreshed);
+    }
+
     private static async Task<(RemoteServerUsersSnapshot Snapshot, string RawConfigJson)> ReadExistingConfigLockedAsync(
         IRemoteShell shell,
         string serverHost,

@@ -105,7 +105,7 @@
                             Command="{Binding AddUserCommand}" />
                 </Grid>
 
-                <!-- 非管理员角色权限说明 -->
+                <!-- 非管理员角色权限说明（拥有 SSH root/sudo 权限的所有者可一键接管为管理员，适用于改主机名或换机场景） -->
                 <Border Margin="0,14,0,0"
                         Padding="12,9"
                         CornerRadius="8"
@@ -113,10 +113,29 @@
                         BorderBrush="{DynamicResource Stroke.Subtle}"
                         BorderThickness="1"
                         Visibility="{Binding ShowRoleNotice, Converter={StaticResource BoolToVisibility}}">
-                    <TextBlock Text="{Binding RoleNoticeText}"
-                               Style="{StaticResource Text.Caption}"
-                               Foreground="{DynamicResource Text.Secondary}"
-                               TextWrapping="Wrap" />
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0"
+                                   Text="{Binding RoleNoticeText}"
+                                   Style="{StaticResource Text.Caption}"
+                                   Foreground="{DynamicResource Text.Secondary}"
+                                   TextWrapping="Wrap"
+                                   VerticalAlignment="Center"
+                                   Margin="0,0,12,0" />
+                        <Button Grid.Column="1"
+                                Style="{StaticResource Button.Secondary}"
+                                Content="设为管理员…"
+                                ToolTip="适用于更改本机计算机名、重装系统或更换设备后恢复管理权（不重置任何已有密钥）"
+                                Padding="10,4"
+                                FontSize="12"
+                                VerticalAlignment="Center"
+                                Visibility="{Binding CanClaimAdmin, Converter={StaticResource BoolToVisibility}}"
+                                IsEnabled="{Binding IsBusy, Converter={StaticResource InverseBool}}"
+                                Command="{Binding ClaimAdminCommand}" />
+                    </Grid>
                 </Border>
 
                 <!-- 已授权设备与用户列表 -->

@@ -320,8 +320,7 @@
                                         Command="{Binding DataContext.ShareAccelerationForRowCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                         CommandParameter="{Binding}" />
                                 <Button Style="{StaticResource Text.StatLink}" Content="管理用户…" FontSize="11.5" Margin="0,0,12,2"
-                                        ToolTip="查看在线用户并为多名成员分配独立密钥"
-                                        Visibility="{Binding IsAccelerationAdmin, Converter={StaticResource BoolToVisibility}}"
+                                        ToolTip="查看已授权设备、管理成员或接管管理员权限"
                                         Command="{Binding DataContext.ManageAccelerationUsersForRowCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                         CommandParameter="{Binding}" />
                                 <Button Style="{StaticResource Text.StatLink}" Content="移除本设备" FontSize="11.5" Margin="0,0,0,2"

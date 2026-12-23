@@ -1899,6 +1899,7 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
             return;
         }
 
+        var previousName = item.Profile.Name;
         var result = await _dialogs.EditConnectionAsync(item.Profile);
         if (result is null)
         {
@@ -1906,6 +1907,10 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
         }
 
         await _connections.UpdateAsync(result.Profile);
+        if (_acceleration is not null)
+        {
+            await _acceleration.SyncNodeForEditedProfileAsync(result.Profile, previousName);
+        }
         await LoadAsync();
 
         SelectedItem = FindAndShow(result.Profile.Id);

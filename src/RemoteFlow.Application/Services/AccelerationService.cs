@@ -292,7 +292,7 @@ public sealed class AccelerationService : IAccelerationService
         ArgumentNullException.ThrowIfNull(sshProfile);
         var localNode = FindNodeForSshProfile(sshProfile.Id);
         if (localNode?.IsAdmin == false)
-            throw new InvalidOperationException("仅管理员设备可以卸载远程代理服务；普通设备请在“管理代理用户”中移除本设备。");
+            throw new InvalidOperationException("仅管理员设备可以卸载远程代理服务；普通设备请在“管理用户”中移除本设备。");
 
         using var stored = await ResolveCredentialAsync(sshProfile, enteredCredential, ct).ConfigureAwait(false);
         var cred = enteredCredential ?? stored!;
@@ -682,6 +682,114 @@ public sealed class AccelerationService : IAccelerationService
         var snap = await deployer.EnableOnlineMonitoringAsync(sshProfile, enteredCredential ?? stored!, ct).ConfigureAwait(false);
         await TryRecordOnlineSummaryAsync(sshProfile, snap, ct).ConfigureAwait(false);
         return snap;
+    }
+
+    public async Task<RemoteServerUsersSnapshot> ClaimRemoteAdminAsync(
+        ConnectionProfile sshProfile,
+        ResolvedCredential? enteredCredential = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(sshProfile);
+        if (sshProfile.Protocol != RemoteFlow.Core.Models.ProtocolType.Ssh)
+            throw new InvalidOperationException("只有 SSH 服务器支持接管远程代理管理员权限。");
+
+        await _mutex.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var existing = FindNodeForSshProfile(sshProfile.Id);
+            using var stored = await ResolveCredentialAsync(sshProfile, enteredCredential, ct).ConfigureAwait(false);
+            var (deployResult, snap) = await deployer.PromoteToAdminAsync(
+                sshProfile,
+                enteredCredential ?? stored!,
+                existing?.AccountName,
+                ct).ConfigureAwait(false);
+
+            AccelerationNode target;
+            if (existing is not null)
+            {
+                existing.Name = string.IsNullOrWhiteSpace(existing.Name) ? deployResult.Node.Name : existing.Name;
+                existing.ServerHost = deployResult.Node.ServerHost;
+                existing.ServerPort = deployResult.Node.ServerPort;
+                existing.Sni = deployResult.Node.Sni;
+                existing.CertificatePem = deployResult.Node.CertificatePem;
+                existing.TlsFingerprintSha256 = deployResult.Node.TlsFingerprintSha256;
+                existing.UseSalamanderObfs = deployResult.Node.UseSalamanderObfs;
+                existing.UpMbps = deployResult.Node.UpMbps;
+                existing.DownMbps = deployResult.Node.DownMbps;
+                existing.AccountName = deployResult.Node.AccountName;
+                existing.IsAdmin = true;
+                existing.UpdatedAtUtc = DateTimeOffset.UtcNow;
+                target = existing;
+            }
+            else
+            {
+                target = deployResult.Node;
+                settings.Acceleration.Nodes.Add(target);
+            }
+
+            await secretStore.SaveAsync(target.Id, deployResult.Secret, ct).ConfigureAwait(false);
+            settings.Acceleration.ActiveNodeId ??= target.Id;
+            await settingsStore.SaveAsync(settings, ct).ConfigureAwait(false);
+            await _sync.TrackUpsertAsync(SyncEntityTypes.ProxyNode, target.Id.ToString(), ct).ConfigureAwait(false);
+
+            if (ActiveNode?.Id == target.Id)
+                ActiveNode = target.Clone();
+
+            await TryRecordOnlineSummaryAsync(sshProfile, snap, ct).ConfigureAwait(false);
+            SetState(State == AccelerationState.Error ? AccelerationState.Idle : State);
+            return snap;
+        }
+        finally { _mutex.Release(); }
+    }
+
+    public async Task SyncNodeForEditedProfileAsync(
+        ConnectionProfile editedProfile,
+        string? previousName = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(editedProfile);
+        if (editedProfile.Protocol != RemoteFlow.Core.Models.ProtocolType.Ssh) return;
+
+        await _mutex.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var node = FindNodeForSshProfile(editedProfile.Id);
+            if (node is null) return;
+
+            bool changed = false;
+            var newHost = editedProfile.Host.Trim();
+            if (!string.IsNullOrEmpty(newHost) && !string.Equals(node.ServerHost, newHost, StringComparison.OrdinalIgnoreCase))
+            {
+                node.ServerHost = newHost;
+                changed = true;
+            }
+
+            var expectedOldName = string.IsNullOrWhiteSpace(previousName) ? null : $"{previousName} · Hy2";
+            var newNodeName = $"{editedProfile.Name} · Hy2";
+            if ((string.IsNullOrWhiteSpace(node.Name) || string.Equals(node.Name, expectedOldName, StringComparison.Ordinal))
+                && !string.Equals(node.Name, newNodeName, StringComparison.Ordinal))
+            {
+                node.Name = newNodeName;
+                changed = true;
+            }
+
+            if (_onlineSummaries.TryGetValue(editedProfile.Id, out var oldSummary)
+                && !string.Equals(oldSummary.ServerName, editedProfile.Name, StringComparison.Ordinal))
+            {
+                _onlineSummaries[editedProfile.Id] = oldSummary with { ServerName = editedProfile.Name };
+                RaiseOnlineSummariesChanged();
+            }
+
+            if (!changed) return;
+
+            node.UpdatedAtUtc = DateTimeOffset.UtcNow;
+            await settingsStore.SaveAsync(settings, ct).ConfigureAwait(false);
+            await _sync.TrackUpsertAsync(SyncEntityTypes.ProxyNode, node.Id.ToString(), ct).ConfigureAwait(false);
+            if (ActiveNode?.Id == node.Id)
+                ActiveNode = node.Clone();
+            SetState(_state, LastError, ProgressMessage);
+        }
+        finally { _mutex.Release(); }
     }
 
     public Task RefreshAdminOnlineSummariesAsync(

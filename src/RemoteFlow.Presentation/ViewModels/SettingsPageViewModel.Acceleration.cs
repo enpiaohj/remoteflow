@@ -1020,7 +1020,13 @@ public sealed partial class SettingsPageViewModel
                         SyncAccelerationNodes();
                         RefreshAccelerationStatus();
                     },
-                enableMonitoringAsync: ct => _acceleration.EnableRemoteOnlineMonitoringAsync(profile, credential, ct));
+                enableMonitoringAsync: ct => _acceleration.EnableRemoteOnlineMonitoringAsync(profile, credential, ct),
+                claimAdminAsync: ct => _acceleration.ClaimRemoteAdminAsync(profile, credential, ct),
+                onAdminClaimed: () =>
+                {
+                    SyncAccelerationNodes();
+                    RefreshAccelerationStatus();
+                });
             await _dialogs.ManageProxyUsersAsync(vm);
         }
     }
@@ -1068,7 +1074,13 @@ public sealed partial class SettingsPageViewModel
                         RefreshAccelerationStatus();
                     },
                 enableMonitoringAsync: ct => _acceleration.EnableRemoteOnlineMonitoringAsync(profile, credential, ct),
-                openSettingsAction: openSettingsFallback);
+                openSettingsAction: openSettingsFallback,
+                claimAdminAsync: ct => _acceleration.ClaimRemoteAdminAsync(profile, credential, ct),
+                onAdminClaimed: () =>
+                {
+                    SyncAccelerationNodes();
+                    RefreshAccelerationStatus();
+                });
             await _dialogs.ManageProxyUsersAsync(vm);
         }
         return true;
