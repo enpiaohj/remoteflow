@@ -33,11 +33,16 @@
 - `dotnet build RemoteFlow.slnx -c Release`：0 警告、0 错误。
 - 自动化测试：Core 182 项、Integration 1,027 项（含 8 项 P2P 全栈与双栈 STUN / 回收回归测试；5 项外部云服务测试跳过）、Windows 441 项（7 项需本机 WinRM 测试跳过），全部通过，0 失败。
 - 实机跨网实测：手机热点 4G/5G NAT ↔ 局域网 NAT 首次穿透直连成功；配合已上线生产的 `AppsCloud v0.18.1` 验证在线发现、NAT 探测与端到端加密直连。
-- 正式 EXE 冒烟与走查（隔离数据）：待构建后回填。
+- 正式 EXE 冒烟与走查（隔离数据）：版本 `0.50.0+a598f50`，首帧画出 1345 ms、可交互合计 1384 ms，退出码 0，无 `-wal` / `-shm` 残留，日志 0 警告 0 错误；更新压缩包已验证仅含单一 `RemoteFlow-v0.50.0-win-x64.exe`。
 - 未执行：macOS 构建（本机无 macOS 环境）。
 
 ### Artifacts
-<!-- ARTIFACTS_PLACEHOLDER -->
+- `RemoteFlow-v0.50.0-win-x64.exe`
+  - Size：216,934,795 bytes
+  - SHA-256：`9837AE2426635A10790F0C0342C750E2B967A0A62069DC7D3B00EFB255D71FF2`
+- `RemoteFlow-v0.50.0-win-x64.zip`（内含同一份 EXE）
+  - Size：94,608,420 bytes
+  - SHA-256：`D54D6721BA5899B657D816B57B99A4EA4242068F4D1F38027C42A9A2F4937C0D`
 
 ## [0.49.1] — 2026-12-23
 
