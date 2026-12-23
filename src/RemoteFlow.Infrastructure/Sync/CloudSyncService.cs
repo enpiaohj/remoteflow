@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using RemoteFlow.Core.Cloud;
 using RemoteFlow.Core.Models;
+using RemoteFlow.Core.P2p;
 using RemoteFlow.Infrastructure.Security;
 using RemoteFlow.Infrastructure.Settings;
 
@@ -22,7 +23,7 @@ public sealed class CloudSyncService(
     LocalDataWiper? wiper = null,
     Core.Diagnostics.ISystemInfoCollector? systemInfo = null,
     SyncEntityLabeler? labeler = null,
-    VaultSwitchDetector? vaultSwitch = null) : ICloudSyncService
+    VaultSwitchDetector? vaultSwitch = null) : ICloudSyncService, IP2pVaultContextProvider
 {
     private const string AppId = "com.appscloud.remoteflow";
 
@@ -37,6 +38,17 @@ public sealed class CloudSyncService(
     public bool IsSignedIn { get; private set; }
 
     public bool IsVaultUnlocked => _session is not null;
+
+    public bool TryGetVaultContext(out P2pVaultContext context)
+    {
+        if (_session is { IsUnlocked: true } s && _userId != Guid.Empty)
+        {
+            context = new P2pVaultContext(_userId, AppId, _keyVersion, s);
+            return true;
+        }
+        context = null!;
+        return false;
+    }
 
     public async Task<CloudUnlockState> SignInAsync(
         string baseUrl, string email, string password, CancellationToken ct = default)
@@ -274,7 +286,7 @@ public sealed class CloudSyncService(
         string[] order =
         [
             SyncEntityTypes.Connection, SyncEntityTypes.Credential, SyncEntityTypes.CredentialSecret,
-            SyncEntityTypes.Group, SyncEntityTypes.Tag, SyncEntityTypes.ProxyNode, SyncEntityTypes.MacStreamSecret,
+            SyncEntityTypes.Group, SyncEntityTypes.Tag, SyncEntityTypes.ProxyNode, SyncEntityTypes.MacStreamSecret, SyncEntityTypes.P2pRelay,
         ];
         return
         [

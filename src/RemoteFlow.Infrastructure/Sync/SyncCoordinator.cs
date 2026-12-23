@@ -573,6 +573,7 @@ public sealed class SyncCoordinator(
         SyncEntityTypes.Connection => 2,
         SyncEntityTypes.ProxyNode => 3,
         SyncEntityTypes.MacStreamSecret => 3,
+        SyncEntityTypes.P2pRelay => 3,
         _ => 0,
     };
 

@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    RemoteFlow.P2p —— 平台无关的用户态 P2P NAT 穿透与加密流复用引擎（net10.0）。
+    不依赖虚拟网卡驱动、不需要管理员权限，Windows 与 macOS 共用同一套协议栈：
+      • RFC 5389 STUN 客户端与 NAT 类型判定
+      • LAN / IPv6 / STUN 候选采集
+      • AES-256-GCM 双向 UDP 打洞与单边对称 NAT 生日碰撞
+      • 用户态可靠流复用与 P2pSessionRoute（ISessionRoute）
+      • 用户自有中继（BYO Relay）盲转发适配
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>RemoteFlow.P2p</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\RemoteFlow.Core\RemoteFlow.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="RemoteFlow.IntegrationTests" />
+  </ItemGroup>
+
+</Project>

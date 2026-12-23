@@ -4,6 +4,7 @@ using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
 using RemoteFlow.Core.Cloud;
 using RemoteFlow.Core.Models;
+using RemoteFlow.Core.P2p;
 using RemoteFlow.Presentation.Services;
 
 namespace RemoteFlow.Presentation.ViewModels;
@@ -42,8 +43,16 @@ public sealed partial class CloudSyncViewModel(
     ICloudSyncService sync,
     IDialogService dialogs,
     AppSettings settings,
-    ILogger<CloudSyncViewModel> logger) : ObservableObject
+    ILogger<CloudSyncViewModel> logger,
+    IP2pService? p2p = null) : ObservableObject
 {
+    partial void OnStateChanged(CloudSyncUiState value)
+    {
+        if (p2p is not null && value is CloudSyncUiState.Ready or CloudSyncUiState.SignedOut)
+        {
+            _ = p2p.SyncHostModeAsync();
+        }
+    }
     [ObservableProperty]
     private bool _isBusy;
 

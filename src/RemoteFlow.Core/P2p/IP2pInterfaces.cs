@@ -1,0 +1,143 @@
+using RemoteFlow.Core.Cloud;
+using RemoteFlow.Core.Models;
+using RemoteFlow.Core.Sessions;
+
+namespace RemoteFlow.Core.P2p;
+
+/// <summary>P2P 信令加解密所需的已解锁 Vault 上下文（VMK 不离开 <see cref="IVaultSession"/>）。</summary>
+public sealed record P2pVaultContext(Guid UserId, string AppId, int KeyVersion, IVaultSession Session);
+
+/// <summary>提供当前已解锁的云端 Vault 上下文（由 <c>CloudSyncService</c> 实现，单元测试可直接注入 Stub）。</summary>
+public interface IP2pVaultContextProvider
+{
+    bool TryGetVaultContext(out P2pVaultContext context);
+}
+
+/// <summary>
+/// P2P 协调信令客户端抽象（默认对接 appscloud.cn，绝不承担数据面流量中继）。
+/// </summary>
+public interface IP2pSignalingClient
+{
+    /// <summary>上报本机在线心跳与开放的服务能力。</summary>
+    Task<P2pPresenceAck> UpdatePresenceAsync(P2pPresenceUpdate update, CancellationToken ct = default);
+
+    /// <summary>主动声明本机下线（退出或关闭被控模式时调用）。</summary>
+    Task RemovePresenceAsync(CancellationToken ct = default);
+
+    /// <summary>获取同账号下当前在线的已批准设备列表。</summary>
+    Task<IReadOnlyList<P2pPeerInfo>> GetPeersAsync(CancellationToken ct = default);
+
+    /// <summary>向目标设备投递一条端到端加密的信令信封。</summary>
+    Task<string> SendSignalAsync(
+        Guid targetDeviceId,
+        Guid sessionId,
+        P2pSignalKind kind,
+        int keyVersion,
+        string nonceBase64,
+        string ciphertextBase64,
+        CancellationToken ct = default);
+
+    /// <summary>以 SSE 长连接持续接收发往本机的加密信令流。</summary>
+    IAsyncEnumerable<P2pEncryptedSignal> StreamSignalsAsync(CancellationToken ct = default);
+}
+
+/// <summary>用户自有中继共享密钥的平台安全存储（Windows DPAPI / macOS Keychain）。</summary>
+public interface IP2pRelaySecretStore
+{
+    Task SaveAsync(string relayKey, string secret, CancellationToken ct = default);
+    Task<string?> LoadAsync(string relayKey, CancellationToken ct = default);
+    Task DeleteAsync(string relayKey, CancellationToken ct = default);
+}
+
+/// <summary>被控端本地服务端口映射表（严格限定 127.0.0.1，防 SSRF）。</summary>
+public static class P2pServiceWhitelist
+{
+    public const string Rdp = "rdp";
+    public const string Ssh = "ssh";
+    public const string Vnc = "vnc";
+    public const string MacStream = "macstream";
+
+    /// <summary>解析允许的服务名到本机回环默认端口；未授权或未知服务返回 null。</summary>
+    public static int? ResolveLocalPort(string service, IReadOnlyDictionary<string, int>? overrides = null)
+    {
+        if (string.IsNullOrWhiteSpace(service)) return null;
+        var key = service.Trim().ToLowerInvariant();
+        if (overrides is not null && overrides.TryGetValue(key, out var customPort) && customPort is >= 1 and <= 65535)
+            return customPort;
+
+        return key switch
+        {
+            Rdp => 3389,
+            Ssh => 22,
+            Vnc => 5900,
+            MacStream => 15900,
+            _ => null,
+        };
+    }
+}
+
+/// <summary>供 <c>SessionRouteResolver</c> 在连接设置了 P2P 目标设备时创建端到端加密的 <see cref="ISessionRoute"/>。</summary>
+public interface IP2pRouteFactory
+{
+    Task<ISessionRoute> CreateP2pRouteAsync(
+        Guid targetDeviceId,
+        string targetDeviceName,
+        string serviceName,
+        CancellationToken ct = default);
+}
+
+/// <summary>通过 SSH 在用户自有 Linux 服务器上一键部署或卸载极简加密 UDP 中继（BYO Relay）。</summary>
+public interface IP2pRelayDeployer
+{
+    Task<(int ListenPort, string SharedSecret)> DeployAsync(
+        ConnectionProfile sshProfile,
+        ResolvedCredential credential,
+        int listenPort,
+        ISessionRoute? route = null,
+        CancellationToken ct = default);
+
+    Task UninstallAsync(
+        ConnectionProfile sshProfile,
+        ResolvedCredential credential,
+        ISessionRoute? route = null,
+        CancellationToken ct = default);
+}
+
+/// <summary>P2P 被控端驻留、在线设备发现、NAT 探测与自有中继部署应用服务。</summary>
+public interface IP2pService : IP2pRouteFactory
+{
+    bool IsHostModeRunning { get; }
+    P2pNatType LastDetectedNatType { get; }
+    bool LastDetectedIpv6 { get; }
+    string HostStatusSummary { get; }
+    event EventHandler? StatusChanged;
+
+    /// <summary>按当前 <c>AppSettings.P2p.HostModeEnabled</c> 启动或停止本机被控端心跳与信令监听。</summary>
+    Task SyncHostModeAsync(CancellationToken ct = default);
+
+    /// <summary>拉取同一云账号下当前在线且已批准的其他 P2P 设备。</summary>
+    Task<IReadOnlyList<P2pPeerInfo>> GetOnlinePeersAsync(CancellationToken ct = default);
+
+    /// <summary>一键探测本机 STUN NAT 类型、公网映射地址与 IPv6 就绪状态。</summary>
+    Task<(P2pStunResult Stun, bool HasGlobalIpv6)> ProbeLocalNetworkAsync(CancellationToken ct = default);
+
+    /// <summary>保存用户手动填写的自有中继配置与共享密钥（密钥入安全存储并触发 E2EE 云同步）。</summary>
+    Task SaveManualRelayAsync(bool enabled, string host, int port, string? sharedSecret, CancellationToken ct = default);
+
+    /// <summary>读取当前自有中继是否已保存共享密钥（不返回明文给 ViewModel）。</summary>
+    Task<bool> HasRelaySecretAsync(CancellationToken ct = default);
+
+    /// <summary>通过 SSH 在用户自有 Linux 服务器上一键部署加密 UDP 中继。</summary>
+    Task DeployRelayViaSshAsync(
+        ConnectionProfile sshProfile,
+        int listenPort = 15910,
+        ResolvedCredential? enteredCredential = null,
+        CancellationToken ct = default);
+
+    /// <summary>通过 SSH 卸载用户自有 Linux 服务器上的加密 UDP 中继并清理本地配置。</summary>
+    Task UninstallRelayViaSshAsync(
+        ConnectionProfile sshProfile,
+        ResolvedCredential? enteredCredential = null,
+        CancellationToken ct = default);
+}
+

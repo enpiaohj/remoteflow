@@ -130,7 +130,8 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
         IFileTransferLauncher? fileTransferLauncher = null,
         IWakeOnLanSender? wakeSender = null,
         RemoteFlow.Core.Acceleration.IAccelerationService? acceleration = null,
-        RemoteFlow.Core.MacStream.IMacStreamService? macStream = null)
+        RemoteFlow.Core.MacStream.IMacStreamService? macStream = null,
+        RemoteFlow.Core.P2p.IP2pService? p2p = null)
     {
         _wakeSender = wakeSender;
         _connections = connections;
@@ -148,6 +149,7 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
         _fileTransferLauncher = fileTransferLauncher;
         _acceleration = acceleration;
         _macStream = macStream;
+        _p2p = p2p;
 
         Items = [];
 
@@ -2064,6 +2066,7 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
     {
         await LoadAsync();
         await RefreshAccelerationOnUserRefreshAsync();
+        _ = RefreshOnlineP2pPeersAsync();
     }
 
     // ── 在线探测（连接工作台）────────────────────────────────────

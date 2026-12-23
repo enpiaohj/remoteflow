@@ -4,6 +4,7 @@ using RemoteFlow.Core.Abstractions;
 using RemoteFlow.Core.Acceleration;
 using RemoteFlow.Core.MacStream;
 using RemoteFlow.Core.Models;
+using RemoteFlow.Core.P2p;
 using RemoteFlow.Infrastructure.Data;
 using RemoteFlow.Infrastructure.Settings;
 
@@ -23,7 +24,8 @@ public sealed class LocalDataWiper(
     JsonSettingsStore? settingsStore = null,
     IAccelerationSecretStore? proxySecretStore = null,
     ProxyNodeChangeBus? proxyChangeBus = null,
-    IMacStreamSecretStore? macStreamSecretStore = null)
+    IMacStreamSecretStore? macStreamSecretStore = null,
+    IP2pRelaySecretStore? p2pRelaySecretStore = null)
 {
     /// <summary>
     /// 事务性清空。凭据的 Secret / 私钥先经平台密钥库删除（不写入 SQLite）。
@@ -86,6 +88,17 @@ public sealed class LocalDataWiper(
             settings.Acceleration.ActiveNodeId = null;
             await settingsStore.SaveAsync(settings, ct);
             proxyChangeBus?.NotifyChanged();
+        }
+
+        // 清除本机 P2P 自有中继配置与安全密钥。
+        if (settings is not null && settingsStore is not null && p2pRelaySecretStore is not null)
+        {
+            await p2pRelaySecretStore.DeleteAsync(Sources.P2pRelaySyncSource.DefaultEntityId, ct);
+            if (settings.P2p.Relay.IsConfigured || settings.P2p.Relay.Enabled)
+            {
+                settings.P2p.Relay = new P2pRelayConfig();
+                await settingsStore.SaveAsync(settings, ct);
+            }
         }
 
         logger.LogInformation("已清除本地业务数据与同步状态（{SecretRefs} 个凭据 Secret 已从平台保险库删除）",

@@ -23,6 +23,7 @@ public enum SettingsTab
     Rdp,
     Ssh,
     Proxy,
+    P2p,
     Vnc,
     Security,
     Cloud,
@@ -147,12 +148,14 @@ public sealed partial class SettingsPageViewModel : ObservableObject
         RemoteFlow.Core.Import.IRdpHistorySource? rdpHistory = null,
         RemoteFlow.Core.Acceleration.IAccelerationService? accelerationService = null,
         IConnectionRepository? connectionRepository = null,
-        IUiDispatcher? dispatcher = null)
+        IUiDispatcher? dispatcher = null,
+        RemoteFlow.Core.P2p.IP2pService? p2pService = null)
     {
         _connectionImport = connectionImport;
         _rdpHistory = rdpHistory;
         _powerShellTrustedHosts = powerShellTrustedHosts;
         _acceleration = accelerationService;
+        _p2p = p2pService;
         _connectionRepository = connectionRepository;
         _uiDispatcher = dispatcher;
         Cloud = cloudSync;
@@ -184,6 +187,7 @@ public sealed partial class SettingsPageViewModel : ObservableObject
         };
 
         InitializeAcceleration();
+        InitializeP2p();
     }
 
     /// <summary>「Cloud Sync」子面板。</summary>

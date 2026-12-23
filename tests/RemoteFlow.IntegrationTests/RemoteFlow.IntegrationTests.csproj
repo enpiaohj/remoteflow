@@ -18,6 +18,7 @@
     <ProjectReference Include="..\..\src\RemoteFlow.Core\RemoteFlow.Core.csproj" />
     <ProjectReference Include="..\..\src\RemoteFlow.Application\RemoteFlow.Application.csproj" />
     <ProjectReference Include="..\..\src\RemoteFlow.Infrastructure\RemoteFlow.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\src\RemoteFlow.P2p\RemoteFlow.P2p.csproj" />
     <ProjectReference Include="..\..\src\RemoteFlow.Presentation\RemoteFlow.Presentation.csproj" />
     <ProjectReference Include="..\..\src\RemoteFlow.Protocol.Ssh\RemoteFlow.Protocol.Ssh.csproj" />
     <ProjectReference Include="..\..\src\RemoteFlow.Protocol.Vnc\RemoteFlow.Protocol.Vnc.csproj" />

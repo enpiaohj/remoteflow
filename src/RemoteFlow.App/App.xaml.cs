@@ -416,6 +416,28 @@ public partial class App : System.Windows.Application
             sp.GetRequiredService<ILogger<AppServices.MacStreamService>>(),
             sp.GetService<RemoteFlow.Core.Cloud.ISyncChangeTracker>()));
 
+        // P2P 点对点直连（appscloud.cn 纯信令协调，绝不中继流量；支持用户自有中继 SSH 一键部署）。
+        services.AddSingleton<RemoteFlow.Core.P2p.IP2pRelayDeployer>(sp => new AppServices.SshP2pRelayDeployer(
+            sp.GetRequiredService<RemoteFlow.Core.Tunnels.IRemoteShellFactory>(),
+            sp.GetRequiredService<ISshHostKeyPolicy>(),
+            sp.GetRequiredService<ISshInteractiveAuthPrompt>(),
+            sp.GetRequiredService<ILogger<AppServices.SshP2pRelayDeployer>>()));
+        services.AddSingleton<AppServices.P2pCoordinatorService>(sp => new AppServices.P2pCoordinatorService(
+            sp.GetRequiredService<RemoteFlow.Core.P2p.IP2pSignalingClient>(),
+            sp.GetRequiredService<RemoteFlow.Core.P2p.IP2pVaultContextProvider>(),
+            sp.GetRequiredService<RemoteFlow.Core.P2p.IP2pRelaySecretStore>(),
+            sp.GetRequiredService<AppSettings>(),
+            sp.GetRequiredService<JsonSettingsStore>(),
+            sp.GetRequiredService<AppServices.CredentialService>(),
+            () => sp.GetRequiredService<AppServices.SessionRouteResolver>(),
+            sp.GetRequiredService<RemoteFlow.Core.P2p.IP2pRelayDeployer>(),
+            sp.GetRequiredService<ISshHostKeyPolicy>(),
+            sp.GetRequiredService<ISshInteractiveAuthPrompt>(),
+            sp.GetService<RemoteFlow.Core.Cloud.ISyncChangeTracker>(),
+            sp.GetRequiredService<ILogger<AppServices.P2pCoordinatorService>>()));
+        services.AddSingleton<RemoteFlow.Core.P2p.IP2pService>(sp => sp.GetRequiredService<AppServices.P2pCoordinatorService>());
+        services.AddSingleton<RemoteFlow.Core.P2p.IP2pRouteFactory>(sp => sp.GetRequiredService<AppServices.P2pCoordinatorService>());
+
         // ── 协议 Provider：新增协议只需在此追加一行 ───────────────
         services.AddSingleton<IConnectionProvider, RdpConnectionProvider>();
         services.AddSingleton<IConnectionProvider, SshConnectionProvider>();

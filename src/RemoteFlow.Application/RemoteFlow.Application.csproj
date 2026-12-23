@@ -12,6 +12,7 @@
   <ItemGroup>
     <ProjectReference Include="..\RemoteFlow.Core\RemoteFlow.Core.csproj" />
     <ProjectReference Include="..\RemoteFlow.Infrastructure\RemoteFlow.Infrastructure.csproj" />
+    <ProjectReference Include="..\RemoteFlow.P2p\RemoteFlow.P2p.csproj" />
   </ItemGroup>
 
   <ItemGroup>

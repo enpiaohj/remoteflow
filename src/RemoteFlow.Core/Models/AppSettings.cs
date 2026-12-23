@@ -347,6 +347,10 @@ public sealed class AppSettings
     /// <summary>加速通道非敏感配置与节点列表（密钥由 DPAPI 安全存储独立保存）。</summary>
     public Acceleration.AccelerationSettings Acceleration { get; set; } = new();
 
+    // ── P2P 点对点直连与用户自有中继（appscloud.cn 纯信令协调）──
+    /// <summary>P2P 被控模式白名单与自有中继非敏感配置（中继共享密钥由安全存储独立保存）。</summary>
+    public P2p.P2pSettings P2p { get; set; } = new();
+
     public AppSettings Clone()
     {
         var copy = (AppSettings)MemberwiseClone();
@@ -355,6 +359,7 @@ public sealed class AppSettings
         copy.ConnectionColumnWidths = new(ConnectionColumnWidths);
         copy.LastSessionProfileIds = [.. LastSessionProfileIds];
         copy.Acceleration = Acceleration.Clone();
+        copy.P2p = (P2p ?? new P2p.P2pSettings()).Clone();
         return copy;
     }
 }

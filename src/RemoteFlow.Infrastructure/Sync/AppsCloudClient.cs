@@ -289,6 +289,33 @@ public sealed class AppsCloudClient(
 
     // ── Token 生命周期 ─────────────────────────────────────────
 
+    internal async Task<HttpResponseMessage> SendAuthorizedAsync(
+        HttpMethod method, string path, object? body, CancellationToken ct) =>
+        await SendAsync(method, path, body, authenticated: true, ct);
+
+    internal async Task<HttpResponseMessage> SendAuthorizedStreamAsync(
+        HttpMethod method, string path, CancellationToken ct)
+    {
+        var response = await SendStreamOnceAsync(method, path, ct);
+        if (response.StatusCode == HttpStatusCode.Unauthorized)
+        {
+            response.Dispose();
+            await RefreshAccessTokenAsync(force: true, ct);
+            response = await SendStreamOnceAsync(method, path, ct);
+        }
+        return response;
+    }
+
+    private async Task<HttpResponseMessage> SendStreamOnceAsync(
+        HttpMethod method, string path, CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(method, new Uri(endpoint.RequireBase(), path));
+        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
+        var token = await GetAccessTokenAsync(ct);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+    }
+
     private async Task<HttpResponseMessage> SendAsync(
         HttpMethod method, string path, object? body, bool authenticated, CancellationToken ct)
     {

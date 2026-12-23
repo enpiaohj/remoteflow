@@ -26,6 +26,7 @@ public sealed class SyncEntityLabeler(
         SyncEntityTypes.Tag => "标签",
         SyncEntityTypes.ProxyNode => "网络代理",
         SyncEntityTypes.MacStreamSecret => "Mac 轻代理令牌",
+        SyncEntityTypes.P2pRelay => "P2P 自有中继",
         _ => entityType,
     };
 
@@ -81,6 +82,11 @@ public sealed class SyncEntityLabeler(
                 var connection = await connections.GetByIdAsync(id, ct);
                 return connection is null ? "（已删除连接的 Mac 轻代理令牌）" : $"{connection.Name} 的 Mac 轻代理令牌";
             }
+
+            case SyncEntityTypes.P2pRelay:
+                return string.IsNullOrWhiteSpace(settings?.P2p.Relay.Host)
+                    ? "P2P 自有中继"
+                    : $"P2P 自有中继（{settings.P2p.Relay.Host}:{settings.P2p.Relay.Port}）";
 
             default:
                 return id.ToString("D")[..8];

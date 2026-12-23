@@ -131,7 +131,9 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl
             IPAddress? lanIpv4 = null;
             if (_request.Route is null)
                 lanIpv4 = await TryResolveLanIpv4Async(Profile.Host.Trim(), ct).ConfigureAwait(false);
-            TransportMode = _request.Route is not null ? "跳转 TCP" : "TCP";
+            TransportMode = _request.Route is not null
+                ? (_request.Route.JumpName.StartsWith("P2P", StringComparison.OrdinalIgnoreCase) ? _request.Route.JumpName : "跳转 TCP")
+                : "TCP";
 
             var endpoint = _request.Route is { } route
                 ? await route.OpenAsync(Profile.Host.Trim(), macOpts.StreamPort, ct).ConfigureAwait(false)

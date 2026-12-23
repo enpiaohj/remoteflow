@@ -4,6 +4,8 @@ using RemoteFlow.Core.Acceleration;
 using RemoteFlow.Core.Cloud;
 using RemoteFlow.Core.MacStream;
 using RemoteFlow.Core.Models;
+using RemoteFlow.Core.P2p;
+using RemoteFlow.Infrastructure.P2p;
 using RemoteFlow.Infrastructure.Security;
 using RemoteFlow.Infrastructure.Settings;
 using RemoteFlow.Infrastructure.Sync;
@@ -28,7 +30,10 @@ public static class CloudSyncRegistration
 
         services.AddSingleton<ICloudTokenStore, CredentialVaultTokenStore>();
         services.AddSingleton<IVaultKeyStore, CredentialVaultKeyStore>();
-        services.AddSingleton<ICloudClient, AppsCloudClient>();
+        services.AddSingleton<AppsCloudClient>();
+        services.AddSingleton<ICloudClient>(sp => sp.GetRequiredService<AppsCloudClient>());
+        services.AddSingleton<IP2pSignalingClient, AppsCloudP2pSignalingClient>();
+        services.AddSingleton<IP2pRelaySecretStore, VaultP2pRelaySecretStore>();
 
         services.AddSingleton<RecoveryKeyService>();
         services.AddSingleton<VaultMasterKeyService>();
@@ -49,6 +54,10 @@ public static class CloudSyncRegistration
         services.AddSingleton<ISyncEntitySource>(sp => new MacStreamSecretSyncSource(
             sp.GetRequiredService<IConnectionRepository>(),
             sp.GetService<IMacStreamSecretStore>()));
+        services.AddSingleton<ISyncEntitySource>(sp => new P2pRelaySyncSource(
+            sp.GetService<AppSettings>(),
+            sp.GetService<JsonSettingsStore>(),
+            sp.GetService<IP2pRelaySecretStore>()));
 
         services.AddSingleton<SyncEntityLabeler>();
         services.AddSingleton<ICloudFirstJoinAdopter, CloudFirstJoinAdopter>();
@@ -57,7 +66,9 @@ public static class CloudSyncRegistration
         services.AddSingleton<SyncCoordinator>();
 
         services.AddSingleton<ISyncChangeTracker, OutboxSyncChangeTracker>();
-        services.AddSingleton<ICloudSyncService, CloudSyncService>();
+        services.AddSingleton<CloudSyncService>();
+        services.AddSingleton<ICloudSyncService>(sp => sp.GetRequiredService<CloudSyncService>());
+        services.AddSingleton<IP2pVaultContextProvider>(sp => sp.GetRequiredService<CloudSyncService>());
         services.AddSingleton<CloudSyncAutoRunner>();
 
         return services;

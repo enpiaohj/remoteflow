@@ -86,6 +86,19 @@ public sealed class AppDelegate : NSApplicationDelegate
             // 退出清理尽力而为。
         }
 
+        try
+        {
+            var p2p = _services?.GetService<AppServices.P2pCoordinatorService>();
+            if (p2p is not null)
+            {
+                Task.Run(async () => await p2p.DisposeAsync()).Wait(TimeSpan.FromSeconds(2));
+            }
+        }
+        catch
+        {
+            // 下线信令尽力而为。
+        }
+
         _services?.GetService<CloudSyncAutoRunner>()?.Dispose();
         LoggingSetup.Shutdown();
     }
@@ -272,6 +285,22 @@ public sealed class AppDelegate : NSApplicationDelegate
         services.AddSingleton<LocalBackupService>();
         services.AddSingleton<LocalDataWiper>();
         services.AddCloudSync();
+        services.AddSingleton<AppServices.P2pCoordinatorService>(sp => new AppServices.P2pCoordinatorService(
+            sp.GetRequiredService<RemoteFlow.Core.P2p.IP2pSignalingClient>(),
+            sp.GetRequiredService<RemoteFlow.Core.P2p.IP2pVaultContextProvider>(),
+            sp.GetRequiredService<RemoteFlow.Core.P2p.IP2pRelaySecretStore>(),
+            sp.GetRequiredService<AppSettings>(),
+            sp.GetRequiredService<JsonSettingsStore>(),
+            sp.GetRequiredService<AppServices.CredentialService>(),
+            () => sp.GetRequiredService<AppServices.SessionRouteResolver>(),
+            relayDeployer: null,
+            sp.GetService<ISshHostKeyPolicy>(),
+            authPrompt: null,
+            sp.GetService<RemoteFlow.Core.Cloud.ISyncChangeTracker>(),
+            sp.GetRequiredService<ILogger<AppServices.P2pCoordinatorService>>()));
+        services.AddSingleton<RemoteFlow.Core.P2p.IP2pService>(sp => sp.GetRequiredService<AppServices.P2pCoordinatorService>());
+        services.AddSingleton<RemoteFlow.Core.P2p.IP2pRouteFactory>(sp => sp.GetRequiredService<AppServices.P2pCoordinatorService>());
+        services.AddSingleton<AppServices.SessionRouteResolver>();
         services.AddSingleton<ISshHostKeyPolicy, RemoteFlow.Presentation.Services.InteractiveSshHostKeyPolicy>();
         services.AddSingleton<AppServices.SessionManager>();
 

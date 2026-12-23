@@ -1,5 +1,6 @@
 using RemoteFlow.Core.Abstractions;
 using RemoteFlow.Core.Models;
+using RemoteFlow.Core.P2p;
 using RemoteFlow.Core.Sessions;
 
 namespace RemoteFlow.Application.Services;
@@ -14,13 +15,32 @@ namespace RemoteFlow.Application.Services;
 public sealed class SessionRouteResolver(
     IConnectionRepository connections,
     CredentialService credentials,
-    ISessionRouteFactory? factory = null)
+    ISessionRouteFactory? factory = null,
+    IP2pRouteFactory? p2pFactory = null)
 {
     /// <returns>直接连接返回 null。返回的路由由调用方接管释放。</returns>
     public async Task<ISessionRoute?> CreateAsync(
         ConnectionProfile profile, ISshHostKeyPolicy? hostKeyPolicy, ISshInteractiveAuthPrompt? authPrompt,
         CancellationToken cancellationToken)
     {
+        if (profile.Network.P2pTargetDeviceId is { } p2pTargetId)
+        {
+            if (p2pFactory is null)
+                throw Unavailable("本平台版本暂不支持 P2P 点对点直连。");
+            var service = profile.Protocol switch
+            {
+                ProtocolType.Rdp => P2pServiceWhitelist.Rdp,
+                ProtocolType.Ssh => P2pServiceWhitelist.Ssh,
+                ProtocolType.Vnc when profile.Vnc.MacStream is { Enabled: true, IsDeployed: true } => P2pServiceWhitelist.MacStream,
+                ProtocolType.Vnc => P2pServiceWhitelist.Vnc,
+                _ => throw Unavailable($"协议 {profile.Protocol} 暂不支持 P2P 直连。"),
+            };
+            var peerName = string.IsNullOrWhiteSpace(profile.Network.P2pTargetDeviceName)
+                ? profile.Name
+                : profile.Network.P2pTargetDeviceName;
+            return await p2pFactory.CreateP2pRouteAsync(p2pTargetId, peerName, service, cancellationToken);
+        }
+
         if (profile.Network.JumpConnectionId is not { } jumpId)
         {
             return null;

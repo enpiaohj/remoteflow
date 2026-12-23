@@ -16,4 +16,7 @@ public static class SyncEntityTypes
 
     /// <summary>Mac 高速画面轻代理认证令牌（EntityId 与 VNC <see cref="Connection"/> 相同，经 Vault E2EE 加密同步，落地仅进平台安全存储）。</summary>
     public const string MacStreamSecret = "macstream-secret";
+
+    /// <summary>用户自有 P2P 中继配置与共享密钥（单实体 "default"，经 Vault E2EE 加密同步，密钥落地仅进平台安全存储）。</summary>
+    public const string P2pRelay = "p2p-relay";
 }
