@@ -10,7 +10,7 @@ public static class MacStreamProtocol
     /// 轻代理内置构建修订标识：每次修改 RemoteFlowMacAgent.swift 或图标后递增，
     /// 会话握手时与远端 Mac 轻代理回报的 agentBuild 比对，落后时在会话顶部提醒一键更新。
     /// </summary>
-    public const string CurrentAgentBuild = "0.1.0-r5";
+    public const string CurrentAgentBuild = "0.1.0-r6";
 }
 
 /// <summary>Mac 高速画面（H.264 硬件编码）画质与带宽档位。</summary>

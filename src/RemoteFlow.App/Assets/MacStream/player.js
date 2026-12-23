@@ -36,6 +36,22 @@
   let lastClickY = 0;
   let clickCount = 0;
   const activeButtonClicks = new Map();
+  const modifierCodes = new Set([
+    'ControlLeft', 'ControlRight', 'MetaLeft', 'MetaRight',
+    'AltLeft', 'AltRight', 'ShiftLeft', 'ShiftRight'
+  ]);
+  const pressedModifierCodes = new Set();
+
+  function releaseAllModifiers() {
+    if (viewOnly) return;
+    if (pressedModifierCodes.size > 0) {
+      for (const mappedCode of pressedModifierCodes) {
+        sendControl({ t: 'key', a: 'up', code: mappedCode, key: '', mods: 0 });
+      }
+      pressedModifierCodes.clear();
+    }
+    sendControl({ t: 'mods_reset' });
+  }
 
   function postHost(obj) {
     if (window.chrome && window.chrome.webview) {
@@ -175,9 +191,13 @@
     lastClickY = e.clientY;
     activeButtonClicks.set(e.button, clickCount);
     const { nx, ny } = mapClientToNorm(e.clientX, e.clientY);
+    const mods = getModifiers(e);
+    if (mods === 0 && pressedModifierCodes.size > 0) {
+      releaseAllModifiers();
+    }
     lastMoveSentMs = now;
     sendControl({ t: 'mouse', a: 'move', x: nx, y: ny });
-    sendControl({ t: 'mouse', a: 'down', x: nx, y: ny, b: e.button, clicks: clickCount });
+    sendControl({ t: 'mouse', a: 'down', x: nx, y: ny, b: e.button, clicks: clickCount, mods });
   });
 
   canvas.addEventListener('pointerup', (e) => {
@@ -187,7 +207,7 @@
     const upClicks = activeButtonClicks.get(e.button) || 1;
     activeButtonClicks.delete(e.button);
     const { nx, ny } = mapClientToNorm(e.clientX, e.clientY);
-    sendControl({ t: 'mouse', a: 'up', x: nx, y: ny, b: e.button, clicks: upClicks });
+    sendControl({ t: 'mouse', a: 'up', x: nx, y: ny, b: e.button, clicks: upClicks, mods: getModifiers(e) });
   });
 
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -214,13 +234,28 @@
   window.addEventListener('keydown', (e) => {
     if (viewOnly || composing || e.isComposing || e.keyCode === 229) return;
     e.preventDefault();
-    sendControl({ t: 'key', a: 'down', code: mapKeyCode(e.code), key: e.key, mods: getModifiers(e) });
+    const mapped = mapKeyCode(e.code);
+    if (modifierCodes.has(e.code) || modifierCodes.has(mapped)) {
+      pressedModifierCodes.add(mapped);
+    }
+    sendControl({ t: 'key', a: 'down', code: mapped, key: e.key, mods: getModifiers(e) });
   });
 
   window.addEventListener('keyup', (e) => {
     if (viewOnly || composing || e.isComposing || e.keyCode === 229) return;
     e.preventDefault();
-    sendControl({ t: 'key', a: 'up', code: mapKeyCode(e.code), key: e.key, mods: getModifiers(e) });
+    const mapped = mapKeyCode(e.code);
+    pressedModifierCodes.delete(mapped);
+    pressedModifierCodes.delete(e.code);
+    sendControl({ t: 'key', a: 'up', code: mapped, key: e.key, mods: getModifiers(e) });
+  });
+
+  // 窗口失焦或标签切走时强制释放所有修饰键（避免 Windows Ctrl+Tab / Alt+Tab / 切窗导致 Mac 端 Command 卡死变 ⌘+单击）。
+  window.addEventListener('blur', () => {
+    releaseAllModifiers();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) releaseAllModifiers();
   });
 
   imeSink.addEventListener('compositionstart', () => { composing = true; });
@@ -315,6 +350,7 @@
           applyScaleMode(msg.scaleMode);
           startWorker(msg.wsUrl, msg.expectedWidth || 0, msg.expectedHeight || 0);
         } else if (msg.type === 'ctrlToCmd') {
+          releaseAllModifiers();
           ctrlToCmd = !!msg.enabled;
         } else if (msg.type === 'shortcut' && !viewOnly && msg.code) {
           const mods = msg.mods | 0;

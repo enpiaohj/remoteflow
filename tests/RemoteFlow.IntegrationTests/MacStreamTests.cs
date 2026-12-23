@@ -45,6 +45,8 @@ public sealed class MacStreamTests
         Assert.Contains("停止并退出轻代理", swift);
         Assert.Contains("notifyTakenOverAndStop", swift);
         Assert.Contains("taken_over", swift);
+        Assert.Contains("reconcileModifiers", swift);
+        Assert.Contains("mods_reset", swift);
         Assert.Contains("NWListener", swift);
 
         var iconB64 = SshMacStreamDeployer.LoadEmbeddedIconBase64();

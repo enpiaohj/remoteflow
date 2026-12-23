@@ -304,7 +304,7 @@ public sealed class SshMacStreamDeployer(
               <key>CFBundleDisplayName</key><string>RemoteFlowAgent</string>
               <key>CFBundleExecutable</key><string>RemoteFlowAgent</string>
               <key>CFBundleIconFile</key><string>AppIcon.icns</string>
-              <key>CFBundleVersion</key><string>0.1.0-r5</string>
+              <key>CFBundleVersion</key><string>0.1.0-r6</string>
               <key>CFBundleShortVersionString</key><string>0.1.0</string>
               <key>CFBundlePackageType</key><string>APPL</string>
               <key>LSMinimumSystemVersion</key><string>13.0</string>

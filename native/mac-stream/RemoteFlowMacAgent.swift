@@ -34,7 +34,7 @@ struct AgentConfig: Codable {
 }
 
 let kAgentVersion = "0.1.0"
-let kAgentBuild = "0.1.0-r5"
+let kAgentBuild = "0.1.0-r6"
 
 struct ClientHello: Codable {
     var token: String
@@ -784,6 +784,7 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
     }()
     private var sleepAssertionID: IOPMAssertionID = 0
     private var hasSleepAssertion = false
+    private var activeModKeys: Set<CGKeyCode> = []
     private let onAuthenticated: ((StreamClientSession) -> Void)?
     private let onClosed: ((StreamClientSession) -> Void)?
     private var authTimeoutTimer: DispatchSourceTimer?
@@ -868,6 +869,9 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
             if self.udpSessionId != 0 {
                 self.udpTransport?.clearSession(sessionId: self.udpSessionId)
                 self.udpSessionId = 0
+            }
+            self.inputQueue.async { [weak self] in
+                self?.releaseAllModifiers(forceAll: false)
             }
             self.connection.cancel()
             self.onClosed?(self)
@@ -1378,6 +1382,8 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
             inputQueue.async { [weak self] in self?.handleWheel(msg) }
         case "key":
             inputQueue.async { [weak self] in self?.handleKey(msg) }
+        case "mods_reset":
+            inputQueue.async { [weak self] in self?.releaseAllModifiers(forceAll: true) }
         case "text":
             if let s = msg.s, !s.isEmpty {
                 inputQueue.async { [weak self] in self?.injectUnicodeText(s) }
@@ -1565,7 +1571,13 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
             }
         }
 
+        if let m = msg.mods {
+            reconcileModifiers(mask: m)
+        }
         if let ev = CGEvent(mouseEventSource: eventSource, mouseType: evType, mouseCursorPosition: pt, mouseButton: cgBtn) {
+            if let m = msg.mods {
+                ev.flags = MacKeyMap.flags(from: m)
+            }
             if msg.a == "down" || msg.a == "up" {
                 ev.setIntegerValueField(.mouseEventClickState, value: clicks)
             }
@@ -1585,9 +1597,49 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
+    private static let allModifierKeys: [(CGKeyCode, Int, CGEventFlags)] = [
+        (0x38, 1, .maskShift), (0x3C, 1, .maskShift),
+        (0x3B, 2, .maskControl), (0x3E, 2, .maskControl),
+        (0x3A, 4, .maskAlternate), (0x3D, 4, .maskAlternate),
+        (0x37, 8, .maskCommand), (0x36, 8, .maskCommand),
+    ]
+
+    /// 按客户端上报的实时修饰键掩码校验并释放卡死的修饰键（防止跨窗/快捷键后 Command 卡死导致 Dock 单击变成在访达中显示）。
+    private func reconcileModifiers(mask: Int) {
+        let sysFlags = CGEventSource.flagsState(.combinedSessionState)
+        for (vk, bit, flag) in Self.allModifierKeys {
+            if (mask & bit) == 0 && (activeModKeys.contains(vk) || sysFlags.contains(flag)) {
+                activeModKeys.remove(vk)
+                if let up = CGEvent(keyboardEventSource: eventSource, virtualKey: vk, keyDown: false) {
+                    up.flags = MacKeyMap.flags(from: mask)
+                    up.post(tap: .cghidEventTap)
+                }
+            }
+        }
+    }
+
+    private func releaseAllModifiers(forceAll: Bool) {
+        let sysFlags = CGEventSource.flagsState(.combinedSessionState)
+        for (vk, _, flag) in Self.allModifierKeys {
+            if forceAll || activeModKeys.contains(vk) || sysFlags.contains(flag) {
+                activeModKeys.remove(vk)
+                if let up = CGEvent(keyboardEventSource: eventSource, virtualKey: vk, keyDown: false) {
+                    up.flags = []
+                    up.post(tap: .cghidEventTap)
+                }
+            }
+        }
+    }
+
     private func handleKey(_ msg: ClientControlMsg) {
         guard let code = msg.code, let vk = MacKeyMap.codeMap[code] else { return }
         let isDown = (msg.a == "down")
+        let isModKey = Self.allModifierKeys.contains { $0.0 == vk }
+        if isModKey {
+            if isDown { activeModKeys.insert(vk) } else { activeModKeys.remove(vk) }
+        } else if let m = msg.mods {
+            reconcileModifiers(mask: m)
+        }
         if let ev = CGEvent(keyboardEventSource: eventSource, virtualKey: vk, keyDown: isDown) {
             if let m = msg.mods { ev.flags = MacKeyMap.flags(from: m) }
             ev.post(tap: .cghidEventTap)
