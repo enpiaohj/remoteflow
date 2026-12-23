@@ -35,6 +35,20 @@
 - 升级：正常退出 v0.48.1 后运行本版 EXE，或使用应用内更新。旧连接、凭据与网络代理节点照常保留；对已有 Mac VNC 连接可通过右键「Mac 高速画面 → 通过 SSH 一键部署轻代理…」启用高速画面，已部署过早期 RC 轻代理的 Mac 连接后会通过顶部提示条一键升级至 `0.1.0-r5`（保留证书与令牌，不影响其他设备）。
 - 回退：正常退出本版后运行保留的 v0.48.1 EXE；旧版将忽略新增的 `MacStream` 元数据并继续使用标准 VNC 连接。
 
+### Verification
+- 本地发布门禁 `scripts/release-check.ps1`：构建 0 警告、0 错误；Core 182 项、Integration 1,019 项（5 项外部云服务测试跳过）、Windows 441 项（7 项需本机 WinRM 的测试跳过），全部通过，0 失败。
+- 正式 EXE 冒烟与走查（隔离数据）：版本 `0.49.0+a9b6a75`，首帧画出 1432 ms、可交互合计 1471 ms，退出码 0，无 `-wal` / `-shm` 残留，日志无警告与错误；更新压缩包已验证仅含单一 `RemoteFlow-v0.49.0-win-x64.exe`。
+- 实机多机验证（RC 阶段）：Windows（RTX 4060 硬解 WebCodecs + WebGL2）直连及经 SSH 跳转主机连接 macOS 15 Intel MacBook Air（Retina 2880×1800），实测内网加密 UDP+FEC、硬件 H.264 High Profile 清晰度、双机云同步与 SSH 无损接入、跨机安全接管不互踢、S2 无白条标题栏 / F11 浮岛 / 状态栏遥测及二级子菜单均正常。
+- 未执行：macOS 构建（本机无 macOS 环境）。
+
+### Artifacts
+- `RemoteFlow-v0.49.0-win-x64.exe`
+  - Size：215,930,724 bytes
+  - SHA-256：`A5D445921E61BD521BF9CA657C9C7D9E171D075A7251C846638B572DA4F93E63`
+- `RemoteFlow-v0.49.0-win-x64.zip`（内含同一份 EXE）
+  - Size：94,191,540 bytes
+  - SHA-256：`0A3C888B28CE37E283BED2616052C7CC716EC245C802A9FB6BF216B7AFF9AF09`
+
 ## [0.48.1] — 2026-12-23
 
 修复修改本机计算机名后重新接入代理变成普通设备而无法管理、云同步普通设备节点覆盖管理员节点以及编辑 SSH 连接未联动更新代理节点的问题，并统一收短菜单与弹窗文案。
