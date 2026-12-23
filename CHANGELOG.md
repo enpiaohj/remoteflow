@@ -25,11 +25,16 @@
 ### Verification
 - `dotnet build RemoteFlow.slnx -c Release`：0 警告、0 错误。
 - 自动化测试：Core 182 项、Integration 1,031 项（新增 4 项 `SelfConnectionGuardTests`；5 项外部云服务测试跳过）、Windows 441 项（7 项需本机 WinRM 测试跳过），全部通过，0 失败。
-- 正式 EXE 冒烟与走查（隔离数据）：待构建后回填。
+- 正式 EXE 冒烟与走查（隔离数据）：版本 `0.50.1+adaae99`，首帧画出 1284 ms、可交互合计 1320 ms，退出码 0，无 `-wal` / `-shm` 残留，日志 0 警告 0 错误；更新压缩包已验证仅含单一 `RemoteFlow-v0.50.1-win-x64.exe`。
 - 未执行：macOS 构建（本机无 macOS 环境）。
 
 ### Artifacts
-<!-- ARTIFACTS_PLACEHOLDER -->
+- `RemoteFlow-v0.50.1-win-x64.exe`
+  - Size：216,983,947 bytes
+  - SHA-256：`C640E53A5373D177981EAD9B63902A7604CDD9420E6FC9733552CF74463BFE7E`
+- `RemoteFlow-v0.50.1-win-x64.zip`（内含同一份 EXE）
+  - Size：94,638,639 bytes
+  - SHA-256：`BCC4331E38D7BE384C58C68774E221FB8C66F816A4AB6F2AD1C70F0EB73CE6A3`
 
 ## [0.50.0] — 2026-12-23
 
