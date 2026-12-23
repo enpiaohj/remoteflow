@@ -16,6 +16,7 @@
     <UserControl.Resources>
         <conv:ResourceKeyToBrushConverter x:Key="KeyToBrush" />
         <conv:BoolToVisibilityConverter x:Key="BoolToVisibility" />
+        <conv:InverseBoolToVisibilityConverter x:Key="InverseBoolToVisibility" />
 
         <!-- 文件传输开关：侧栏展开时用品牌色 -->
         <Style x:Key="FileTransferToggle" TargetType="Button" BasedOn="{StaticResource Button.Icon}">
@@ -47,12 +48,23 @@
                     AutomationProperties.Name="连接状态">
                 <Button.ToolTip>
                     <TextBlock>
-                        <TextBlock.Text>
-                            <MultiBinding StringFormat="{}{0} · {1}（点击查看连接质量）">
-                                <Binding Path="StateText" />
-                                <Binding Path="Profile.Host" />
-                            </MultiBinding>
-                        </TextBlock.Text>
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Text">
+                                    <Setter.Value>
+                                        <MultiBinding StringFormat="{}{0} · {1}（单击查看连接质量）">
+                                            <Binding Path="StateText" />
+                                            <Binding Path="Profile.Host" />
+                                        </MultiBinding>
+                                    </Setter.Value>
+                                </Setter>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsMacStream}" Value="True">
+                                        <Setter Property="Text" Value="{Binding MacTitleToolTip}" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
                     </TextBlock>
                 </Button.ToolTip>
                 <StackPanel Orientation="Horizontal">
@@ -71,13 +83,49 @@
                             </Style>
                         </TextBlock.Style>
                     </TextBlock>
-                    <!-- 延迟：测过质量后才有数，没测时不占位 -->
+                    <!-- Mac 高速画面：已连接时紧凑显示「UDP 1ms / TCP 18ms」 -->
+                    <TextBlock Text="{Binding MacTitleBadgeText}"
+                               FontFamily="{StaticResource MonoFont}"
+                               FontSize="11.5"
+                               FontWeight="SemiBold"
+                               Foreground="{Binding MacTransportBrushKey, Converter={StaticResource KeyToBrush}}"
+                               VerticalAlignment="Center"
+                               Margin="6,0,0,0">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                                <Style.Triggers>
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding IsMacStream}" Value="True" />
+                                            <Condition Binding="{Binding IsConnected}" Value="True" />
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter Property="Visibility" Value="Visible" />
+                                    </MultiDataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                    <!-- 常规会话延迟：测过质量后才有数，没测时不占位 -->
                     <TextBlock Text="{Binding Quality.LatencyText}"
-                               Style="{StaticResource Text.Caption}"
                                FontFamily="{StaticResource MonoFont}"
                                VerticalAlignment="Center"
-                               Margin="6,0,0,0"
-                               Visibility="{Binding Quality.HasResult, Converter={StaticResource BoolToVisibility}}" />
+                               Margin="6,0,0,0">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Caption}">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                                <Style.Triggers>
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding IsMacStream}" Value="False" />
+                                            <Condition Binding="{Binding Quality.HasResult}" Value="True" />
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter Property="Visibility" Value="Visible" />
+                                    </MultiDataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
                 </StackPanel>
             </Button>
         </StackPanel>
@@ -111,6 +159,29 @@
             </StackPanel>
 
             <StackPanel x:Name="VncToolsDock" Orientation="Horizontal" Visibility="Collapsed">
+                <!-- Mac 高速画面专属：标题栏紧凑画质快捷切换 -->
+                <Button Style="{StaticResource Button.Subtle}"
+                        Height="28"
+                        Padding="8,0"
+                        Margin="0,0,2,0"
+                        Click="OnMacQualityClick"
+                        ToolTip="切换 Mac 高速画面画质档位"
+                        AutomationProperties.Name="切换画面画质"
+                        FocusVisualStyle="{x:Null}"
+                        Visibility="{Binding IsMacStream, Converter={StaticResource BoolToVisibility}}">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding MacQualityLabel}"
+                                   FontSize="11.5"
+                                   Foreground="{DynamicResource Text.Primary}"
+                                   VerticalAlignment="Center" />
+                        <Path Style="{StaticResource UiIcon}"
+                              Data="{StaticResource Ui.ChevronDown}"
+                              Width="9" Height="9"
+                              Margin="5,1,0,0"
+                              Fill="{DynamicResource Text.Secondary}"
+                              VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
                 <Button Style="{StaticResource Button.Icon}" Height="30" Width="30" FontSize="14"
                         Content="{StaticResource Ui.Scale}"
                         ToolTip="{Binding VncScalingLabel}"

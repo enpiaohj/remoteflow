@@ -41,6 +41,13 @@ public interface IRemoteShellFactory
         ConnectionProfile profile, ResolvedCredential credential,
         ISshHostKeyPolicy? hostKeyPolicy, ISshInteractiveAuthPrompt? authPrompt,
         CancellationToken cancellationToken);
+
+    /// <summary>可选经 SSH 跳转主机建立远程执行连接（未实现路由的平台默认退回直连）。</summary>
+    Task<IRemoteShell> ConnectAsync(
+        ConnectionProfile profile, ResolvedCredential credential,
+        ISshHostKeyPolicy? hostKeyPolicy, ISshInteractiveAuthPrompt? authPrompt,
+        ISessionRoute? route, CancellationToken cancellationToken)
+        => ConnectAsync(profile, credential, hostKeyPolicy, authPrompt, cancellationToken);
 }
 
 /// <summary>安装本机隧道服务需要的全部信息。秘密只有磁盘上的私钥文件，不在对象里。</summary>

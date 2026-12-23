@@ -1,5 +1,7 @@
+using System.Globalization;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using RemoteFlow.Core.MacStream;
 using RemoteFlow.Core.Models;
 
 namespace RemoteFlow.Presentation.ViewModels;
@@ -13,6 +15,27 @@ public sealed partial class ConnectionEditorViewModel
     private bool _canEditJump;
 
     public IReadOnlyList<JumpOption> JumpOptions { get; private set; } = [];
+
+    /// <summary>VNC 连接的「Mac 高速画面」关联 SSH 主机选项（包含已配置跳转主机的 SSH 连接）。</summary>
+    public IReadOnlyList<JumpOption> MacSshOptions { get; private set; } = [];
+
+    public IReadOnlyList<MacStreamQualityOption> MacStreamQualityOptions { get; } =
+    [
+        new(MacStreamQuality.Smooth, "标清流畅（标准分辨率 · 省流低延迟）"),
+        new(MacStreamQuality.Balanced, "高清均衡（1080p+ 清晰 · 推荐）"),
+        new(MacStreamQuality.Retina, "超清原画（原生高分屏 · 高带宽）")
+    ];
+
+    [ObservableProperty]
+    private JumpOption? _selectedMacSsh;
+
+    [ObservableProperty]
+    private MacStreamQualityOption? _selectedMacStreamQuality;
+
+    [ObservableProperty]
+    private string _macStreamPort = "15900";
+
+    public bool IsMacStreamDeployed => _profile.Vnc.MacStream.IsDeployed;
 
     public IReadOnlyList<GatewayUsageOption> GatewayUsageOptions { get; } =
     [
@@ -83,6 +106,26 @@ public sealed partial class ConnectionEditorViewModel
 
         JumpOptions = options;
         SelectedJump = selected;
+
+        // Mac 高速画面关联 SSH：必须包含所有 SSH 连接（含经跳转主机连回 Mac 的 SSH）。
+        var macSshList = new List<JumpOption> { new(null, "自动匹配（按主机地址）", true, "按当前 VNC 主机地址自动匹配同主机 SSH 连接") };
+        macSshList.AddRange((jumpCandidates ?? [])
+            .Where(c => c.Protocol == ProtocolType.Ssh && c.Id != _profile.Id && !c.Vmware.Enabled)
+            .OrderBy(c => c.Name, StringComparer.CurrentCultureIgnoreCase)
+            .Select(c => new JumpOption(c.Id, $"{c.Name}（{c.Host}:{c.Port}）", true, c.Host)));
+        var currentMacSsh = _profile.Vnc.MacStream.LinkedSshProfileId;
+        var selectedMacSsh = macSshList.FirstOrDefault(o => o.Id == currentMacSsh);
+        if (selectedMacSsh is null && currentMacSsh is not null)
+        {
+            selectedMacSsh = new JumpOption(currentMacSsh, "原关联 SSH 已删除（请重新选择）", false, "原关联的 SSH 连接已不存在");
+            macSshList.Add(selectedMacSsh);
+        }
+        MacSshOptions = macSshList;
+        SelectedMacSsh = selectedMacSsh ?? macSshList[0];
+        SelectedMacStreamQuality = MacStreamQualityOptions.FirstOrDefault(o => o.Value == _profile.Vnc.MacStream.Quality)
+                                   ?? MacStreamQualityOptions[1];
+        MacStreamPort = (_profile.Vnc.MacStream.StreamPort is >= 1024 and <= 65535 ? _profile.Vnc.MacStream.StreamPort : 15900)
+            .ToString(CultureInfo.InvariantCulture);
 
         var gateway = new List<CredentialOption> { new(null, "与远程计算机使用相同的凭据") };
         gateway.AddRange(credentials
@@ -159,8 +202,30 @@ public sealed partial class ConnectionEditorViewModel
         _profile.Rdp.GatewayUsage = SelectedGatewayUsage?.Value ?? RdGatewayUsage.None;
         _profile.Rdp.GatewayHost = GatewayHost.Trim();
         _profile.Rdp.GatewayCredentialId = SelectedGatewayCredential?.Id;
+
+        if (IsVnc)
+        {
+            if (!int.TryParse(MacStreamPort?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var msPort)
+                || msPort is < 1024 or > 65535)
+            {
+                SelectedSection = ConnectionEditorSection.Advanced;
+                ValidationMessage = "Mac 高速画面传输端口必须在 1024–65535 之间。";
+                return false;
+            }
+            _profile.Vnc.MacStream.StreamPort = msPort;
+            _profile.Vnc.MacStream.Quality = SelectedMacStreamQuality?.Value ?? MacStreamQuality.Balanced;
+            if (_canEditJump)
+            {
+                _profile.Vnc.MacStream.LinkedSshProfileId = SelectedMacSsh is { IsAvailable: true } ? SelectedMacSsh.Id : null;
+            }
+        }
         return true;
     }
+}
+
+public sealed record MacStreamQualityOption(MacStreamQuality Value, string Label)
+{
+    public override string ToString() => Label;
 }
 
 /// <summary>连接编辑器的页签。</summary>

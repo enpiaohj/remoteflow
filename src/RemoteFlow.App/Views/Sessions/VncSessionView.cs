@@ -36,6 +36,12 @@ public sealed partial class VncSessionView : ContentControl, IDisposable
     private readonly Border _notice;
     private readonly TextBlock _noticeText;
     private readonly System.Windows.Threading.DispatcherTimer _noticeTimer;
+    private readonly Func<ConnectionProfile, CancellationToken, Task<RemoteFlow.Core.MacStream.MacStreamProbeStatus?>>? _detectMacStreamAsync;
+    private readonly Func<Guid, ConnectionProfile, Task<bool>>? _adoptAndSwitchMacStreamAsync;
+    private readonly Border _macStreamBanner;
+    private readonly TextBlock _macStreamBannerText;
+    private readonly Button _macStreamSwitchButton;
+    private CancellationTokenSource? _macProbeCts;
 
     private WriteableBitmap? _bitmap;
     private bool _bitmapNeedsFullCopy;
@@ -52,12 +58,19 @@ public sealed partial class VncSessionView : ContentControl, IDisposable
     private Cursor? _dotCursor;
 
     public VncSessionView(
-        VncSession session, SessionTabViewModel viewModel, IDialogService dialogs, ILogger<VncSessionView> logger)
+        VncSession session,
+        SessionTabViewModel viewModel,
+        IDialogService dialogs,
+        ILogger<VncSessionView> logger,
+        Func<ConnectionProfile, CancellationToken, Task<RemoteFlow.Core.MacStream.MacStreamProbeStatus?>>? detectMacStreamAsync = null,
+        Func<Guid, ConnectionProfile, Task<bool>>? adoptAndSwitchMacStreamAsync = null)
     {
         _dialogs = dialogs;
         _session = session;
         _viewModel = viewModel;
         _logger = logger;
+        _detectMacStreamAsync = detectMacStreamAsync;
+        _adoptAndSwitchMacStreamAsync = adoptAndSwitchMacStreamAsync;
 
         _image = new Image
         {
@@ -111,8 +124,68 @@ public sealed partial class VncSessionView : ContentControl, IDisposable
         _noticeTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(20) };
         _noticeTimer.Tick += (_, _) => HideNotice();
 
+        // 检测到远端 Mac 已运行轻代理时的顶部非阻塞切换提示条（仅未绑定 MacStream 的标准 VNC 显示）。
+        _macStreamBannerText = new TextBlock
+        {
+            VerticalAlignment = VerticalAlignment.Center,
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 12.5,
+        };
+        _macStreamBannerText.SetResourceReference(TextBlock.ForegroundProperty, "Text.Primary");
+
+        _macStreamSwitchButton = new Button
+        {
+            Content = "接入并切换高速画面",
+            Padding = new Thickness(12, 5, 12, 5),
+            Margin = new Thickness(12, 0, 6, 0),
+            Cursor = Cursors.Hand,
+            BorderThickness = new Thickness(0),
+            Foreground = Brushes.White,
+        };
+        _macStreamSwitchButton.SetResourceReference(Button.BackgroundProperty, "Brand.Default");
+        _macStreamSwitchButton.Click += OnMacStreamSwitchClick;
+
+        var dismissBannerBtn = new Button
+        {
+            Content = "暂不切换",
+            Padding = new Thickness(10, 5, 10, 5),
+            Cursor = Cursors.Hand,
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(1),
+        };
+        dismissBannerBtn.SetResourceReference(Button.ForegroundProperty, "Text.Secondary");
+        dismissBannerBtn.SetResourceReference(Button.BorderBrushProperty, "Stroke.Default");
+        dismissBannerBtn.Click += (_, _) =>
+        {
+            if (_macStreamBanner is not null) _macStreamBanner.Visibility = Visibility.Collapsed;
+        };
+
+        var bannerGrid = new Grid();
+        bannerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        bannerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        bannerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(_macStreamBannerText, 0);
+        Grid.SetColumn(_macStreamSwitchButton, 1);
+        Grid.SetColumn(dismissBannerBtn, 2);
+        bannerGrid.Children.Add(_macStreamBannerText);
+        bannerGrid.Children.Add(_macStreamSwitchButton);
+        bannerGrid.Children.Add(dismissBannerBtn);
+
+        _macStreamBanner = new Border
+        {
+            Child = bannerGrid,
+            Padding = new Thickness(14, 8, 12, 8),
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            VerticalAlignment = VerticalAlignment.Top,
+            Visibility = Visibility.Collapsed,
+        };
+        _macStreamBanner.SetResourceReference(Border.BackgroundProperty, "Bg.Popup");
+        _macStreamBanner.SetResourceReference(Border.BorderBrushProperty, "Stroke.Default");
+        _macStreamBanner.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "Text.Primary");
+
         var host = new Grid();
         host.Children.Add(_scroll);
+        host.Children.Add(_macStreamBanner);
         host.Children.Add(_notice);
         Content = host;
         Focusable = true;
@@ -173,7 +246,65 @@ public sealed partial class VncSessionView : ContentControl, IDisposable
         _connectStarted = true;
         await _session.ConnectAsync();
 
+        if (!_disposed && _session.State == ConnectionState.Connected)
+        {
+            _ = ProbeMacStreamBannerAsync();
+        }
+
         _image.Focus();
+    }
+
+    private async Task ProbeMacStreamBannerAsync()
+    {
+        if (_detectMacStreamAsync is null
+            || _adoptAndSwitchMacStreamAsync is null
+            || _session.Profile.Vmware.Enabled
+            || _session.Profile.Vnc.MacStream.IsDeployed)
+        {
+            return;
+        }
+
+        _macProbeCts?.Cancel();
+        _macProbeCts?.Dispose();
+        _macProbeCts = new CancellationTokenSource();
+        try
+        {
+            var status = await _detectMacStreamAsync(_session.Profile, _macProbeCts.Token);
+            if (_disposed || status is not { AgentInstalled: true }) return;
+
+            var portText = status.ListenPort is { } p ? $"TCP {p}" : "默认端口";
+            _macStreamBannerText.Text = $"检测到此 Mac 已安装高速画面轻代理（{portText}），支持 60 FPS 硬件 H.264 低延迟画面。";
+            _macStreamBanner.Visibility = Visibility.Visible;
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "标准 VNC 会话内探测 Mac 轻代理失败");
+        }
+    }
+
+    private async void OnMacStreamSwitchClick(object sender, RoutedEventArgs e)
+    {
+        if (_adoptAndSwitchMacStreamAsync is null) return;
+        _macStreamSwitchButton.IsEnabled = false;
+        _macStreamSwitchButton.Content = "正在接入…";
+        try
+        {
+            var switched = await _adoptAndSwitchMacStreamAsync(_session.SessionId, _session.Profile);
+            if (!switched && !_disposed)
+            {
+                _macStreamSwitchButton.IsEnabled = true;
+                _macStreamSwitchButton.Content = "接入并切换高速画面";
+            }
+        }
+        catch
+        {
+            if (!_disposed)
+            {
+                _macStreamSwitchButton.IsEnabled = true;
+                _macStreamSwitchButton.Content = "接入并切换高速画面";
+            }
+        }
     }
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
@@ -732,6 +863,9 @@ public sealed partial class VncSessionView : ContentControl, IDisposable
         }
 
         _disposed = true;
+        _macProbeCts?.Cancel();
+        _macProbeCts?.Dispose();
+        _macProbeCts = null;
 
         // 先退订输入事件：视图释放后 _image 不再被输入事件链持有，鼠标/键盘回调不会发给已关闭会话。
         UnhookInput();

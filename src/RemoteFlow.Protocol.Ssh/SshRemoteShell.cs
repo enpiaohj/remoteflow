@@ -11,15 +11,25 @@ namespace RemoteFlow.Protocol.Ssh;
 /// <summary>建立用于执行命令的 SSH 连接（反向隧道的安装与状态查询）。</summary>
 public sealed class SshRemoteShellFactory(ILoggerFactory loggerFactory) : IRemoteShellFactory
 {
-    public async Task<IRemoteShell> ConnectAsync(
+    public Task<IRemoteShell> ConnectAsync(
         ConnectionProfile profile, ResolvedCredential credential,
         ISshHostKeyPolicy? hostKeyPolicy, ISshInteractiveAuthPrompt? authPrompt,
         CancellationToken cancellationToken)
+        => ConnectAsync(profile, credential, hostKeyPolicy, authPrompt, route: null, cancellationToken);
+
+    public async Task<IRemoteShell> ConnectAsync(
+        ConnectionProfile profile, ResolvedCredential credential,
+        ISshHostKeyPolicy? hostKeyPolicy, ISshInteractiveAuthPrompt? authPrompt,
+        ISessionRoute? route, CancellationToken cancellationToken)
     {
         var logger = loggerFactory.CreateLogger<SshRemoteShellFactory>();
-        var host = profile.Host.Trim();
+        var targetHost = profile.Host.Trim();
+        var endpoint = route is not null
+            ? await route.OpenAsync(targetHost, profile.Port, cancellationToken).ConfigureAwait(false)
+            : new RouteEndpoint(targetHost, profile.Port);
+        var trustHost = route is not null ? route.TrustHost(targetHost) : targetHost;
         var id = Guid.NewGuid();
-        var gate = new SshHostKeyGate(hostKeyPolicy, host, profile.Port, logger, id);
+        var gate = new SshHostKeyGate(hostKeyPolicy, trustHost, profile.Port, logger, id);
         // 最多两轮：首轮若因主机密钥未信任被我方中止（凭据尚未发送），确认后再来一轮。
         for (var attempt = 0; attempt < 2; attempt++)
         {
@@ -29,9 +39,9 @@ public sealed class SshRemoteShellFactory(ILoggerFactory loggerFactory) : IRemot
             try
             {
                 var interactive = SshConnectionInfoFactory.CreateInteractiveAuth(
-                    host, profile.Port, credential, authPrompt, logger);
+                    trustHost, profile.Port, credential, authPrompt, logger);
                 var info = SshConnectionInfoFactory.Build(
-                    host, profile.Port, credential, profile.Ssh.ConnectTimeoutSeconds, "utf-8", interactive);
+                    endpoint.Host, endpoint.Port, credential, profile.Ssh.ConnectTimeoutSeconds, "utf-8", interactive);
                 client = new SshClient(info);
                 client.HostKeyReceived += gate.OnHostKeyReceived;
                 // 闸门放行之后记下这把公钥：隧道服务只认它。
@@ -64,7 +74,7 @@ public sealed class SshRemoteShellFactory(ILoggerFactory loggerFactory) : IRemot
                         ex);
                 }
 
-                logger.LogError(ex, "远程执行连接 {Id} 登录 {Host}:{Port} 失败", id, host, profile.Port);
+                logger.LogError(ex, "远程执行连接 {Id} 登录 {Host}:{Port} 失败", id, targetHost, profile.Port);
                 var code = SshErrorMapper.Map(ex, gate.Failure);
                 throw new ConnectionException(
                     code, $"无法登录“{profile.Name}”：{ConnectionException.Describe(code)}", ex);
@@ -96,7 +106,7 @@ public sealed class SshRemoteShellFactory(ILoggerFactory loggerFactory) : IRemot
 
     private sealed class SshRemoteShell(SshClient client, string hostKey) : IRemoteShell
     {
-        private static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(60);
+        private static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(120);
 
         public string HostKey => hostKey;
 

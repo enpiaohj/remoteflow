@@ -34,7 +34,7 @@ public static class AccessibleNames
     internal static string? ResolveName(object? content, object? toolTip)
     {
         var isIcon = content is Geometry or DrawingImage or System.Windows.Shapes.Shape
-                     || (content is string text && text.Length <= 2 && !char.IsLetterOrDigit(text, 0));
+                     || (content is string text && text.Length is > 0 and <= 2 && !char.IsLetterOrDigit(text, 0));
         return isIcon && toolTip is string tip && !string.IsNullOrWhiteSpace(tip) ? tip.Split('\n')[0].Trim() : null;
     }
 }

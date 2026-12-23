@@ -178,6 +178,44 @@ public sealed partial class ConnectionItemViewModel(ConnectionProfile profile) :
     /// <summary>强制通知绑定了 OneWay 开关的 UI 重新同步状态（防止启停失败时开关视觉偏移）。</summary>
     public void NotifyAccelerationToggleSynced() => OnPropertyChanged(nameof(IsAccelerationRunning));
 
+    // ── Mac 高速画面（H.264 轻代理）显示属性（仅 VNC 非 VMware 连接）──
+
+    public bool HasMacStreamDeployed =>
+        Profile.Protocol == ProtocolType.Vnc && !Profile.Vmware.Enabled && Profile.Vnc.MacStream.IsDeployed;
+
+    public bool IsMacStreamEnabled => HasMacStreamDeployed && Profile.Vnc.MacStream.Enabled;
+
+    public string MacStreamStatusTitle => IsMacStreamEnabled ? "已启用 (H.264)" : "已暂停";
+
+    public string MacStreamBrushKey => IsMacStreamEnabled ? "Status.Success" : "Status.Idle";
+
+    public string MacStreamSummaryText
+    {
+        get
+        {
+            if (!HasMacStreamDeployed) return string.Empty;
+            var ms = Profile.Vnc.MacStream;
+            var q = ms.Quality switch
+            {
+                Core.MacStream.MacStreamQuality.Smooth => "标清流畅",
+                Core.MacStream.MacStreamQuality.Retina => "超清原画",
+                _ => "高清均衡",
+            };
+            return IsMacStreamEnabled
+                ? $"硬件 H.264 · {q} · TCP {ms.StreamPort}"
+                : $"当前走标准 VNC · 轻代理端口 TCP {ms.StreamPort}";
+        }
+    }
+
+    public void RefreshMacStreamDisplay()
+    {
+        OnPropertyChanged(nameof(HasMacStreamDeployed));
+        OnPropertyChanged(nameof(IsMacStreamEnabled));
+        OnPropertyChanged(nameof(MacStreamStatusTitle));
+        OnPropertyChanged(nameof(MacStreamBrushKey));
+        OnPropertyChanged(nameof(MacStreamSummaryText));
+    }
+
     /// <summary>多选模式下是否被勾选。</summary>
     [ObservableProperty]
     private bool _isSelected;

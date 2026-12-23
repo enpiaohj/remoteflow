@@ -40,6 +40,7 @@
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
             <!-- ── 标题行：可拖动 ── -->
@@ -174,8 +175,63 @@
                 </Grid>
             </Border>
 
+            <!-- ── Mac 高速画面专属流媒体遥测区块 ── -->
+            <Border Grid.Row="3"
+                    Background="{DynamicResource Bg.Subtle}"
+                    CornerRadius="8"
+                    Margin="16,10,16,0"
+                    Padding="14,6"
+                    Visibility="{Binding IsMacStream, Converter={StaticResource BoolToVisibility}}">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Margin="0,4,0,4">
+                        <TextBlock Text="高速通道" Style="{StaticResource Text.Caption}" Height="24" />
+                        <TextBlock Text="编解码管线" Style="{StaticResource Text.Caption}" Height="24" />
+                        <TextBlock Text="画面与帧率" Style="{StaticResource Text.Caption}" Height="24" />
+                        <TextBlock Text="分段延迟" Style="{StaticResource Text.Caption}" Height="24" />
+                        <TextBlock Text="实时码率" Style="{StaticResource Text.Caption}" Height="24" />
+                        <TextBlock Text="丢帧 / 容错" Style="{StaticResource Text.Caption}" Height="24" />
+                        <TextBlock Text="轻代理版本" Style="{StaticResource Text.Caption}" Height="24" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Margin="14,4,0,4">
+                        <TextBlock Text="{Binding MacTransportMode}"
+                                   Style="{StaticResource Text.Caption}"
+                                   FontWeight="SemiBold"
+                                   Foreground="{Binding MacTransportBrushKey, Converter={StaticResource KeyToBrush}}"
+                                   HorizontalAlignment="Right" Height="24" VerticalAlignment="Center" FontSize="12" />
+                        <TextBlock Text="{Binding MacCodecSummary}"
+                                   Style="{StaticResource Text.Caption}"
+                                   HorizontalAlignment="Right" Height="24" VerticalAlignment="Center"
+                                   FontFamily="{StaticResource MonoFont}" FontSize="11.5" />
+                        <TextBlock Text="{Binding MacResolutionFpsText}"
+                                   Style="{StaticResource Text.Caption}"
+                                   HorizontalAlignment="Right" Height="24" VerticalAlignment="Center"
+                                   FontFamily="{StaticResource MonoFont}" FontSize="11.5" />
+                        <TextBlock Text="{Binding MacLatencyBreakdownText}"
+                                   Style="{StaticResource Text.Caption}"
+                                   HorizontalAlignment="Right" Height="24" VerticalAlignment="Center"
+                                   FontFamily="{StaticResource MonoFont}" FontSize="11.5" />
+                        <TextBlock Text="{Binding MacBitrateText}"
+                                   Style="{StaticResource Text.Caption}"
+                                   HorizontalAlignment="Right" Height="24" VerticalAlignment="Center"
+                                   FontFamily="{StaticResource MonoFont}" FontSize="11.5" />
+                        <TextBlock Text="{Binding MacDropFecText}"
+                                   Style="{StaticResource Text.Caption}"
+                                   HorizontalAlignment="Right" Height="24" VerticalAlignment="Center"
+                                   FontFamily="{StaticResource MonoFont}" FontSize="11.5" />
+                        <TextBlock Text="{Binding MacAgentVersionText}"
+                                   Style="{StaticResource Text.Caption}"
+                                   HorizontalAlignment="Right" Height="24" VerticalAlignment="Center"
+                                   FontFamily="{StaticResource MonoFont}" FontSize="11.5" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+
             <!-- ── 脚注 + 重新检测 ── -->
-            <StackPanel Grid.Row="3" Margin="20,12,20,16">
+            <StackPanel Grid.Row="4" Margin="20,12,20,16">
                 <TextBlock Text="{Binding Quality.NoteText}"
                            Style="{StaticResource Text.Caption}"
                            Foreground="{DynamicResource Text.Tertiary}"

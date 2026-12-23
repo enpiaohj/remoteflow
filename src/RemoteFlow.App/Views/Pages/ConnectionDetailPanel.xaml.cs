@@ -38,6 +38,27 @@ public partial class ConnectionDetailPanel : UserControl
         }
     }
 
+    private void OnMacStreamSwitchPreviewClick(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is FrameworkElement { IsEnabled: true, DataContext: ConnectionItemViewModel item }
+            && DataContext is ConnectionsPageViewModel vm)
+        {
+            e.Handled = true;
+            vm.ToggleMacStreamEnabledForRowCommand.Execute(item);
+        }
+    }
+
+    private void OnMacStreamSwitchPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key is Key.Space or Key.Enter
+            && sender is FrameworkElement { IsEnabled: true, DataContext: ConnectionItemViewModel item }
+            && DataContext is ConnectionsPageViewModel vm)
+        {
+            e.Handled = true;
+            vm.ToggleMacStreamEnabledForRowCommand.Execute(item);
+        }
+    }
+
     /// <summary>复制主机 / IP 到剪贴板。</summary>
     private void OnCopyHostClick(object sender, RoutedEventArgs e)
     {

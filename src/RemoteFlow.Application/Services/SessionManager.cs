@@ -252,7 +252,7 @@ public sealed class SessionManager : IAsyncDisposable
         // 默认会话按协议选 Provider；其它种类按种类选。两条路径只在「由谁创建会话」上不同，
         // 凭据解析、历史记录、并发上限与生命周期完全一致。
         Func<SessionRequest, IRemoteSession> createSession;
-        if (kind == SessionKind.Default)
+        if (kind is SessionKind.Default or SessionKind.StandardVnc)
         {
             if (!_providers.TryGetValue(profile.Protocol, out var provider))
             {
@@ -285,7 +285,7 @@ public sealed class SessionManager : IAsyncDisposable
             createSession = provider.CreateSession;
         }
         // 同一主机的 PowerShell 会话走 WinRM，经单端口转发时身份验证与信任列表都对不上。
-        if (kind != SessionKind.Default && profile.Network.JumpConnectionId is not null)
+        if (kind == SessionKind.PowerShell && profile.Network.JumpConnectionId is not null)
         {
             credentialOverride?.Dispose();
             throw new ConnectionException(
@@ -342,7 +342,8 @@ public sealed class SessionManager : IAsyncDisposable
                 HostKeyPolicy = _hostKeyPolicy,
                 AuthPrompt = _authPrompt,
                 Route = route,
-                GatewayCredential = gatewayCredential
+                GatewayCredential = gatewayCredential,
+                Kind = kind
             });
         }
         catch

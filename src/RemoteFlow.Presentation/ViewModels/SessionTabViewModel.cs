@@ -101,6 +101,8 @@ public sealed partial class SessionTabViewModel : WorkspaceTabViewModel, IDispos
         {
             VncScale = Session.Profile.Vnc.ScaleMode;
         }
+
+        InitializeMacStreamState();
     }
 
     public IRemoteSession Session { get; }
@@ -693,7 +695,7 @@ public sealed partial class SessionTabViewModel : WorkspaceTabViewModel, IDispos
                 StateIcon = "\uE7BA";
                 // 琥珀已表示「连接中」；断开用中性灰，由会话内断线状态层提示重连。
                 StateBrushKey = "Status.Idle";
-                InterruptionMessage = "会话已断开。";
+                InterruptionMessage = !string.IsNullOrWhiteSpace(errorMessage) ? errorMessage : "会话已断开。";
                 break;
 
             case ConnectionState.Failed:

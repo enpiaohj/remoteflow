@@ -398,6 +398,24 @@ public partial class App : System.Windows.Application
             sp.GetRequiredService<ILogger<AppServices.SshAccelerationDeployer>>()));
         services.AddSingleton<RemoteFlow.Core.Acceleration.IAccelerationService, AppServices.AccelerationService>();
 
+        // Mac 高速画面（纯 Swift ScreenCaptureKit + VideoToolbox H.264 轻代理；SSH 控制面支持经跳转主机部署）。
+        services.AddSingleton<RemoteFlow.Core.MacStream.IMacStreamSecretStore, RemoteFlow.Infrastructure.MacStream.DpapiMacStreamSecretStore>();
+        services.AddSingleton<RemoteFlow.Core.MacStream.IMacStreamDeployer>(sp => new AppServices.SshMacStreamDeployer(
+            sp.GetRequiredService<RemoteFlow.Core.Tunnels.IRemoteShellFactory>(),
+            sp.GetRequiredService<ISshHostKeyPolicy>(),
+            sp.GetRequiredService<ISshInteractiveAuthPrompt>(),
+            sp.GetRequiredService<ILogger<AppServices.SshMacStreamDeployer>>()));
+        services.AddSingleton<RemoteFlow.Core.MacStream.IMacStreamService>(sp => new AppServices.MacStreamService(
+            sp.GetRequiredService<RemoteFlow.Core.MacStream.IMacStreamDeployer>(),
+            sp.GetRequiredService<RemoteFlow.Core.MacStream.IMacStreamSecretStore>(),
+            sp.GetRequiredService<AppServices.CredentialService>(),
+            sp.GetRequiredService<AppServices.ConnectionService>(),
+            sp.GetRequiredService<AppServices.SessionRouteResolver>(),
+            sp.GetRequiredService<ISshHostKeyPolicy>(),
+            sp.GetRequiredService<ISshInteractiveAuthPrompt>(),
+            sp.GetRequiredService<ILogger<AppServices.MacStreamService>>(),
+            sp.GetService<RemoteFlow.Core.Cloud.ISyncChangeTracker>()));
+
         // ── 协议 Provider：新增协议只需在此追加一行 ───────────────
         services.AddSingleton<IConnectionProvider, RdpConnectionProvider>();
         services.AddSingleton<IConnectionProvider, SshConnectionProvider>();

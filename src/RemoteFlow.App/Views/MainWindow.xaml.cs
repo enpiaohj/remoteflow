@@ -1491,6 +1491,27 @@ public partial class MainWindow : Window
         e.Handled = true;
     }
 
+    private void OnStatusBarMacTelemetryClick(object sender, RoutedEventArgs e)
+        => _viewModel.ActiveMacStreamTab?.RaiseStatusEntryRequested();
+
+    private void OnTabMacCtrlCmdClick(object sender, RoutedEventArgs e)
+    {
+        if (ResolveTab(sender) is { IsMacStream: true } tab)
+            tab.ToggleMacCtrlToCmd();
+    }
+
+    private void OnTabMacRestartClick(object sender, RoutedEventArgs e)
+    {
+        if (ResolveTab(sender) is { IsMacStream: true } tab)
+            tab.RequestMacRestartAgent();
+    }
+
+    private void OnTabMacStdVncClick(object sender, RoutedEventArgs e)
+    {
+        if (ResolveTab(sender) is { IsMacStream: true } tab)
+            tab.RequestMacOpenStandardVnc();
+    }
+
     private void OnTabContextMenuOpened(object sender, RoutedEventArgs e)
     {
         if (sender is not ContextMenu menu || ResolveTab(menu) is not { } tab)
@@ -1524,6 +1545,48 @@ public partial class MainWindow : Window
         {
             fileTransfer.Visibility = tab.SupportsFileTransfer ? Visibility.Visible : Visibility.Collapsed;
             fileTransfer.Header = tab.IsFileTransferOpen ? "收起文件传输" : "文件传输";
+        }
+
+        // Mac 高速画面会话标签右键专属分组：画质、Ctrl→⌘、重启代理、切换标准 VNC。
+        var isMacStream = tab.IsMacStream;
+        var macVis = isMacStream ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var sep in menu.Items.OfType<Separator>())
+        {
+            if (Equals(sep.Tag, "macstreamGroup"))
+                sep.Visibility = macVis;
+        }
+
+        if (menu.Items.OfType<MenuItem>().FirstOrDefault(i => Equals(i.Tag, "macstreamQuality")) is { } macQ)
+        {
+            macQ.Visibility = macVis;
+            macQ.Items.Clear();
+            if (isMacStream)
+            {
+                foreach (var qi in Sessions.SessionToolsBar.BuildMacQualityItems(tab))
+                    macQ.Items.Add(qi);
+            }
+        }
+
+        if (menu.Items.OfType<MenuItem>().FirstOrDefault(i => Equals(i.Tag, "macstreamCtrlCmd")) is { } macCtrl)
+        {
+            macCtrl.Visibility = macVis;
+            macCtrl.IsChecked = tab.MacCtrlToCmd;
+            macCtrl.Click -= OnTabMacCtrlCmdClick;
+            macCtrl.Click += OnTabMacCtrlCmdClick;
+        }
+
+        if (menu.Items.OfType<MenuItem>().FirstOrDefault(i => Equals(i.Tag, "macstreamRestart")) is { } macRestart)
+        {
+            macRestart.Visibility = macVis;
+            macRestart.Click -= OnTabMacRestartClick;
+            macRestart.Click += OnTabMacRestartClick;
+        }
+
+        if (menu.Items.OfType<MenuItem>().FirstOrDefault(i => Equals(i.Tag, "macstreamStdVnc")) is { } macStdVnc)
+        {
+            macStdVnc.Visibility = macVis;
+            macStdVnc.Click -= OnTabMacStdVncClick;
+            macStdVnc.Click += OnTabMacStdVncClick;
         }
 
         if (menu.Items.OfType<MenuItem>().FirstOrDefault(item =>

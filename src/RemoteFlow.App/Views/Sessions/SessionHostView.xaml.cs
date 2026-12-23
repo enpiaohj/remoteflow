@@ -403,6 +403,28 @@ public partial class SessionHostView : UserControl
 
     // ── 全屏 <-> 非全屏 ──────────────────────────────────────────
 
+    private void OnPillMacQualityClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button button || _tab is not { IsMacStream: true } tab) return;
+        var menu = SessionToolsBar.BuildMacQualityMenu(tab);
+        menu.PlacementTarget = button;
+        menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+        menu.IsOpen = true;
+    }
+
+    private void OnPillMacMoreClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button button || _tab is not { IsMacStream: true } tab) return;
+        var menu = new ContextMenu
+        {
+            PlacementTarget = button,
+            Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom,
+        };
+        foreach (var item in SessionToolsBar.BuildMoreItems("Vnc", tab))
+            menu.Items.Add(item);
+        menu.IsOpen = true;
+    }
+
     private void OnMainViewModelChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (sender is not MainViewModel main)

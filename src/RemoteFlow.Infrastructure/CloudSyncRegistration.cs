@@ -1,6 +1,8 @@
 using Microsoft.Extensions.DependencyInjection;
+using RemoteFlow.Core.Abstractions;
 using RemoteFlow.Core.Acceleration;
 using RemoteFlow.Core.Cloud;
+using RemoteFlow.Core.MacStream;
 using RemoteFlow.Core.Models;
 using RemoteFlow.Infrastructure.Security;
 using RemoteFlow.Infrastructure.Settings;
@@ -44,6 +46,9 @@ public static class CloudSyncRegistration
             sp.GetService<JsonSettingsStore>(),
             sp.GetService<IAccelerationSecretStore>(),
             sp.GetService<ProxyNodeChangeBus>()));
+        services.AddSingleton<ISyncEntitySource>(sp => new MacStreamSecretSyncSource(
+            sp.GetRequiredService<IConnectionRepository>(),
+            sp.GetService<IMacStreamSecretStore>()));
 
         services.AddSingleton<SyncEntityLabeler>();
         services.AddSingleton<ICloudFirstJoinAdopter, CloudFirstJoinAdopter>();

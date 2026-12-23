@@ -816,6 +816,56 @@
                                     </StackPanel>
                                 </CheckBox>
 
+                                <Border Style="{StaticResource Surface.Divider}" Margin="0,12,0,14" />
+                                <TextBlock Text="Mac 高速画面（H.264 轻代理）" Style="{StaticResource RdpSectionHeader}" />
+                                <Grid Style="{StaticResource FormRow}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="96" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="Mac SSH 连接" Style="{StaticResource Text.FieldLabel}"
+                                               VerticalAlignment="Top" Margin="0,8,12,0" />
+                                    <StackPanel Grid.Column="1">
+                                        <ComboBox Style="{StaticResource Dialog.ComboBox}" AutomationProperties.Name="关联 Mac SSH 连接"
+                                                  ItemsSource="{Binding MacSshOptions}" SelectedItem="{Binding SelectedMacSsh}"
+                                                  DisplayMemberPath="Name" />
+                                        <TextBlock Style="{StaticResource Text.Caption}" Margin="0,3,0,0" TextWrapping="Wrap"
+                                                   Text="用于通过 SSH 一键部署、检测或卸载 Mac 轻代理；外网场景可直接选已配置跳转主机的 SSH 连接。" />
+                                    </StackPanel>
+                                </Grid>
+                                <Grid Style="{StaticResource FormRow}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="96" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="画面档位" Style="{StaticResource Text.FieldLabel}" />
+                                    <ComboBox Grid.Column="1" Style="{StaticResource Dialog.ComboBox}" AutomationProperties.Name="Mac 高速画面档位"
+                                              ItemsSource="{Binding MacStreamQualityOptions}" SelectedItem="{Binding SelectedMacStreamQuality}"
+                                              DisplayMemberPath="Label" />
+                                </Grid>
+                                <Grid Style="{StaticResource FormRow}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="96" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="传输端口" Style="{StaticResource Text.FieldLabel}" />
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                        <TextBox Style="{StaticResource Input.TextBox}" Width="100" AutomationProperties.Name="Mac 轻代理端口"
+                                                 Text="{Binding MacStreamPort, UpdateSourceTrigger=PropertyChanged}" />
+                                        <TextBlock Text="默认 15900（TLS 加密，经跳转主机时自动转发）"
+                                                   Style="{StaticResource Text.Caption}" Margin="8,0,0,0" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Grid>
+                                <CheckBox Style="{StaticResource Dialog.CheckBox}" Margin="0,4,0,0"
+                                          IsChecked="{Binding Vnc.MacStream.Enabled}"
+                                          IsEnabled="{Binding IsMacStreamDeployed}">
+                                    <StackPanel>
+                                        <TextBlock Text="优先使用 Mac 高速画面连接" Style="{StaticResource Text.Body}" />
+                                        <TextBlock Text="需先通过右键菜单“Mac 高速画面 → 一键部署到 Mac”完成部署；关闭后将改用标准 VNC。"
+                                                   Style="{StaticResource Text.Caption}" Margin="0,2,0,0" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </CheckBox>
+
                                 <Border Background="{DynamicResource Bg.Subtle}" CornerRadius="6" Padding="12,10" Margin="0,12,0,0">
                                     <StackPanel Orientation="Horizontal">
                                         <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.Warning}" Width="15" Height="15" Fill="{DynamicResource Status.Warning}" VerticalAlignment="Top" Margin="0,1,0,0" />

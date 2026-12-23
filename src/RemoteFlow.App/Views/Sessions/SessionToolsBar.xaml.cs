@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using RemoteFlow.Core.MacStream;
 using RemoteFlow.Core.Models;
 using RemoteFlow.Presentation.ViewModels;
 
@@ -42,6 +43,67 @@ public sealed partial class SessionToolsBar : UserControl
         RdpToolsDock.Visibility = tab.ToolProtocol == ProtocolType.Rdp ? Visibility.Visible : Visibility.Collapsed;
         SshToolsDock.Visibility = tab.ToolProtocol == ProtocolType.Ssh ? Visibility.Visible : Visibility.Collapsed;
         VncToolsDock.Visibility = tab.ToolProtocol == ProtocolType.Vnc ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>Mac 高速画面：标题栏画质快捷切换菜单。</summary>
+    private void OnMacQualityClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button button || DataContext is not SessionTabViewModel { IsMacStream: true } tab)
+        {
+            return;
+        }
+
+        var menu = BuildMacQualityMenu(tab);
+        menu.PlacementTarget = button;
+        menu.Placement = PlacementMode.Bottom;
+        menu.IsOpen = true;
+    }
+
+    internal static ContextMenu BuildMacQualityMenu(SessionTabViewModel tab)
+    {
+        var menu = new ContextMenu();
+        foreach (var item in BuildMacQualityItems(tab))
+            menu.Items.Add(item);
+        return menu;
+    }
+
+    internal static IEnumerable<MenuItem> BuildMacQualityItems(SessionTabViewModel tab)
+    {
+        MenuItem Q(string label, MacStreamQuality q)
+        {
+            var mi = new MenuItem
+            {
+                Header = label,
+                IsCheckable = true,
+                IsChecked = tab.MacQuality == q,
+            };
+            mi.Click += (_, _) => tab.SetMacQuality(q);
+            return mi;
+        }
+
+        yield return Q("标清流畅（标准分辨率 · 省流低延迟）", MacStreamQuality.Smooth);
+        yield return Q("高清均衡（1080p+ 清晰 · 推荐）", MacStreamQuality.Balanced);
+        yield return Q("超清原画（原生高分屏 · 精细锐利）", MacStreamQuality.Retina);
+    }
+
+    internal static MenuItem BuildMacShortcutsSubmenu(SessionTabViewModel tab)
+    {
+        var sub = new MenuItem { Header = "发送 Mac 快捷键" }.WithIcon("Ui.Keyboard");
+        void AddShortcut(string header, string code, int mods, string gesture)
+        {
+            var mi = new MenuItem { Header = header, InputGestureText = gesture };
+            mi.Click += (_, _) => tab.SendMacShortcut(code, mods);
+            sub.Items.Add(mi);
+        }
+
+        AddShortcut("聚焦搜索", "Space", 8, "⌘ + Space");
+        AddShortcut("切换应用", "Tab", 8, "⌘ + Tab");
+        AddShortcut("切换输入法", "Space", 2, "⌃ + Space");
+        sub.Items.Add(new Separator());
+        AddShortcut("锁定屏幕", "KeyQ", 10, "⌃ + ⌘ + Q");
+        AddShortcut("退出当前应用", "KeyQ", 8, "⌘ + Q");
+        AddShortcut("强制退出应用", "Escape", 12, "⌥ + ⌘ + Esc");
+        return sub;
     }
 
     /// <summary>「更多」：按会话类型列出不常驻的操作，每项带文字与快捷键。</summary>
@@ -98,11 +160,37 @@ public sealed partial class SessionToolsBar : UserControl
                 break;
 
             case "Vnc":
-                yield return Item("发送 Ctrl+Alt+Del", tab.SendCtrlAltDeleteCommand, "Ui.Keyboard");
-                yield return Item("将剪贴板内容作为键盘输入发送", tab.TypeClipboardCommand, "Ui.Paste");
-                if (tab.IsVmwareConsole)
+                if (tab.IsMacStream)
                 {
-                    yield return Item(tab.VmwareResolutionLabel, tab.CycleVmwareResolutionCommand, "Ui.Resolution");
+                    var ctrlCmd = new MenuItem
+                    {
+                        Header = "Ctrl 映射为 Command (⌘)",
+                        IsCheckable = true,
+                        IsChecked = tab.MacCtrlToCmd,
+                    };
+                    ctrlCmd.Click += (_, _) => tab.ToggleMacCtrlToCmd();
+                    yield return ctrlCmd;
+
+                    yield return BuildMacShortcutsSubmenu(tab);
+                    yield return Item("将剪贴板内容作为键盘输入发送", tab.TypeClipboardCommand, "Ui.Paste");
+                    yield return new Separator();
+
+                    var restart = new MenuItem { Header = "重启 Mac 轻代理并重连" }.WithIcon("Ui.Refresh");
+                    restart.Click += (_, _) => tab.RequestMacRestartAgent();
+                    yield return restart;
+
+                    var stdVnc = new MenuItem { Header = "以标准 VNC 打开（兼容锁屏）" }.WithIcon("Ui.ProtocolVnc");
+                    stdVnc.Click += (_, _) => tab.RequestMacOpenStandardVnc();
+                    yield return stdVnc;
+                }
+                else
+                {
+                    yield return Item("发送 Ctrl+Alt+Del", tab.SendCtrlAltDeleteCommand, "Ui.Keyboard");
+                    yield return Item("将剪贴板内容作为键盘输入发送", tab.TypeClipboardCommand, "Ui.Paste");
+                    if (tab.IsVmwareConsole)
+                    {
+                        yield return Item(tab.VmwareResolutionLabel, tab.CycleVmwareResolutionCommand, "Ui.Resolution");
+                    }
                 }
 
                 break;

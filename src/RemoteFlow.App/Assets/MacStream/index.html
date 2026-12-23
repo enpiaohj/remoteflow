@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>RemoteFlow Mac Stream</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: #0c0d10; overflow: hidden; user-select: none;
+    font-family: "Segoe UI", system-ui, sans-serif;
+  }
+  #stage {
+    width: 100%; height: 100%;
+    display: flex; align-items: center; justify-content: center;
+    overflow: hidden; position: relative; outline: none;
+  }
+  #stage.original {
+    overflow: auto; align-items: flex-start; justify-content: flex-start;
+  }
+  #screen {
+    display: block; background: #000;
+    flex-shrink: 0;
+    image-rendering: auto;
+  }
+  #ime-sink {
+    position: fixed; left: -9999px; top: 0; width: 1px; height: 1px; opacity: 0;
+  }
+  #placeholder {
+    position: absolute; display: flex; flex-direction: column;
+    align-items: center; gap: 10px;
+    color: #9aa4b2; font-size: 13px;
+    pointer-events: none; text-align: center;
+    padding: 18px 24px; border-radius: 10px;
+    background: rgba(18, 20, 26, 0.78);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .spinner {
+    width: 22px; height: 22px; border-radius: 50%;
+    border: 2.5px solid rgba(255, 255, 255, 0.14);
+    border-top-color: #4f7cff;
+    animation: rf-spin 0.85s linear infinite;
+  }
+  @keyframes rf-spin {
+    to { transform: rotate(360deg); }
+  }
+</style>
+</head>
+<body>
+  <div id="stage" tabindex="0">
+    <canvas id="screen" width="1440" height="900"></canvas>
+    <div id="placeholder">
+      <div class="spinner"></div>
+      <div id="placeholder-text">正在等待 Mac 硬件 H.264 画面首帧…</div>
+    </div>
+    <input id="ime-sink" type="text" autocomplete="off" spellcheck="false" />
+  </div>
+  <script src="player.js"></script>
+</body>
+</html>

@@ -85,6 +85,11 @@
                      Opened="OnTabContextMenuOpened">
             <MenuItem Header="重新连接" views:MenuItemAssist.IconKey="Ui.Refresh" Click="OnTabReconnectClick" />
             <MenuItem Tag="filetransfer" Header="文件传输" views:MenuItemAssist.IconKey="Ui.FileTransfer" Click="OnTabFileTransferClick" />
+            <Separator Tag="macstreamGroup" Visibility="Collapsed" />
+            <MenuItem Tag="macstreamQuality" Header="画面画质" views:MenuItemAssist.IconKey="Ui.Resolution" Visibility="Collapsed" />
+            <MenuItem Tag="macstreamCtrlCmd" Header="Ctrl 映射为 Command (⌘)" IsCheckable="True" Visibility="Collapsed" />
+            <MenuItem Tag="macstreamRestart" Header="重启 Mac 轻代理" views:MenuItemAssist.IconKey="Ui.Refresh" Visibility="Collapsed" />
+            <MenuItem Tag="macstreamStdVnc" Header="以标准 VNC 打开" views:MenuItemAssist.IconKey="Ui.ProtocolVnc" Visibility="Collapsed" />
             <MenuItem Header="复制地址" views:MenuItemAssist.IconKey="Ui.Copy" Click="OnTabCopyAddressClick" />
             <MenuItem Header="全屏" InputGestureText="F11" views:MenuItemAssist.IconKey="Ui.FullScreen" Click="OnTabFullScreenClick" />
             <Separator />
@@ -906,6 +911,18 @@
                                  Fill="{Binding SessionStatusBrushKey, Converter={StaticResource KeyToBrush}}" />
                         <Button Style="{StaticResource Text.StatLink}" Content="{Binding SessionStatusText}" Margin="6,0,0,0" FontSize="11"
                                 ToolTip="切换到会话" Click="OnStatusSessionsClick" />
+                        <!-- 当前激活为 Mac 高速画面会话时，在 24px 状态栏轻度展示单行实时流遥测，单击弹出详情卡片 -->
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center"
+                                    Visibility="{Binding ActiveMacStreamTab, Converter={StaticResource NullToVisibility}}">
+                            <Border Width="1" Height="11" Margin="10,0" Background="{DynamicResource Stroke.Default}" VerticalAlignment="Center" />
+                            <Button Style="{StaticResource Text.StatLink}"
+                                    Content="{Binding ActiveMacStreamTab.MacStatusBarSummary}"
+                                    FontFamily="{StaticResource MonoFont}"
+                                    FontSize="10.5"
+                                    AutomationProperties.Name="Mac 高速画面实时遥测"
+                                    ToolTip="单击查看 Mac 高速画面连接质量与完整流遥测"
+                                    Click="OnStatusBarMacTelemetryClick" />
+                        </StackPanel>
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                         <!-- 连接工作台分页：放在状态栏右侧，不占列表区域。仅在连接工作台（非会话模式）且开启分页、有数据时显示。 -->

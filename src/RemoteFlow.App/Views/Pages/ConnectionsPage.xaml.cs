@@ -665,6 +665,9 @@ public partial class ConnectionsPage : UserControl
                 case "acceleration":
                     ConfigureAccelerationSubmenu(item, vm, row);
                     break;
+                case "macstream":
+                    ConfigureMacStreamSubmenu(item, vm, row);
+                    break;
                 case "wake":
                     item.Visibility = vm.SupportsWake ? Visibility.Visible : Visibility.Collapsed;
                     item.Header = vm.IsWaitingForWake(row) ? "取消唤醒后连接" : "网络唤醒";
@@ -859,7 +862,8 @@ public partial class ConnectionsPage : UserControl
 
     private void OnAccelerationSubmenuOpened(object sender, RoutedEventArgs e)
     {
-        if (sender is not MenuItem accelMenu || ViewModel is not { } vm) return;
+        if (sender is not MenuItem accelMenu || !ReferenceEquals(e.OriginalSource, accelMenu) || ViewModel is not { } vm) return;
+        e.Handled = true;
         var menu = FindParentContextMenu(accelMenu);
         var row = menu?.DataContext as ConnectionItemViewModel
             ?? (menu?.PlacementTarget as FrameworkElement)?.DataContext as ConnectionItemViewModel
@@ -932,6 +936,105 @@ public partial class ConnectionsPage : UserControl
                 Add("卸载远程服务…", "Ui.Delete", (_, _) => _ = vm.UninstallAccelerationForRowCommand.ExecuteAsync(row), !busy, isDanger: true);
             else
                 Add("移除本设备…", "Ui.Delete", (_, _) => _ = vm.RemoveSelfDeviceForRowCommand.ExecuteAsync(row), !busy, isDanger: true);
+        }
+    }
+
+    private static void ConfigureMacStreamSubmenu(MenuItem macMenu, ConnectionsPageViewModel vm, ConnectionItemViewModel? row)
+    {
+        if (!vm.CanConfigureMacStream(row))
+        {
+            macMenu.Visibility = Visibility.Collapsed;
+            return;
+        }
+        macMenu.Visibility = Visibility.Visible;
+        macMenu.Items.Clear();
+        macMenu.Items.Add(new MenuItem { Header = "正在读取状态…", IsEnabled = false });
+    }
+
+    private void OnMacStreamSubmenuOpened(object sender, RoutedEventArgs e)
+    {
+        // SubmenuOpened 是冒泡事件：必须校验 OriginalSource 避免展开二级子菜单（画面画质 / 关联 SSH）时误触发父级重建！
+        if (sender is not MenuItem macMenu || !ReferenceEquals(e.OriginalSource, macMenu) || ViewModel is not { } vm) return;
+        e.Handled = true;
+        var menu = FindParentContextMenu(macMenu);
+        var row = menu?.DataContext as ConnectionItemViewModel
+            ?? (menu?.PlacementTarget as FrameworkElement)?.DataContext as ConnectionItemViewModel
+            ?? macMenu.DataContext as ConnectionItemViewModel;
+        if (!vm.CanConfigureMacStream(row) || row is null) return;
+
+        var deployed = row.HasMacStreamDeployed;
+        var enabled = row.IsMacStreamEnabled;
+        var quality = row.Profile.Vnc.MacStream.Quality;
+
+        macMenu.Items.Clear();
+
+        MenuItem Add(string header, string iconKey, RoutedEventHandler? onClick, bool isCheckable = false, bool isChecked = false, bool isDanger = false)
+        {
+            var mi = new MenuItem { Header = header, IsCheckable = isCheckable, IsChecked = isChecked };
+            if (!isCheckable && !string.IsNullOrEmpty(iconKey)) MenuItemAssist.SetIconKey(mi, iconKey);
+            if (isDanger) MenuItemAssist.SetIsDanger(mi, true);
+            if (onClick is not null) mi.Click += onClick;
+            macMenu.Items.Add(mi);
+            return mi;
+        }
+
+        void AppendMacSshAndQualitySubmenus()
+        {
+            var qualityMenu = new MenuItem { Header = "画面画质" };
+            MenuItemAssist.SetIconKey(qualityMenu, "Ui.Resolution");
+            void AddQuality(string label, RemoteFlow.Core.MacStream.MacStreamQuality q)
+            {
+                var qItem = new MenuItem { Header = label, IsCheckable = true, IsChecked = quality == q };
+                qItem.Click += (_, _) => _ = vm.SetMacStreamQualityForRowAsync(row, q);
+                qualityMenu.Items.Add(qItem);
+            }
+            AddQuality("标清流畅（标准分辨率 · 省流低延迟）", RemoteFlow.Core.MacStream.MacStreamQuality.Smooth);
+            AddQuality("高清均衡（1080p+ 清晰 · 推荐）", RemoteFlow.Core.MacStream.MacStreamQuality.Balanced);
+            AddQuality("超清原画（原生高分屏 · 精细锐利）", RemoteFlow.Core.MacStream.MacStreamQuality.Retina);
+            macMenu.Items.Add(qualityMenu);
+
+            var linkedId = row.Profile.Vnc.MacStream.LinkedSshProfileId;
+            var sshMenu = new MenuItem { Header = "关联 Mac SSH 连接" };
+            MenuItemAssist.SetIconKey(sshMenu, "Ui.ProtocolSsh");
+            var autoItem = new MenuItem { Header = "自动匹配（按主机地址）", IsCheckable = true, IsChecked = linkedId is null };
+            autoItem.Click += (_, _) => _ = vm.SetMacStreamLinkedSshForRowAsync(row, null);
+            sshMenu.Items.Add(autoItem);
+            foreach (var ssh in vm.GetMacSshCandidates())
+            {
+                var targetId = ssh.Id;
+                var sItem = new MenuItem { Header = $"{ssh.Name}（{ssh.Host}:{ssh.Port}）", IsCheckable = true, IsChecked = linkedId == targetId };
+                sItem.Click += (_, _) => _ = vm.SetMacStreamLinkedSshForRowAsync(row, targetId);
+                sshMenu.Items.Add(sItem);
+            }
+            macMenu.Items.Add(sshMenu);
+        }
+
+        if (deployed)
+        {
+            macMenu.Items.Add(new MenuItem { Header = row.MacStreamSummaryText, IsEnabled = false });
+            macMenu.Items.Add(new Separator());
+            Add("默认启用高速画面", string.Empty,
+                (_, _) => _ = vm.ToggleMacStreamEnabledForRowCommand.ExecuteAsync(row),
+                isCheckable: true, isChecked: enabled);
+            Add("以标准 VNC 连接（兼容锁屏）", "Ui.ProtocolVnc",
+                (_, _) => vm.OpenStandardVncForRowCommand.Execute(row));
+            macMenu.Items.Add(new Separator());
+            AppendMacSshAndQualitySubmenus();
+            macMenu.Items.Add(new Separator());
+            Add("重新接入并同步令牌", "Ui.Connect", (_, _) => _ = vm.AdoptMacStreamForRowCommand.ExecuteAsync(row));
+            Add("检查 Mac 环境与权限", "Ui.Pending", (_, _) => _ = vm.ProbeMacStreamForRowCommand.ExecuteAsync(row));
+            Add("重启轻代理", "Ui.Refresh", (_, _) => _ = vm.RestartMacStreamForRowCommand.ExecuteAsync(row));
+            Add("更新或重新部署轻代理…", "Ui.Download", (_, _) => _ = vm.DeployMacStreamForRowCommand.ExecuteAsync(row));
+            macMenu.Items.Add(new Separator());
+            Add("卸载 Mac 轻代理…", "Ui.Delete", (_, _) => _ = vm.UninstallMacStreamForRowCommand.ExecuteAsync(row), isDanger: true);
+        }
+        else
+        {
+            Add("接入现有轻代理", "Ui.Connect", (_, _) => _ = vm.AdoptMacStreamForRowCommand.ExecuteAsync(row));
+            Add("通过 SSH 一键部署轻代理…", "Ui.Add", (_, _) => _ = vm.DeployMacStreamForRowCommand.ExecuteAsync(row));
+            Add("检查 Mac 环境", "Ui.Pending", (_, _) => _ = vm.ProbeMacStreamForRowCommand.ExecuteAsync(row));
+            macMenu.Items.Add(new Separator());
+            AppendMacSshAndQualitySubmenus();
         }
     }
 

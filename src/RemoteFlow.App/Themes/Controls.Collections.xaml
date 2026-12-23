@@ -767,13 +767,17 @@
                                AllowsTransparency="True"
                                IsOpen="{Binding IsSubmenuOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"
                                Placement="Right"
+                               HorizontalOffset="-10"
+                               VerticalOffset="-10"
                                PlacementTarget="{Binding RelativeSource={RelativeSource TemplatedParent}}"
                                PopupAnimation="Fade">
-                            <Border Background="{DynamicResource Bg.Popup}"
+                            <Border Margin="10"
+                                    Background="{DynamicResource Bg.Popup}"
                                     BorderBrush="{DynamicResource Stroke.Default}"
                                     BorderThickness="1"
                                     CornerRadius="{StaticResource Radius.Medium}"
-                                    Padding="4">
+                                    Padding="4"
+                                    TextElement.Foreground="{DynamicResource Text.Primary}">
                                 <Border.Effect>
                                     <DropShadowEffect BlurRadius="14" ShadowDepth="3" Opacity="0.18" Direction="270" />
                                 </Border.Effect>

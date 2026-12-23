@@ -228,6 +228,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         // 同一主机的 PowerShell 远程会话：与远程桌面会话相互独立。
         ConnectionsPage.OpenPowerShellRequested += async (_, profile) => await OpenPowerShellAsync(profile);
+        ConnectionsPage.OpenStandardVncRequested += async (_, profile) => await OpenStandardVncSessionAsync(profile);
 
         // 凭据页 → 新建主机连接（可带「引用此凭据」「连接名称」预填）；连接页 → 新建凭据。
         // 两页互相只发请求，由主视图模型切页并打开对应编辑器，页面 VM 之间不互相引用。
@@ -495,6 +496,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     /// <summary>当前是否显示的是远程会话（而非连接列表页）。</summary>
     public bool IsSessionSelected => SelectedTab is SessionTabViewModel;
+
+    /// <summary>当前激活的 Mac 高速画面会话（用于底部状态栏精简流遥测展示）。</summary>
+    public SessionTabViewModel? ActiveMacStreamTab => SelectedTab is SessionTabViewModel { IsMacStream: true } t ? t : null;
 
     /// <summary>
     /// 当前页面是否是连接列表（我的连接 / 收藏 / 最近连接）。
@@ -781,6 +785,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
 
         OnPropertyChanged(nameof(IsSessionSelected));
+        OnPropertyChanged(nameof(ActiveMacStreamTab));
         OnPropertyChanged(nameof(IsNavRailHidden));
 
         // 离开会话去页面：记下来源，页面上给「返回」；回到任何会话 / 传输 Tab 则清除。
@@ -1708,6 +1713,21 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public Task OpenPowerShellAsync(ConnectionProfile profile)
         => OpenSessionCoreAsync(profile, forceNew: false, failures: null, SessionKind.PowerShell);
 
+    /// <summary>强制以标准 VNC 协议打开指定连接（即使已启用 Mac 高速画面，仍可打开原生 VNC 便于登录或首次授权）。</summary>
+    public Task OpenStandardVncSessionAsync(ConnectionProfile profile)
+        => OpenSessionCoreAsync(profile, forceNew: false, failures: null, SessionKind.StandardVnc);
+
+    /// <summary>在标准 VNC 会话中检测到远端 Mac 已运行轻代理时，无损接入并平滑切换当前标签为 Mac 高速画面。</summary>
+    public async Task<bool> SwitchVncTabToMacStreamAsync(Guid vncSessionId, ConnectionProfile profile)
+    {
+        var adopted = await ConnectionsPage.AdoptMacStreamForProfileAsync(profile, showSuccessDialog: false);
+        if (!adopted) return false;
+
+        await _sessions.CloseSessionAsync(vncSessionId);
+        await OpenSessionAsync(profile, forceNew: true);
+        return true;
+    }
+
     /// <summary>一台主机在批量连接里没能打开的原因。</summary>
     private sealed record BatchFailure(string Name, string Reason);
 
@@ -1747,6 +1767,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             }
 
             entered = credential;
+
+            // VNC 默认连接前：若该 Mac 已通过云同步或同主机绑定过轻代理，静默补齐本机安全令牌，避免另一台电脑降级回标准 VNC。
+            if (profile.Protocol == ProtocolType.Vnc && kind != SessionKind.StandardVnc && !profile.Vmware.Enabled)
+            {
+                await ConnectionsPage.TryPrepareMacStreamBeforeConnectAsync(profile);
+            }
 
             // 成功路径不在此移除占位：等 OnSessionCreated 建出 Tab 时移除，堵住连点竞态。
             await _sessions.CreateSessionAsync(profile, credentialOverride: entered, kind: kind);

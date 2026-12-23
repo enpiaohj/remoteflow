@@ -25,6 +25,7 @@ public sealed class SyncEntityLabeler(
         SyncEntityTypes.Group => "分组",
         SyncEntityTypes.Tag => "标签",
         SyncEntityTypes.ProxyNode => "网络代理",
+        SyncEntityTypes.MacStreamSecret => "Mac 轻代理令牌",
         _ => entityType,
     };
 
@@ -73,6 +74,12 @@ public sealed class SyncEntityLabeler(
             {
                 var node = settings?.Acceleration.Nodes.FirstOrDefault(n => n.Id == id);
                 return node is null ? "（已删除的代理节点）" : $"{node.Name}（{node.ServerHost}:{node.ServerPort}）";
+            }
+
+            case SyncEntityTypes.MacStreamSecret:
+            {
+                var connection = await connections.GetByIdAsync(id, ct);
+                return connection is null ? "（已删除连接的 Mac 轻代理令牌）" : $"{connection.Name} 的 Mac 轻代理令牌";
             }
 
             default:

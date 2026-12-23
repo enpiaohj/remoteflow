@@ -41,6 +41,10 @@
     <Resource Include="Assets\RemoteFlow-logo.png" />
     <!-- 标题栏 / 侧栏 / 设置页 20–32 DIP 的小 LOGO：简化字形，大图缩到这么小会糊 -->
     <Resource Include="Assets\RemoteFlow-logo-small.png" />
+    <!-- Mac 高速画面（WebCodecs H.264）内嵌播放器资源 -->
+    <EmbeddedResource Include="Assets\MacStream\index.html" LogicalName="RemoteFlow.App.MacStream.index.html" />
+    <EmbeddedResource Include="Assets\MacStream\player.js" LogicalName="RemoteFlow.App.MacStream.player.js" />
+    <EmbeddedResource Include="Assets\MacStream\decoder-worker.js" LogicalName="RemoteFlow.App.MacStream.decoder-worker.js" />
   </ItemGroup>
 
   <!-- 发布配置：win-x64 Self-contained 单文件 -->

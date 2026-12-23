@@ -12,7 +12,10 @@ public enum SessionKind
     Default = 0,
 
     /// <summary>PowerShell 远程会话（WinRM）。目前仅 Windows 版提供。</summary>
-    PowerShell
+    PowerShell,
+
+    /// <summary>强制使用标准 VNC 连接（即使该连接已启用 Mac 高速画面，也走系统原生 VNC，便于登录界面或首次授权）。</summary>
+    StandardVnc
 }
 
 /// <summary>

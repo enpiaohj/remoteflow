@@ -13,4 +13,7 @@ public static class SyncEntityTypes
 
     /// <summary>网络代理节点及其加密密钥（经 Vault E2EE 端到端加密同步，服务端不可见明文）。</summary>
     public const string ProxyNode = "proxy-node";
+
+    /// <summary>Mac 高速画面轻代理认证令牌（EntityId 与 VNC <see cref="Connection"/> 相同，经 Vault E2EE 加密同步，落地仅进平台安全存储）。</summary>
+    public const string MacStreamSecret = "macstream-secret";
 }

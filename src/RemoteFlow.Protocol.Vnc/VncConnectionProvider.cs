@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using RemoteFlow.Core.MacStream;
 using RemoteFlow.Core.Models;
 using RemoteFlow.Core.Sessions;
 using RemoteFlow.Core.Vmware;
@@ -7,9 +8,13 @@ namespace RemoteFlow.Protocol.Vnc;
 
 /// <summary>
 /// VNC / macOS Screen Sharing 协议 Provider。
-/// 使用纯托管的 RFB 实现（MIT 许可），无原生库依赖，因此始终可用。
+/// 当连接启用了已部署的 Mac 高速画面（H.264 轻代理）且未强制走标准 VNC 时，自动创建 <see cref="MacStreamSession"/>；
+/// 否则使用纯托管的 RFB 实现（<see cref="VncSession"/>）。
 /// </summary>
-public sealed class VncConnectionProvider(ILoggerFactory loggerFactory, IVmwareConnector? vmware = null) : IConnectionProvider
+public sealed class VncConnectionProvider(
+    ILoggerFactory loggerFactory,
+    IVmwareConnector? vmware = null,
+    IMacStreamSecretStore? macStreamSecrets = null) : IConnectionProvider
 {
     public ProtocolType Protocol => ProtocolType.Vnc;
 
@@ -21,5 +26,15 @@ public sealed class VncConnectionProvider(ILoggerFactory loggerFactory, IVmwareC
         return true;
     }
 
-    public IRemoteSession CreateSession(SessionRequest request) => new VncSession(request, loggerFactory, vmware);
+    public IRemoteSession CreateSession(SessionRequest request)
+    {
+        if (request.Kind != SessionKind.StandardVnc
+            && !request.Profile.Vmware.Enabled
+            && request.Profile.Vnc.MacStream is { Enabled: true, IsDeployed: true }
+            && macStreamSecrets is not null)
+        {
+            return new MacStreamSession(request, macStreamSecrets, loggerFactory);
+        }
+        return new VncSession(request, loggerFactory, vmware);
+    }
 }

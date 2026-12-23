@@ -150,6 +150,10 @@
             <MenuItem Tag="acceleration" Header="网络代理" views:MenuItemAssist.IconKey="Ui.Proxy" SubmenuOpened="OnAccelerationSubmenuOpened">
                 <MenuItem Header="加载状态…" IsEnabled="False" />
             </MenuItem>
+            <!-- Mac 高速画面（纯 Swift H.264 轻代理，仅 VNC 非 VMware 连接显示，支持直连与 SSH 跳转主机） -->
+            <MenuItem Tag="macstream" Header="Mac 高速画面" views:MenuItemAssist.IconKey="Ui.Connect" SubmenuOpened="OnMacStreamSubmenuOpened">
+                <MenuItem Header="加载状态…" IsEnabled="False" />
+            </MenuItem>
             <Separator />
             <MenuItem Tag="edit" Header="编辑连接" InputGestureText="F2" views:MenuItemAssist.IconKey="Ui.Edit" Click="OnEditMenuClick" />
             <MenuItem Tag="duplicate" Header="创建副本" views:MenuItemAssist.IconKey="Ui.Clipboard" Click="OnDuplicateMenuClick" />

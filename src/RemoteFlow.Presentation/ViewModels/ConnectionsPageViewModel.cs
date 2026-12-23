@@ -129,7 +129,8 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
         PresenceProbeService? probe = null,
         IFileTransferLauncher? fileTransferLauncher = null,
         IWakeOnLanSender? wakeSender = null,
-        RemoteFlow.Core.Acceleration.IAccelerationService? acceleration = null)
+        RemoteFlow.Core.Acceleration.IAccelerationService? acceleration = null,
+        RemoteFlow.Core.MacStream.IMacStreamService? macStream = null)
     {
         _wakeSender = wakeSender;
         _connections = connections;
@@ -146,6 +147,7 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
         _probe = probe;
         _fileTransferLauncher = fileTransferLauncher;
         _acceleration = acceleration;
+        _macStream = macStream;
 
         Items = [];
 

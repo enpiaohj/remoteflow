@@ -39,7 +39,34 @@ public sealed class SessionViewFactory(
         ITerminalSession terminal => new TerminalSessionView(
             terminal, tab, settings, theme, dialogs, loggerFactory.CreateLogger<TerminalSessionView>(), settingsStore),
 
-        VncSession vnc => new VncSessionView(vnc, tab, dialogs, loggerFactory.CreateLogger<VncSessionView>()),
+        VncSession vnc => new VncSessionView(
+            vnc,
+            tab,
+            dialogs,
+            loggerFactory.CreateLogger<VncSessionView>(),
+            detectMacStreamAsync: (profile, ct) =>
+                System.Windows.Application.Current?.MainWindow?.DataContext is MainViewModel main
+                    ? main.ConnectionsPage.TryDetectRemoteMacStreamSilentlyAsync(profile, ct)
+                    : Task.FromResult<RemoteFlow.Core.MacStream.MacStreamProbeStatus?>(null),
+            adoptAndSwitchMacStreamAsync: (sessionId, profile) =>
+                System.Windows.Application.Current?.MainWindow?.DataContext is MainViewModel main
+                    ? main.SwitchVncTabToMacStreamAsync(sessionId, profile)
+                    : Task.FromResult(false)),
+
+        MacStreamSession macStream => new MacStreamSessionView(
+            macStream,
+            tab,
+            dialogs,
+            loggerFactory.CreateLogger<MacStreamSessionView>(),
+            openStandardVncFallback: profile =>
+            {
+                if (System.Windows.Application.Current?.MainWindow?.DataContext is MainViewModel main)
+                    _ = main.OpenStandardVncSessionAsync(profile);
+            },
+            updateMacAgentAsync: profile =>
+                System.Windows.Application.Current?.MainWindow?.DataContext is MainViewModel main
+                    ? main.ConnectionsPage.UpdateMacStreamForProfileAsync(profile)
+                    : Task.FromResult(false)),
 
         _ => new System.Windows.Controls.TextBlock
         {

@@ -2,6 +2,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging;
 using RemoteFlow.Core.Abstractions;
 using RemoteFlow.Core.Acceleration;
+using RemoteFlow.Core.MacStream;
 using RemoteFlow.Core.Models;
 using RemoteFlow.Infrastructure.Data;
 using RemoteFlow.Infrastructure.Settings;
@@ -21,7 +22,8 @@ public sealed class LocalDataWiper(
     AppSettings? settings = null,
     JsonSettingsStore? settingsStore = null,
     IAccelerationSecretStore? proxySecretStore = null,
-    ProxyNodeChangeBus? proxyChangeBus = null)
+    ProxyNodeChangeBus? proxyChangeBus = null,
+    IMacStreamSecretStore? macStreamSecretStore = null)
 {
     /// <summary>
     /// 事务性清空。凭据的 Secret / 私钥先经平台密钥库删除（不写入 SQLite）。
@@ -34,6 +36,15 @@ public sealed class LocalDataWiper(
         foreach (var reference in secretRefs.Concat(keyRefs))
         {
             await vault.DeleteSecretAsync(reference, ct);
+        }
+
+        // 先清除本机 Mac 高速画面令牌（DPAPI 独立存储）。
+        if (macStreamSecretStore is not null)
+        {
+            foreach (var connId in await CollectConnectionIdsAsync(ct))
+            {
+                await macStreamSecretStore.DeleteAsync(connId, ct);
+            }
         }
 
         await using var connection = database.OpenConnection();
@@ -105,5 +116,20 @@ public sealed class LocalDataWiper(
         }
 
         return (secrets, keys);
+    }
+
+    private async Task<IReadOnlyList<Guid>> CollectConnectionIdsAsync(CancellationToken ct)
+    {
+        var ids = new List<Guid>();
+        await using var connection = database.OpenConnection();
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT id FROM connections;";
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            if (!reader.IsDBNull(0) && Guid.TryParse(reader.GetString(0), out var id))
+                ids.Add(id);
+        }
+        return ids;
     }
 }

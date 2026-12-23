@@ -55,6 +55,9 @@ public sealed class SessionRequest
 
     /// <summary>SSH 键盘交互认证中需要用户回答的提示。仅 SSH 使用；null 时只能自动回答密码。</summary>
     public ISshInteractiveAuthPrompt? AuthPrompt { get; init; }
+
+    /// <summary>会话种类（Default / PowerShell / StandardVnc）。</summary>
+    public SessionKind Kind { get; init; } = SessionKind.Default;
 }
 
 /// <summary>SSH 服务器在键盘交互认证中向用户提出的一个问题（验证码、动态口令等）。</summary>

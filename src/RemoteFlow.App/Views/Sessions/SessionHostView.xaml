@@ -470,13 +470,33 @@
 
                     <StackPanel x:Name="VncToolsPill" Orientation="Horizontal" Visibility="Collapsed">
                         <Button Style="{StaticResource Session.BarButton}"
+                                Width="Auto"
+                                Padding="8,0"
+                                ToolTip="切换 Mac 高速画面画质档位"
+                                Click="OnPillMacQualityClick"
+                                Visibility="{Binding IsMacStream, Converter={StaticResource BoolToVisibility}}">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding MacQualityLabel}"
+                                           FontFamily="{StaticResource UiFont}"
+                                           FontSize="11.5"
+                                           VerticalAlignment="Center" />
+                                <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.ChevronDown}" Width="9" Height="9" Margin="4,1,0,0" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button Style="{StaticResource Session.BarButton}"
                                 Content="{StaticResource Ui.Scale}"
                                 ToolTip="{Binding VncScalingLabel}"
                                 Command="{Binding CycleVncScalingCommand}" />
                         <Button Style="{StaticResource Session.BarButton}"
                                 Content="{StaticResource Ui.Keyboard}"
                                 ToolTip="发送 Ctrl+Alt+Del"
-                                Command="{Binding SendCtrlAltDeleteCommand}" />
+                                Command="{Binding SendCtrlAltDeleteCommand}"
+                                Visibility="{Binding IsStandardVnc, Converter={StaticResource BoolToVisibility}}" />
+                        <Button Style="{StaticResource Session.BarButton}"
+                                Content="{StaticResource Ui.More}"
+                                ToolTip="更多 Mac 高速画面操作"
+                                Click="OnPillMacMoreClick"
+                                Visibility="{Binding IsMacStream, Converter={StaticResource BoolToVisibility}}" />
                         <Button Style="{StaticResource Session.BarButton}"
                                 Content="{StaticResource Ui.Resolution}"
                                 ToolTip="{Binding VmwareResolutionLabel}"

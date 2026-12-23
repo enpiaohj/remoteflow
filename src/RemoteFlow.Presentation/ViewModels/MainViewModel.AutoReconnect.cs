@@ -43,6 +43,17 @@ public sealed partial class MainViewModel
             return;
         }
 
+        // Mac 高速画面令牌/证书在另一台机器过期时，自动静默经 SSH 拉取最新令牌并原地重连一次（零手动操作）。
+        if (tab.IsMacStream
+            && newState == ConnectionState.Failed
+            && tab.AutoReconnectAttempt == 0
+            && tab.Session.ErrorCode is ConnectionErrorCode.AuthenticationFailed or ConnectionErrorCode.ProtocolNegotiationFailed)
+        {
+            tab.ConnectedAtTick = null;
+            _ = TryAutoHealMacStreamAuthAsync(tab);
+            return;
+        }
+
         var connectedFor = tab.ConnectedAtTick is { } since
             ? TimeSpan.FromMilliseconds(Environment.TickCount64 - since)
             : (TimeSpan?)null;
@@ -70,6 +81,23 @@ public sealed partial class MainViewModel
         tab.ScheduleAutoReconnect(
             _timerFactory, attempt, AutoReconnectPolicy.MaxAttempts, AutoReconnectPolicy.DelayFor(attempt),
             () => AutoReconnectAsync(tab, attempt));
+    }
+
+    private async Task TryAutoHealMacStreamAuthAsync(SessionTabViewModel tab)
+    {
+        if (!Tabs.Contains(tab)) return;
+        tab.AutoReconnectMessage = "检测到 Mac 轻代理令牌或证书变更，正在通过 SSH 自动同步最新令牌…";
+        var refreshed = await ConnectionsPage.TrySilentRefreshMacStreamTokenAsync(tab.Profile);
+        if (!Tabs.Contains(tab)) return;
+        if (refreshed)
+        {
+            tab.AutoReconnectMessage = "已同步最新令牌，正在重新连接…";
+            await AutoReconnectAsync(tab, attempt: 1);
+        }
+        else
+        {
+            tab.AutoReconnectMessage = string.Empty;
+        }
     }
 
     private async Task AutoReconnectAsync(SessionTabViewModel tab, int attempt)

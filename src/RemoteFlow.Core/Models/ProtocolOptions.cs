@@ -130,5 +130,13 @@ public sealed class VncOptions
     /// <summary>连接超时（秒）。</summary>
     public int ConnectTimeoutSeconds { get; set; } = 15;
 
-    public VncOptions Clone() => (VncOptions)MemberwiseClone();
+    /// <summary>Mac 高速画面（纯 Swift H.264 轻代理）配置元数据（不含令牌）。</summary>
+    public MacStream.MacStreamOptions MacStream { get; set; } = new();
+
+    public VncOptions Clone()
+    {
+        var copy = (VncOptions)MemberwiseClone();
+        copy.MacStream = (MacStream ?? new MacStream.MacStreamOptions()).Clone();
+        return copy;
+    }
 }

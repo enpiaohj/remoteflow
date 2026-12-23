@@ -333,6 +333,63 @@
                         </StackPanel>
                     </Border>
 
+                    <!-- Mac 高速画面（H.264 轻代理）精简卡片：仅已部署 Mac 轻代理的 VNC 连接显示 -->
+                    <Border Background="{DynamicResource Bg.Subtle}"
+                            BorderBrush="{DynamicResource Stroke.Subtle}"
+                            BorderThickness="1"
+                            CornerRadius="{StaticResource Radius.Medium}"
+                            Padding="12,10"
+                            Margin="0,0,0,16"
+                            Visibility="{Binding HasMacStreamDeployed, Converter={StaticResource BoolToVisibility}}">
+                        <StackPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
+                                    <Ellipse Width="8" Height="8" VerticalAlignment="Center" Margin="0,0,7,0"
+                                             Fill="{Binding MacStreamBrushKey, Converter={StaticResource KeyToBrush}}" />
+                                    <TextBlock Text="Mac 高速画面" Style="{StaticResource Text.Body}" FontSize="12.5" FontWeight="SemiBold"
+                                               VerticalAlignment="Center" />
+                                    <TextBlock Text="{Binding MacStreamStatusTitle}" Style="{StaticResource Text.Caption}"
+                                               Foreground="{Binding MacStreamBrushKey, Converter={StaticResource KeyToBrush}}"
+                                               Margin="6,0,0,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                                <CheckBox Grid.Column="1" Style="{StaticResource Toggle.Switch}" VerticalAlignment="Center"
+                                          IsChecked="{Binding IsMacStreamEnabled, Mode=OneWay}"
+                                          ToolTip="启用或暂停 Mac 硬件 H.264 高速画面"
+                                          AutomationProperties.Name="启用或暂停 Mac 高速画面"
+                                          PreviewMouseLeftButtonDown="OnMacStreamSwitchPreviewClick"
+                                          PreviewKeyDown="OnMacStreamSwitchPreviewKeyDown" />
+                            </Grid>
+
+                            <TextBlock Text="{Binding MacStreamSummaryText}"
+                                       Style="{StaticResource Text.Caption}"
+                                       TextWrapping="Wrap"
+                                       Margin="0,6,0,0" />
+
+                            <WrapPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                <Button Style="{StaticResource Text.StatLink}" Content="标准 VNC 连接" FontSize="11.5" Margin="0,0,12,2"
+                                        ToolTip="临时使用系统原生 VNC 连接（适用于登录界面或首次授权）"
+                                        Command="{Binding DataContext.OpenStandardVncForRowCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                        CommandParameter="{Binding}" />
+                                <Button Style="{StaticResource Text.StatLink}" Content="检查环境" FontSize="11.5" Margin="0,0,12,2"
+                                        ToolTip="通过 SSH 检查 Mac 轻代理运行状态与屏幕录制/辅助功能权限"
+                                        Command="{Binding DataContext.ProbeMacStreamForRowCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                        CommandParameter="{Binding}" />
+                                <Button Style="{StaticResource Text.StatLink}" Content="重启代理" FontSize="11.5" Margin="0,0,12,2"
+                                        ToolTip="通过 SSH 重启 Mac 端轻代理（修改系统权限后可一键生效）"
+                                        Command="{Binding DataContext.RestartMacStreamForRowCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                        CommandParameter="{Binding}" />
+                                <Button Style="{StaticResource Text.StatLink}" Content="重新部署…" FontSize="11.5" Margin="0,0,0,2"
+                                        ToolTip="重新编译更新 Mac 轻代理（保留现有证书与令牌，不影响其他设备）"
+                                        Command="{Binding DataContext.DeployMacStreamForRowCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                        CommandParameter="{Binding}" />
+                            </WrapPanel>
+                        </StackPanel>
+                    </Border>
+
                     <!-- 连接信息（可折叠，默认展开） -->
                     <Expander IsExpanded="True" Margin="0,0,0,6">
                         <Expander.Header>
