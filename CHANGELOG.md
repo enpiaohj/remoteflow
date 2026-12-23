@@ -21,6 +21,19 @@
 - 升级：正常退出 v0.49.0 后运行本版 EXE，或使用应用内更新；连接 Mac 后点击会话顶部提示条一键升级轻代理至 `0.1.0-r6`（保留现有证书与令牌，不影响其他设备）。
 - 回退：正常退出本版后运行保留的 v0.49.0 EXE。
 
+### Verification
+- 本地发布门禁 `scripts/release-check.ps1`：构建 0 警告、0 错误；Core 182 项、Integration 1,019 项（5 项外部云服务测试跳过）、Windows 441 项（7 项需本机 WinRM 的测试跳过），全部通过，0 失败。
+- 正式 EXE 冒烟与走查（隔离数据）：版本 `0.49.1+fc52cbd`，首帧画出 1246 ms、可交互合计 1286 ms，退出码 0，无 `-wal` / `-shm` 残留，日志无警告与错误；更新压缩包已验证仅含单一 `RemoteFlow-v0.49.1-win-x64.exe`。
+- 未执行：macOS 构建（本机无 macOS 环境）。
+
+### Artifacts
+- `RemoteFlow-v0.49.1-win-x64.exe`
+  - Size：215,930,724 bytes
+  - SHA-256：`3FFB360E4FD7FB39F35B2EF8998A4139EC614ACE87177BB76C3A8CAD47D2434F`
+- `RemoteFlow-v0.49.1-win-x64.zip`（内含同一份 EXE）
+  - Size：94,192,878 bytes
+  - SHA-256：`C9A18CF6ECA47ABA8A43556819EB48C8A0E2AA57ECDE6FF53414DAE3EDCF6660`
+
 ## [0.49.0] — 2026-12-23
 
 新增 **Mac 高速画面（纯 Swift 硬件编解码轻代理）**，为 Windows 远程连接 macOS 提供媲美原生体验的低延迟 60 FPS 硬编硬解远程桌面，全面支持内网加密 UDP+FEC 极速通道、SSH 跳转主机穿透、云端 E2EE 多设备零摩擦协作，以及无顶条原生 Fluent 会话工作台。
