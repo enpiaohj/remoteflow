@@ -4,7 +4,9 @@ using System.Threading;
 using Microsoft.Extensions.Logging;
 using RemoteFlow.Core.Abstractions;
 using RemoteFlow.Core.Models;
+using RemoteFlow.Core.P2p;
 using RemoteFlow.Core.Sessions;
+using RemoteFlow.Core.Tunnels;
 
 namespace RemoteFlow.Application.Services;
 
@@ -32,6 +34,7 @@ public sealed class SessionManager : IAsyncDisposable
     private readonly ISshHostKeyPolicy _hostKeyPolicy;
     private readonly ISshInteractiveAuthPrompt? _authPrompt;
     private readonly SessionRouteResolver _routes;
+    private readonly SelfConnectionGuard _selfGuard;
     private readonly ILogger<SessionManager> _logger;
 
     private readonly ConcurrentDictionary<Guid, SessionEntry> _sessions = new();
@@ -54,9 +57,13 @@ public sealed class SessionManager : IAsyncDisposable
         ILogger<SessionManager> logger,
         IEnumerable<ISessionKindProvider>? kindProviders = null,
         ISshInteractiveAuthPrompt? authPrompt = null,
-        ISessionRouteFactory? routeFactory = null)
+        ISessionRouteFactory? routeFactory = null,
+        IP2pRouteFactory? p2pRouteFactory = null,
+        ITunnelStore? tunnelStore = null,
+        SelfConnectionGuard? selfConnectionGuard = null)
     {
-        _routes = new SessionRouteResolver(connections, credentials, routeFactory);
+        _routes = new SessionRouteResolver(connections, credentials, routeFactory, p2pRouteFactory);
+        _selfGuard = selfConnectionGuard ?? new SelfConnectionGuard(connections, tunnelStore, p2pRouteFactory);
         _authPrompt = authPrompt;
         _providers = providers.ToDictionary(p => p.Protocol);
         _kindProviders = (kindProviders ?? []).ToDictionary(p => p.Kind);
@@ -235,6 +242,11 @@ public sealed class SessionManager : IAsyncDisposable
         ConnectionProfile profile, CancellationToken ct = default)
         => _credentials.GetConnectionRequirementAsync(profile, ct);
 
+    /// <summary>在弹窗要凭据与建 Tab 之前预检连接目标是否指向当前本机（防止远程桌面循环嵌套）。</summary>
+    public Task<string?> CheckSelfConnectionAsync(
+        ConnectionProfile profile, SessionKind kind = SessionKind.Default, CancellationToken ct = default)
+        => _selfGuard.CheckAsync(profile, kind, ct);
+
     /// <param name="credentialOverride">
     /// 本次连接由用户当场输入的凭据（连接没分配凭据 / 凭据只有账户名时）。非 null 时不再去保险库解析；
     /// 会话创建成功后由会话接管并负责释放，创建失败时本方法负责释放。
@@ -290,6 +302,13 @@ public sealed class SessionManager : IAsyncDisposable
             credentialOverride?.Dispose();
             throw new ConnectionException(
                 ConnectionErrorCode.ComponentUnavailable, "经跳转主机的连接暂不支持 PowerShell 会话。");
+        }
+
+        // 防远程桌面循环连接本机（直连 / 经跳转主机 / 经本机反向隧道 / P2P）：硬兜底拦截，覆盖所有入口与自动重连。
+        if (await _selfGuard.CheckAsync(profile, kind, ct) is { } selfLoopReason)
+        {
+            credentialOverride?.Dispose();
+            throw new ConnectionException(ConnectionErrorCode.ComponentUnavailable, selfLoopReason);
         }
 
         // 凭据在此刻才解析，且只在会话存续期间持有。

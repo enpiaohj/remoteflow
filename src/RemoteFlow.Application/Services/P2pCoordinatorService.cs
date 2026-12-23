@@ -51,6 +51,7 @@ public sealed class P2pCoordinatorService(
     private Guid _myDeviceId;
     private bool _disposed;
 
+    public Guid CurrentDeviceId => _myDeviceId;
     public bool IsHostModeRunning => _hostCts is { IsCancellationRequested: false };
     public P2pNatType LastDetectedNatType { get; private set; } = P2pNatType.Unknown;
     public bool LastDetectedIpv6 { get; private set; }
@@ -139,6 +140,11 @@ public sealed class P2pCoordinatorService(
         }
         if (_myDeviceId == Guid.Empty && Guid.TryParse(settings.CloudDeviceId, out var fallbackDevId))
             _myDeviceId = fallbackDevId;
+
+        if (_myDeviceId != Guid.Empty && targetDeviceId == _myDeviceId)
+            throw new ConnectionException(
+                ConnectionErrorCode.ComponentUnavailable,
+                $"目标设备“{targetDeviceName}”是当前本机，无法通过 P2P 连接自己，已自动取消本次连接。");
 
         var sessionId = Guid.NewGuid();
         var udpSid = NextSessionId();
@@ -483,6 +489,12 @@ public sealed class P2pCoordinatorService(
     {
         if (!vaultProvider.TryGetVaultContext(out var vault)) return;
         var ct = _hostCts?.Token ?? CancellationToken.None;
+
+        if (offerSignal.FromDeviceId == offerSignal.TargetDeviceId)
+        {
+            logger?.LogWarning("忽略来源与目标相同的本机自环 P2P Offer（会话 {SessionId}）", offerSignal.SessionId);
+            return;
+        }
 
         var nowUtc = DateTimeOffset.UtcNow;
         PruneSeenOffers(nowUtc);

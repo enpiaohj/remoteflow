@@ -1759,6 +1759,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         ResolvedCredential? entered = null;
         try
         {
+            // 先于密码输入与建 Tab 检测是否最终指向当前本机，命中直接提示并取消，避免桌面循环嵌套或锁定会话。
+            if (await _sessions.CheckSelfConnectionAsync(profile, kind) is { } selfReason)
+            {
+                _openingProfileIds.Remove(placeholder);
+                await ReportOpenFailureAsync(profile, selfReason, DialogKind.Warning, failures);
+                return;
+            }
+
             var (proceed, credential) = await PromptCredentialIfNeededAsync(profile, kind);
             if (!proceed)
             {
@@ -2173,6 +2181,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             if ((await _sessions.GetProfilesAsync([profile.Id])).FirstOrDefault() is { } latest)
             {
                 profile = latest;
+            }
+
+            if (await _sessions.CheckSelfConnectionAsync(profile, kind) is { } selfReason)
+            {
+                ReleaseOpeningPlaceholder((profile.Id, kind), registered);
+                await _dialogs.ShowMessageAsync("已取消连接", selfReason, DialogKind.Warning);
+                return;
             }
 
             var (proceed, credential) = await PromptCredentialIfNeededAsync(profile, kind);

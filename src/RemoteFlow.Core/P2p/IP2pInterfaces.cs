@@ -79,6 +79,9 @@ public static class P2pServiceWhitelist
 /// <summary>供 <c>SessionRouteResolver</c> 在连接设置了 P2P 目标设备时创建端到端加密的 <see cref="ISessionRoute"/>。</summary>
 public interface IP2pRouteFactory
 {
+    /// <summary>本机在协调服登记的设备 ID（未上线或未解析前为 <see cref="Guid.Empty"/>），用于拦截连接本机。</summary>
+    Guid CurrentDeviceId => Guid.Empty;
+
     Task<ISessionRoute> CreateP2pRouteAsync(
         Guid targetDeviceId,
         string targetDeviceName,
