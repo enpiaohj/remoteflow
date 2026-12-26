@@ -72,7 +72,8 @@ public sealed class AppsCloudP2pSignalingClient(
                 Enum.TryParse<P2pNatType>(p.NatType, ignoreCase: true, out var nat) ? nat : P2pNatType.Unknown,
                 p.HasIpv6,
                 p.ProtocolVersion,
-                p.LastSeenUtc))
+                p.LastSeenUtc,
+                p.ClientDeviceId ?? string.Empty))
         ];
     }
 
@@ -106,6 +107,17 @@ public sealed class AppsCloudP2pSignalingClient(
 
     public async IAsyncEnumerable<P2pEncryptedSignal> StreamSignalsAsync([EnumeratorCancellation] CancellationToken ct = default)
     {
+        await foreach (var item in StreamEventsAsync(ct).ConfigureAwait(false))
+        {
+            if (item.Signal is not null)
+            {
+                yield return item.Signal;
+            }
+        }
+    }
+
+    public async IAsyncEnumerable<P2pStreamEvent> StreamEventsAsync([EnumeratorCancellation] CancellationToken ct = default)
+    {
         using var response = await cloudClient.SendAuthorizedStreamAsync(
             HttpMethod.Get, "api/v1/p2p/signals/stream", ct).ConfigureAwait(false);
         await EnsureSuccessAsync(response, ct).ConfigureAwait(false);
@@ -131,19 +143,69 @@ public sealed class AppsCloudP2pSignalingClient(
                 continue;
             }
 
-            if (line.StartsWith("data:", StringComparison.OrdinalIgnoreCase)
-                && (currentEvent is null || string.Equals(currentEvent, "signal", StringComparison.OrdinalIgnoreCase)))
+            if (!line.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
             {
-                var json = line["data:".Length..].Trim();
+                continue;
+            }
+
+            var json = line["data:".Length..].Trim();
+            if (currentEvent is null || string.Equals(currentEvent, "signal", StringComparison.OrdinalIgnoreCase))
+            {
                 if (TryParseSignalEvent(json, out var signal))
                 {
-                    yield return signal!;
+                    yield return new P2pStreamEvent(Signal: signal!);
                 }
                 else
                 {
                     logger.LogDebug("忽略无法解析的 P2P SSE 信令帧");
                 }
             }
+            else if (string.Equals(currentEvent, "peer_changed", StringComparison.OrdinalIgnoreCase))
+            {
+                if (TryParsePeerChangeEvent(json, out var peerChange))
+                {
+                    yield return new P2pStreamEvent(PeerChange: peerChange!);
+                }
+                else
+                {
+                    logger.LogDebug("忽略无法解析的 P2P SSE 对端变更帧");
+                }
+            }
+        }
+    }
+
+    internal static bool TryParsePeerChangeEvent(string json, out P2pPeerChangeEvent? peerChange)
+    {
+        peerChange = null;
+        if (string.IsNullOrWhiteSpace(json)) return false;
+        try
+        {
+            var dto = JsonSerializer.Deserialize<PeerChangeEventDto>(json, Json);
+            if (dto is null || dto.DeviceId == Guid.Empty || string.IsNullOrWhiteSpace(dto.Action))
+                return false;
+
+            var nat = Enum.TryParse<P2pNatType>(dto.NatType, ignoreCase: true, out var parsedNat)
+                ? parsedNat
+                : P2pNatType.Unknown;
+
+            peerChange = new P2pPeerChangeEvent(
+                dto.Action.Trim().ToLowerInvariant(),
+                dto.DeviceId,
+                dto.ClientDeviceId ?? string.Empty,
+                dto.DeviceName ?? string.Empty,
+                dto.Platform ?? string.Empty,
+                dto.AppVersion ?? string.Empty,
+                dto.AgentMode ?? string.Empty,
+                dto.Capabilities ?? [],
+                nat,
+                dto.HasIpv6,
+                dto.ProtocolVersion,
+                dto.LastSeenUtc);
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
         }
     }
 
@@ -196,7 +258,12 @@ public sealed class AppsCloudP2pSignalingClient(
     private sealed record PeersResponseDto(List<PeerDto> Peers);
     private sealed record PeerDto(
         Guid DeviceId, string DeviceName, string Platform, string AppVersion, string AgentMode,
-        List<string>? Capabilities, string NatType, bool HasIpv6, int ProtocolVersion, DateTimeOffset LastSeenUtc);
+        List<string>? Capabilities, string NatType, bool HasIpv6, int ProtocolVersion, DateTimeOffset LastSeenUtc,
+        string? ClientDeviceId = null);
+    private sealed record PeerChangeEventDto(
+        string? Action, Guid DeviceId, string? ClientDeviceId, string? DeviceName, string? Platform,
+        string? AppVersion, string? AgentMode, List<string>? Capabilities, string? NatType,
+        bool HasIpv6, int ProtocolVersion, DateTimeOffset LastSeenUtc);
     private sealed record SendSignalAckDto(string SignalId, bool Delivered);
     private sealed record SignalEventDto(
         string? SignalId, Guid FromDeviceId, Guid TargetDeviceId, Guid SessionId,

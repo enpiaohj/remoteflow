@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
+using System.Text;
 using System.Threading.Channels;
 using Microsoft.Extensions.Logging.Abstractions;
 using RemoteFlow.Application.Services;
@@ -1665,5 +1666,112 @@ public sealed class P2pTests
         Assert.True(links[0].Diagnostics.UsedBirthdayAttack || links[1].Diagnostics.UsedBirthdayAttack);
         links[0].Dispose();
         links[1].Dispose();
+    }
+
+    [Fact]
+    public void AppsCloudP2pSignalingClient_parses_peer_changed_sse_event_and_rejects_malformed()
+    {
+        var devId = Guid.NewGuid();
+        var json = $$"""
+            {
+              "action": "online",
+              "deviceId": "{{devId}}",
+              "clientDeviceId": "hw-win-001",
+              "deviceName": "HPC",
+              "platform": "windows",
+              "appVersion": "0.51.0",
+              "agentMode": "service",
+              "capabilities": ["winstream", "rdp"],
+              "natType": "PortRestrictedCone",
+              "hasIpv6": true,
+              "protocolVersion": 1,
+              "lastSeenUtc": "2026-12-26T12:00:00Z"
+            }
+            """;
+
+        Assert.True(AppsCloudP2pSignalingClient.TryParsePeerChangeEvent(json, out var evt));
+        Assert.NotNull(evt);
+        Assert.Equal("online", evt!.Action);
+        Assert.Equal(devId, evt.DeviceId);
+        Assert.Equal("hw-win-001", evt.ClientDeviceId);
+        Assert.Equal("HPC", evt.DeviceName);
+        Assert.Equal(P2pNatType.PortRestrictedCone, evt.NatType);
+        Assert.True(evt.HasIpv6);
+        Assert.Equal(["winstream", "rdp"], evt.Capabilities);
+
+        Assert.False(AppsCloudP2pSignalingClient.TryParsePeerChangeEvent("{}", out _));
+        Assert.False(AppsCloudP2pSignalingClient.TryParsePeerChangeEvent("not-json", out _));
+    }
+
+    [Fact]
+    public async Task AppsCloudClient_refresh_sends_idempotency_key_and_retries_transient_error_with_same_key()
+    {
+        var capturedKeys = new List<string>();
+        var refreshAttempts = 0;
+
+        using var handler = new FakeHttpMessageHandler(req =>
+        {
+            if (req.RequestUri!.AbsolutePath.EndsWith("/api/v1/auth/refresh", StringComparison.Ordinal))
+            {
+                var attempt = Interlocked.Increment(ref refreshAttempts);
+                Assert.True(req.Headers.TryGetValues("X-Idempotency-Key", out var vals));
+                var key = Assert.Single(vals);
+                Assert.False(string.IsNullOrWhiteSpace(key));
+                capturedKeys.Add(key);
+
+                if (attempt == 1)
+                {
+                    throw new HttpRequestException("Simulated transient network timeout after server commit");
+                }
+
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        """{"accessToken":"acc-2","refreshToken":"ref-2","expiresAt":"2099-01-01T00:00:00Z"}""",
+                        Encoding.UTF8,
+                        "application/json"),
+                };
+            }
+
+            if (req.RequestUri!.AbsolutePath.EndsWith("/api/v1/vault/status", StringComparison.Ordinal))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        """{"exists":true,"currentKeyVersion":1,"hasPasswordEnvelope":true,"hasRecoveryEnvelope":true,"requireDeviceApproval":false,"thisDeviceApproved":true}""",
+                        Encoding.UTF8,
+                        "application/json"),
+                };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+
+        using var http = new HttpClient(handler);
+        var tokenStore = new InMemoryCloudTokenStore(new CloudSession("user@example.com", Guid.NewGuid(), "ref-1", "dev-1"));
+        var endpoint = new CloudEndpoint { BaseUrl = "https://sync.appscloud.cn" };
+        var client = new AppsCloudClient(http, endpoint, tokenStore, NullLogger<AppsCloudClient>.Instance);
+
+        var status = await client.GetVaultStatusAsync();
+        Assert.True(status.Exists);
+        Assert.Equal(2, refreshAttempts);
+        Assert.Equal(2, capturedKeys.Count);
+        Assert.Equal(capturedKeys[0], capturedKeys[1]);
+        var updatedSession = await tokenStore.GetAsync();
+        Assert.Equal("ref-2", updatedSession!.RefreshToken);
+    }
+
+    private sealed class FakeHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> handler) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(handler(request));
+    }
+
+    private sealed class InMemoryCloudTokenStore(CloudSession? initial) : ICloudTokenStore
+    {
+        private CloudSession? _current = initial;
+        public Task<CloudSession?> GetAsync(CancellationToken ct = default) => Task.FromResult(_current);
+        public Task SetAsync(CloudSession session, CancellationToken ct = default) { _current = session; return Task.CompletedTask; }
+        public Task ClearAsync(CancellationToken ct = default) { _current = null; return Task.CompletedTask; }
     }
 }

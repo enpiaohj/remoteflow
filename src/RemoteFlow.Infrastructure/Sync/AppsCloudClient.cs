@@ -375,13 +375,19 @@ public sealed class AppsCloudClient(
     }
 
     private async Task<HttpResponseMessage> SendOnceAsync(
-        HttpMethod method, string path, object? body, bool authenticated, CancellationToken ct)
+        HttpMethod method, string path, object? body, bool authenticated, CancellationToken ct,
+        string? idempotencyKey = null)
     {
         using var request = new HttpRequestMessage(method, new Uri(endpoint.RequireBase(), path));
         if (body is not null)
         {
             request.Content = new StringContent(
                 JsonSerializer.Serialize(body, Json), Encoding.UTF8, "application/json");
+        }
+
+        if (!string.IsNullOrWhiteSpace(idempotencyKey))
+        {
+            request.Headers.TryAddWithoutValidation("X-Idempotency-Key", idempotencyKey);
         }
 
         if (authenticated)
@@ -416,25 +422,45 @@ public sealed class AppsCloudClient(
             var session = await tokenStore.GetAsync(ct)
                 ?? throw new CloudAuthRequiredException("No stored AppsCloud session.");
 
-            using var response = await SendOnceAsync(
-                HttpMethod.Post, "api/v1/auth/refresh",
-                new { refreshToken = session.RefreshToken }, authenticated: false, ct);
-            if (response.StatusCode == HttpStatusCode.Unauthorized)
+            // 单次刷新绑定唯一 X-Idempotency-Key：若首次请求在服务端已提交轮换但回包因弱网超时丢失，
+            // 重试携带相同 Key 可命中 AppsCloud 30 秒幂等宽限窗，避免误触发刷新令牌整族吊销。
+            var retryKey = Guid.NewGuid().ToString("N");
+            HttpResponseMessage response;
+            try
             {
-                await tokenStore.ClearAsync(ct);
-                throw new CloudAuthRequiredException("AppsCloud refresh token was rejected.");
+                response = await SendOnceAsync(
+                    HttpMethod.Post, "api/v1/auth/refresh",
+                    new { refreshToken = session.RefreshToken }, authenticated: false, ct,
+                    idempotencyKey: retryKey);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or TaskCanceledException)
+            {
+                await Task.Delay(300, ct);
+                response = await SendOnceAsync(
+                    HttpMethod.Post, "api/v1/auth/refresh",
+                    new { refreshToken = session.RefreshToken }, authenticated: false, ct,
+                    idempotencyKey: retryKey);
             }
 
-            response.EnsureSuccessStatusCode();
-            var tokens = await ReadAsync<TokenDto>(response, ct);
-            // 刷新令牌未轮换时不重写保险库：每次刷新访问令牌都整份重写 vault.dat 没有意义。
-            if (!string.Equals(tokens.RefreshToken, session.RefreshToken, StringComparison.Ordinal))
+            using (response)
             {
-                await tokenStore.SetAsync(session with { RefreshToken = tokens.RefreshToken }, ct);
-            }
+                if (response.StatusCode == HttpStatusCode.Unauthorized)
+                {
+                    await tokenStore.ClearAsync(ct);
+                    throw new CloudAuthRequiredException("AppsCloud refresh token was rejected.");
+                }
 
-            SetAccessToken(tokens);
-            return _accessToken!;
+                response.EnsureSuccessStatusCode();
+                var tokens = await ReadAsync<TokenDto>(response, ct);
+                // 刷新令牌未轮换时不重写保险库：每次刷新访问令牌都整份重写 vault.dat 没有意义。
+                if (!string.Equals(tokens.RefreshToken, session.RefreshToken, StringComparison.Ordinal))
+                {
+                    await tokenStore.SetAsync(session with { RefreshToken = tokens.RefreshToken }, ct);
+                }
+
+                SetAccessToken(tokens);
+                return _accessToken!;
+            }
         }
         finally
         {

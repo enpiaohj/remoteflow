@@ -646,10 +646,20 @@ public sealed class P2pCoordinatorService(
             var serverUnsupported = false;
             try
             {
-                await foreach (var sig in signaling.StreamSignalsAsync(ct).ConfigureAwait(false))
+                await foreach (var evt in signaling.StreamEventsAsync(ct).ConfigureAwait(false))
                 {
                     backoffSec = 1;
-                    DispatchIncomingSignal(sig);
+                    if (evt.Signal is not null)
+                    {
+                        DispatchIncomingSignal(evt.Signal);
+                    }
+                    else if (evt.PeerChange is not null)
+                    {
+                        logger?.LogDebug(
+                            "收到 P2P 对端实时变更推送：{Action} 设备={DeviceName} ({DeviceId})",
+                            evt.PeerChange.Action, evt.PeerChange.DeviceName, evt.PeerChange.DeviceId);
+                        StatusChanged?.Invoke(this, EventArgs.Empty);
+                    }
                 }
             }
             catch (OperationCanceledException) { break; }

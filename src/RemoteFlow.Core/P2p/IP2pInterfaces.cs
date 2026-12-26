@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using RemoteFlow.Core.Cloud;
 using RemoteFlow.Core.Models;
 using RemoteFlow.Core.Sessions;
@@ -39,6 +40,18 @@ public interface IP2pSignalingClient
 
     /// <summary>以 SSE 长连接持续接收发往本机的加密信令流。</summary>
     IAsyncEnumerable<P2pEncryptedSignal> StreamSignalsAsync(CancellationToken ct = default);
+
+    /// <summary>
+    /// 以 SSE 长连接同时接收加密信令（<c>event: signal</c>）与对端实时上下线变更（<c>event: peer_changed</c>）。
+    /// 默认桥接到 <see cref="StreamSignalsAsync"/>，兼容未重写该方法的实现与测试桩。
+    /// </summary>
+    async IAsyncEnumerable<P2pStreamEvent> StreamEventsAsync([EnumeratorCancellation] CancellationToken ct = default)
+    {
+        await foreach (var signal in StreamSignalsAsync(ct).ConfigureAwait(false))
+        {
+            yield return new P2pStreamEvent(Signal: signal);
+        }
+    }
 }
 
 /// <summary>用户自有中继共享密钥的平台安全存储（Windows DPAPI / macOS Keychain）。</summary>

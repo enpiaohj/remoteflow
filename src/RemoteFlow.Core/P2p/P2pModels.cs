@@ -76,7 +76,28 @@ public sealed record P2pPeerInfo(
     P2pNatType NatType,
     bool HasIpv6,
     int ProtocolVersion,
+    DateTimeOffset LastSeenUtc,
+    string ClientDeviceId = "");
+
+/// <summary>协调服通过 SSE <c>event: peer_changed</c> 实时推送的同账号对端上下线变更。</summary>
+public sealed record P2pPeerChangeEvent(
+    string Action,
+    Guid DeviceId,
+    string ClientDeviceId,
+    string DeviceName,
+    string Platform,
+    string AppVersion,
+    string AgentMode,
+    IReadOnlyList<string> Capabilities,
+    P2pNatType NatType,
+    bool HasIpv6,
+    int ProtocolVersion,
     DateTimeOffset LastSeenUtc);
+
+/// <summary>SSE 长连接事件条目：承载密文信令（signal）或对端实时上下线（peer_changed）。</summary>
+public sealed record P2pStreamEvent(
+    P2pEncryptedSignal? Signal = null,
+    P2pPeerChangeEvent? PeerChange = null);
 
 /// <summary>经 appscloud.cn 协调服投递的端到端加密信令信封（服务端零明文可见）。</summary>
 public sealed record P2pEncryptedSignal(
