@@ -307,6 +307,8 @@ public sealed class AppDelegate : NSApplicationDelegate
         services.AddSingleton<IConnectionProvider, RemoteFlow.Protocol.Ssh.SshConnectionProvider>();
         services.AddSingleton<IConnectionProvider, RemoteFlow.Protocol.Vnc.VncConnectionProvider>();
         services.AddSingleton<IConnectionProvider, RemoteFlow.Protocol.Rdp.Mac.RdpConnectionProvider>();
+        services.AddSingleton<ISessionKindProvider, RemoteFlow.Protocol.Vnc.WinStreamSessionProvider>();
+        services.AddSingleton<ISessionKindProvider, RemoteFlow.Protocol.Vnc.WinStreamTunnelSessionProvider>();
 
         services.AddSingleton<DefaultGroupResolver>();
         // 在线探测：Windows 端一直有注册，macOS 端此前漏了——ConnectionsPageViewModel

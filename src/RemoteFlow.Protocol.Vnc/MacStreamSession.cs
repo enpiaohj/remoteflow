@@ -12,7 +12,9 @@ using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using RemoteFlow.Core.MacStream;
 using RemoteFlow.Core.Models;
+using RemoteFlow.Core.P2p;
 using RemoteFlow.Core.Sessions;
+using RemoteFlow.P2p;
 using ConnectionState = RemoteFlow.Core.Models.ConnectionState;
 using ProtocolType = RemoteFlow.Core.Models.ProtocolType;
 
@@ -24,7 +26,7 @@ namespace RemoteFlow.Protocol.Vnc;
 /// • 传输层强制 TLS + 自签证书 SHA-256 指纹钉扎 + DPAPI 加密保存的 256-bit Bearer 令牌；
 /// • 解密后的 H.264 Annex-B 帧经本机一次性回环 WebSocket 桥送入 WebView2 WebCodecs 硬件解码器。
 /// </summary>
-public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl
+public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl, IConnectNoticeSource
 {
     private const byte TypeAuthHello = 0x01;
     private const byte TypeVideoKey = 0x02;
@@ -33,17 +35,22 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl
     private const byte TypeServerEvent = 0x05;
     private const byte TypePing = 0x06;
     private const byte TypePong = 0x07;
+    private const byte TypeAudioFrame = 0x08;
 
     private readonly SessionRequest _request;
-    private readonly IMacStreamSecretStore _secretStore;
+    private readonly IMacStreamSecretStore? _secretStore;
     private readonly ILogger _logger;
     private readonly CancellationTokenSource _lifecycleCts = new();
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly MacStreamLoopbackBridge _bridge = new();
+    private readonly WinStreamWireCodec.VideoFrameAssembler _p2pAssembler = new();
+    private readonly TaskCompletionSource<bool> _p2pHelloAckTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private TcpClient? _tcp;
     private SslStream? _ssl;
     private MacStreamLanUdpReceiver? _udpReceiver;
+    private P2pSessionRoute? _p2pNativeRoute;
+    private P2pReliableMux.P2pMuxStream? _p2pCtlStream;
     private Task? _readLoop;
     private Task? _pingLoop;
     private volatile bool _closing;
@@ -51,10 +58,11 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl
     private int _lastRttMs;
     private long _lastIdrRequestTicks;
     private int _statSamplesLogged;
+    private bool _p2pWaitingForVideoKey = true;
 
     public MacStreamSession(
         SessionRequest request,
-        IMacStreamSecretStore secretStore,
+        IMacStreamSecretStore? secretStore,
         ILoggerFactory loggerFactory)
     {
         _request = request;
@@ -88,17 +96,35 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl
     public int DisplayCount { get; private set; } = 1;
     public int ActiveDisplay { get; private set; }
     public MacStreamQuality CurrentQuality { get; private set; } = MacStreamQuality.Balanced;
-    public long UdpFecRecovered => _udpReceiver?.FecRecoveredCount ?? 0;
-    public long UdpLostFrames => _udpReceiver?.LostFrameCount ?? 0;
+    public long UdpFecRecovered => (_udpReceiver?.FecRecoveredCount ?? 0) + _p2pAssembler.FecRecoveredCount;
+    public long UdpLostFrames => (_udpReceiver?.LostFrameCount ?? 0) + _p2pAssembler.LostFrameCount;
 
     public event Action<MacStreamStats>? StatsUpdated;
     public event Action<string>? ClipboardTextReceived;
+    public event Action<byte[]>? ClipboardImageReceived;
+    public event Action<string>? FileTransferNoticeReceived;
+    /// <summary>远端 Mac 桌面实时音频包（0x51 48kHz 立体声 IMA-ADPCM 20ms 帧）。</summary>
+    public event Action<ReadOnlyMemory<byte>>? AudioPacketReceived;
+    public bool IsAudioMuted { get; private set; }
     public event Action<string, int, int>? CursorShapeReceived;
     public event Action<string, string>? TransportUpdated;
     public event Action<int, int>? VideoSizeUpdated;
     public event Action<string, string>? AgentUpdateAvailable;
     public event Action<string>? NoticeRaised;
     public event Action<bool, bool>? PermissionsUpdated;
+    /// <summary>无损 RGB 静态补丁控制消息原始 JSON（"patch" / "patch_clear" / "patch_erase"），直通前端 WebGL2 补丁层。</summary>
+    public event Action<string>? PatchMessageReceived;
+
+    private string _connectNotice = string.Empty;
+    public string ConnectNotice => _connectNotice;
+    public event EventHandler? ConnectNoticeChanged;
+
+    private void SetConnectNotice(string notice)
+    {
+        if (string.Equals(_connectNotice, notice, StringComparison.Ordinal)) return;
+        _connectNotice = notice;
+        ConnectNoticeChanged?.Invoke(this, EventArgs.Empty);
+    }
 
     public async Task ConnectAsync(CancellationToken cancellationToken = default)
     {
@@ -106,7 +132,8 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl
         if (_closing || State is ConnectionState.Connecting or ConnectionState.Connected) return;
 
         var macOpts = Profile.Vnc.MacStream;
-        if (!macOpts.IsDeployed)
+        var isP2pRouteRequest = _request.Route is LazyP2pSessionRoute or P2pSessionRoute;
+        if (!macOpts.IsDeployed && !isP2pRouteRequest)
         {
             Fail(ConnectionErrorCode.ComponentUnavailable, "此连接尚未部署 Mac 高速画面轻代理，请先通过 SSH 一键部署或改用标准 VNC 连接。");
             return;
@@ -117,25 +144,61 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifecycleCts.Token);
         var ct = linked.Token;
         var stage = "TCP 连接";
+        ISessionRoute? classicRoute = _request.Route;
 
         try
         {
-            var secret = await _secretStore.LoadAsync(Profile.Id, ct).ConfigureAwait(false);
+            // ── 路径 A：原生 P2P 加密 UDP + XOR FEC + 可靠控制流（macstream-ctl）──
+            // 绕过 TCP-over-UDP 队头阻塞，且无需额外证书钉扎/令牌（由同账号 Vault E2EE 端到端认证保护）。
+            if (isP2pRouteRequest)
+            {
+                var p2pConnected = await TryConnectNativeP2pAsync(macOpts, ct).ConfigureAwait(false);
+                if (p2pConnected || _closing || _disposed || State is ConnectionState.Failed or ConnectionState.Disconnected)
+                    return;
+
+                // 混合托管 Mac：若 P2P 打洞暂不可达（离线 / 双对称 NAT / 未登录），自动无感切至局域网 / SSH 跳转高速通道。
+                if (_request.Route is LazyP2pSessionRoute { HasClassicFallback: true } hybridRoute && macOpts.IsDeployed)
+                {
+                    SetConnectNotice("P2P 直连暂不可达，正在自动切换至 SSH 隧道 / 内网高速通道…");
+                    classicRoute = await hybridRoute.OpenClassicFallbackRouteAsync(ct).ConfigureAwait(false);
+                }
+                else if (!macOpts.IsDeployed)
+                {
+                    Fail(ConnectionErrorCode.ProtocolNegotiationFailed, "远端 Mac 轻代理版本较旧，请先通过 SSH 更新 Mac 轻代理到最新版本，或改用标准 VNC。");
+                    return;
+                }
+            }
+
+            var secret = _secretStore is not null ? await _secretStore.LoadAsync(Profile.Id, ct).ConfigureAwait(false) : null;
             if (secret is null || string.IsNullOrWhiteSpace(secret.AuthToken))
             {
                 Fail(ConnectionErrorCode.CredentialSecretMissing, "未找到此连接的 Mac 轻代理安全令牌，请重新部署 Mac 轻代理。");
                 return;
             }
 
-            // 经 SSH 跳转主机时走本地转发端口，否则直连 Mac 轻代理端口并自动检测是否局域网。
+            // 经 SSH 跳转主机 / P2P 直连时走本地转发端口，否则直连 Mac 轻代理端口并自动检测是否局域网。
             IPAddress? lanIpv4 = null;
-            if (_request.Route is null)
+            var isP2pRoute = classicRoute is Core.P2p.LazyP2pSessionRoute
+                || (classicRoute?.JumpName.StartsWith("P2P", StringComparison.OrdinalIgnoreCase) ?? false);
+            if (classicRoute is null)
+            {
+                SetConnectNotice("正在连接 Mac 高速画面轻代理…");
                 lanIpv4 = await TryResolveLanIpv4Async(Profile.Host.Trim(), ct).ConfigureAwait(false);
-            TransportMode = _request.Route is not null
-                ? (_request.Route.JumpName.StartsWith("P2P", StringComparison.OrdinalIgnoreCase) ? _request.Route.JumpName : "跳转 TCP")
-                : "TCP";
+            }
+            else if (isP2pRoute)
+            {
+                SetConnectNotice("正在建立点对点加密通道…");
+            }
+            else
+            {
+                SetConnectNotice($"正在经“{classicRoute.JumpName}”建立高速隧道…");
+            }
 
-            var endpoint = _request.Route is { } route
+            TransportMode = classicRoute is not null
+                ? (isP2pRoute ? "P2P 加密" : "SSH 隧道")
+                : "内网直连";
+
+            var endpoint = classicRoute is { } route
                 ? await route.OpenAsync(Profile.Host.Trim(), macOpts.StreamPort, ct).ConfigureAwait(false)
                 : new RouteEndpoint(lanIpv4?.ToString() ?? Profile.Host.Trim(), macOpts.StreamPort);
 
@@ -151,6 +214,7 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl
             _tcp = tcp;
 
             stage = "TLS 握手";
+            SetConnectNotice("正在建立 TLS 加密连接…");
             var expectedFp = macOpts.TlsFingerprintSha256.Trim();
             var ssl = new SslStream(
                 tcp.GetStream(),
@@ -171,6 +235,7 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl
                 onFrameDropped: () => _ = RequestKeyframeAsync());
 
             stage = "轻代理认证握手";
+            SetConnectNotice("正在与 Mac 轻代理握手画面…");
             var helloPayload = JsonSerializer.SerializeToUtf8Bytes(new
             {
                 token = secret.AuthToken,
@@ -251,6 +316,7 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl
                 catch { /* UDP 初始化失败自动留在 TLS TCP */ }
             }
 
+            SetConnectNotice(string.Empty);
             SetState(ConnectionState.Connected);
             PermissionsUpdated?.Invoke(ScreenRecordingGranted, AccessibilityGranted);
             TransportUpdated?.Invoke(TransportMode, ActiveCodec);
@@ -264,9 +330,17 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl
             _readLoop = Task.Run(() => ReadLoopAsync(ssl, _lifecycleCts.Token));
             _pingLoop = Task.Run(() => PingLoopAsync(_lifecycleCts.Token));
         }
-        catch (OperationCanceledException) when (_closing || _disposed)
+        catch (OperationCanceledException) when (_closing || _disposed || cancellationToken.IsCancellationRequested)
         {
-            // 用户主动关闭
+            // 用户主动关闭或取消
+        }
+        catch (OperationCanceledException ex)
+        {
+            var timeoutSec = Math.Max(Profile.Vnc.ConnectTimeoutSeconds, 8);
+            var msg = classicRoute is null
+                ? $"连接 Mac 轻代理 {Profile.Host}:{macOpts.StreamPort} 超时（{timeoutSec} 秒）。当前未配置 SSH 跳转主机；若不在同一局域网，请在连接设置中指定跳转主机，或开启跨网 P2P 自动优选直连。"
+                : $"经“{classicRoute.JumpName}”在{stage}阶段连接 Mac 轻代理超时（{timeoutSec} 秒），请确认 Mac 未休眠且轻代理运行中。";
+            Fail(ConnectionErrorCode.Timeout, msg, ex);
         }
         catch (AuthenticationException ex)
         {
@@ -303,6 +377,18 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl
                 return Task.CompletedTask;
             }
         }
+        // 原生 P2P 模式：高频鼠标移动、滚轮与关键帧请求直走原始加密 UDP (0x53) 零队头阻塞；点击/键盘/配置走可靠控制流 macstream-ctl。
+        if (_p2pNativeRoute is not null && _p2pCtlStream is not null)
+        {
+            if (json.Contains("\"a\":\"move\"", StringComparison.Ordinal)
+                || json.Contains("\"t\":\"wheel\"", StringComparison.Ordinal)
+                || json.Contains("\"t\":\"idr\"", StringComparison.Ordinal))
+            {
+                return SendP2pRawControlMoveAsync(json);
+            }
+            return WriteP2pControlLineSafeAsync(json);
+        }
+
         // 内网加密 UDP 就绪时，高频鼠标移动直走加密 UDP（<1ms、零 TCP 队头阻塞）；点击/键盘/配置仍走可靠 TLS TCP。
         if (_udpReceiver is { IsActivated: true } udp
             && json.Contains("\"a\":\"move\"", StringComparison.Ordinal)
@@ -318,30 +404,102 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl
     {
         if (string.IsNullOrEmpty(text) || !Profile.Vnc.ClipboardFromLocal || State != ConnectionState.Connected)
             return Task.CompletedTask;
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(new { t = "clip", s = text });
-        return WritePacketSafeAsync(TypeClientControl, NowMicros(), bytes);
+        var json = JsonSerializer.Serialize(new { t = "clip", s = text });
+        if (_p2pCtlStream is not null) return WriteP2pControlLineSafeAsync(json);
+        return WritePacketSafeAsync(TypeClientControl, NowMicros(), Encoding.UTF8.GetBytes(json));
+    }
+
+    public Task SendClipboardTextAsync(string text)
+    {
+        if (string.IsNullOrEmpty(text) || Encoding.UTF8.GetByteCount(text) > 256 * 1024
+            || !Profile.Vnc.ClipboardFromLocal || State != ConnectionState.Connected)
+            return Task.CompletedTask;
+        var json = JsonSerializer.Serialize(new { t = "clip", s = text });
+        if (_p2pCtlStream is not null) return WriteP2pControlLineSafeAsync(json);
+        return WritePacketSafeAsync(TypeClientControl, NowMicros(), Encoding.UTF8.GetBytes(json));
+    }
+
+    public Task SendClipboardImagePngAsync(byte[] pngBytes)
+    {
+        if (pngBytes is null || pngBytes.Length < 32 || pngBytes.Length > 2 * 1024 * 1024
+            || !Profile.Vnc.ClipboardFromLocal || State != ConnectionState.Connected)
+            return Task.CompletedTask;
+        var json = JsonSerializer.Serialize(new { t = "clip_img", d = Convert.ToBase64String(pngBytes) });
+        if (_p2pCtlStream is not null) return WriteP2pControlLineSafeAsync(json);
+        return WritePacketSafeAsync(TypeClientControl, NowMicros(), Encoding.UTF8.GetBytes(json));
+    }
+
+    public async Task SendFileToRemoteDesktopAsync(string filePath, Action<string>? onProgress = null, CancellationToken ct = default)
+    {
+        if (Profile.Vnc.ViewOnly || State != ConnectionState.Connected || string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+            return;
+
+        var info = new FileInfo(filePath);
+        const long maxSize = 200L * 1024 * 1024;
+        if (info.Length > maxSize)
+        {
+            onProgress?.Invoke($"文件“{info.Name}”超过 200 MB，请改用「文件传输」窗口发送");
+            return;
+        }
+
+        Task SendJsonAsync(object obj)
+        {
+            var json = JsonSerializer.Serialize(obj);
+            if (_p2pCtlStream is not null) return WriteP2pControlLineSafeAsync(json);
+            return WritePacketSafeAsync(TypeClientControl, NowMicros(), Encoding.UTF8.GetBytes(json));
+        }
+
+        var id = Guid.NewGuid().ToString("N")[..12];
+        onProgress?.Invoke($"正在发送“{info.Name}”到 Mac 桌面…");
+        await SendJsonAsync(new { t = "file_begin", id, name = info.Name, size = info.Length }).ConfigureAwait(false);
+
+        var buf = new byte[48 * 1024];
+        long sent = 0;
+        var lastPct = -1;
+        await using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, useAsync: true);
+        while (!ct.IsCancellationRequested && !_closing && !_disposed)
+        {
+            var n = await fs.ReadAsync(buf.AsMemory(), ct).ConfigureAwait(false);
+            if (n <= 0) break;
+            var b64 = Convert.ToBase64String(buf, 0, n);
+            await SendJsonAsync(new { t = "file_chunk", id, d = b64 }).ConfigureAwait(false);
+            sent += n;
+            if (info.Length > 256 * 1024)
+            {
+                var pct = (int)(sent * 100 / Math.Max(1, info.Length));
+                if (pct >= lastPct + 15)
+                {
+                    lastPct = pct;
+                    onProgress?.Invoke($"正在发送“{info.Name}”：{pct}%");
+                }
+            }
+        }
+        await SendJsonAsync(new { t = "file_end", id }).ConfigureAwait(false);
     }
 
     public Task SetQualityAsync(MacStreamQuality quality)
     {
         CurrentQuality = quality;
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(new { t = "cfg", quality = ToQualityWireName(quality) });
-        return WritePacketSafeAsync(TypeClientControl, NowMicros(), bytes);
+        var json = JsonSerializer.Serialize(new { t = "cfg", quality = ToQualityWireName(quality) });
+        if (_p2pCtlStream is not null) return WriteP2pControlLineSafeAsync(json);
+        return WritePacketSafeAsync(TypeClientControl, NowMicros(), Encoding.UTF8.GetBytes(json));
     }
 
     public Task SetViewportLimitAsync(int maxWidth, int maxHeight)
     {
         var w = Math.Max(0, maxWidth);
         var h = Math.Max(0, maxHeight);
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(new { t = "cfg", maxW = w, maxH = h });
-        return WritePacketSafeAsync(TypeClientControl, NowMicros(), bytes);
+        var json = JsonSerializer.Serialize(new { t = "cfg", maxW = w, maxH = h });
+        if (_p2pCtlStream is not null) return WriteP2pControlLineSafeAsync(json);
+        return WritePacketSafeAsync(TypeClientControl, NowMicros(), Encoding.UTF8.GetBytes(json));
     }
 
     public Task SwitchDisplayAsync(int displayIndex)
     {
         ActiveDisplay = Math.Max(0, displayIndex);
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(new { t = "cfg", display = ActiveDisplay });
-        return WritePacketSafeAsync(TypeClientControl, NowMicros(), bytes);
+        var json = JsonSerializer.Serialize(new { t = "cfg", display = ActiveDisplay });
+        if (_p2pCtlStream is not null) return WriteP2pControlLineSafeAsync(json);
+        return WritePacketSafeAsync(TypeClientControl, NowMicros(), Encoding.UTF8.GetBytes(json));
     }
 
     public Task RequestKeyframeAsync(bool force = false)
@@ -350,38 +508,333 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl
         if (!force)
         {
             var prev = Interlocked.Read(ref _lastIdrRequestTicks);
-            if (prev != 0 && Stopwatch.GetElapsedTime(prev, now).TotalMilliseconds < 300)
+            // 对标 Windows 180~200ms 激进丢帧恢复（原 300ms 丢包后空等偏久）。
+            if (prev != 0 && Stopwatch.GetElapsedTime(prev, now).TotalMilliseconds < 180)
                 return Task.CompletedTask;
         }
         Interlocked.Exchange(ref _lastIdrRequestTicks, now);
+        if (_p2pNativeRoute is not null) return SendP2pRawControlMoveAsync("{\"t\":\"idr\"}");
+        if (_p2pCtlStream is not null) return WriteP2pControlLineSafeAsync("{\"t\":\"idr\"}");
         var bytes = "{\"t\":\"idr\"}"u8.ToArray();
         return WritePacketSafeAsync(TypeClientControl, NowMicros(), bytes);
     }
 
     public Task OpenMacPermissionsAsync(bool accessibility = false)
     {
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(new { t = "open_perm", kind = accessibility ? "access" : "screen" });
-        return WritePacketSafeAsync(TypeClientControl, NowMicros(), bytes);
+        var json = JsonSerializer.Serialize(new { t = "open_perm", kind = accessibility ? "access" : "screen" });
+        if (_p2pCtlStream is not null) return WriteP2pControlLineSafeAsync(json);
+        return WritePacketSafeAsync(TypeClientControl, NowMicros(), Encoding.UTF8.GetBytes(json));
     }
 
     public Task RevealMacAgentInFinderAsync()
     {
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(new { t = "open_perm", kind = "reveal" });
-        return WritePacketSafeAsync(TypeClientControl, NowMicros(), bytes);
+        var json = JsonSerializer.Serialize(new { t = "open_perm", kind = "reveal" });
+        if (_p2pCtlStream is not null) return WriteP2pControlLineSafeAsync(json);
+        return WritePacketSafeAsync(TypeClientControl, NowMicros(), Encoding.UTF8.GetBytes(json));
     }
 
     public Task FallbackToH264Async()
     {
         ActiveCodec = "h264";
         TransportUpdated?.Invoke(TransportMode, ActiveCodec);
+        if (_p2pCtlStream is not null) return WriteP2pControlLineSafeAsync("{\"t\":\"cfg\",\"codec\":\"h264\"}");
         var bytes = "{\"t\":\"cfg\",\"codec\":\"h264\"}"u8.ToArray();
         return WritePacketSafeAsync(TypeClientControl, NowMicros(), bytes);
     }
 
     public Task RestartRemoteAgentAsync()
     {
+        if (_p2pCtlStream is not null) return WriteP2pControlLineSafeAsync("{\"t\":\"restart\"}");
         var bytes = "{\"t\":\"restart\"}"u8.ToArray();
         return WritePacketSafeAsync(TypeClientControl, NowMicros(), bytes);
+    }
+
+    // ── 原生 P2P 加密 UDP + XOR FEC + macstream-ctl 控制流路径 ────
+
+    private async Task<bool> TryConnectNativeP2pAsync(MacStreamOptions macOpts, CancellationToken ct)
+    {
+        P2pSessionRoute p2pRoute;
+        if (_request.Route is P2pSessionRoute ready)
+        {
+            p2pRoute = ready;
+        }
+        else if (_request.Route is LazyP2pSessionRoute lazy)
+        {
+            SetConnectNotice("正在建立点对点加密通道…");
+            try
+            {
+                var resolved = await lazy.ResolveAsync(ct).ConfigureAwait(false);
+                if (resolved is not P2pSessionRoute r) return false;
+                p2pRoute = r;
+            }
+            catch (OperationCanceledException) when (_closing || _disposed)
+            {
+                return false;
+            }
+            catch (ConnectionException ex) when (lazy.HasClassicFallback && macOpts.IsDeployed)
+            {
+                _logger.LogInformation(
+                    "Mac 托管设备“{Name}”P2P 直连暂不可用（{ErrorCode}: {Reason}），自动回落至局域网 / SSH 高速隧道",
+                    Profile.Name, ex.ErrorCode, ex.Message);
+                return false;
+            }
+            catch (ConnectionException ex)
+            {
+                Fail(ex.ErrorCode, ex.Message, ex);
+                return false;
+            }
+            catch (Exception ex) when (lazy.HasClassicFallback && macOpts.IsDeployed)
+            {
+                _logger.LogInformation(ex,
+                    "Mac 托管设备“{Name}”P2P 直连异常，自动回落至局域网 / SSH 高速隧道", Profile.Name);
+                return false;
+            }
+            catch (Exception ex)
+            {
+                Fail(ConnectionErrorCode.NetworkUnreachable, ex.Message, ex);
+                return false;
+            }
+        }
+        else
+        {
+            return false;
+        }
+
+        if (_closing || _disposed) return false;
+
+        TransportMode = p2pRoute.Mux.Link.Diagnostics.Mode switch
+        {
+            P2pTransportMode.LanDirect => "内网 UDP",
+            P2pTransportMode.Ipv6Direct => "IPv6 UDP",
+            P2pTransportMode.UserRelay => "自有中继",
+            _ => "P2P UDP",
+        };
+        _lastRttMs = p2pRoute.Mux.Link.Diagnostics.RttMs;
+        SetConnectNotice($"已打通 {TransportMode}（{Math.Max(1, _lastRttMs)}ms），正在握手 Mac 高速画面…");
+
+        P2pReliableMux.P2pMuxStream ctlStream;
+        try
+        {
+            using var openCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            openCts.CancelAfter(TimeSpan.FromSeconds(4));
+            ctlStream = await p2pRoute.Mux.OpenStreamAsync(P2pServiceWhitelist.MacStreamControl, openCts.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested && !_closing && !_disposed)
+        {
+            _logger.LogWarning(ex, "MacStream 原生 P2P 控制流 macstream-ctl 打开失败，检查是否回落 TLS-over-P2P");
+            // 对端可能未启用 macstream-ctl，允许调用方按需回落 TLS-over-P2P。
+            return false;
+        }
+
+        _p2pNativeRoute = p2pRoute;
+        _p2pCtlStream = ctlStream;
+        _p2pWaitingForVideoKey = true;
+
+        _bridge.Start(
+            onClientConnected: () => _ = RequestKeyframeAsync(force: true),
+            onControlText: SendControlJsonAsync,
+            onFrameDropped: () => _ = RequestKeyframeAsync());
+
+        p2pRoute.Mux.RawDatagramReceived += OnP2pRawDatagram;
+        _readLoop = Task.Run(() => P2pControlReadLoopAsync(ctlStream, _lifecycleCts.Token));
+
+        var helloJson = JsonSerializer.Serialize(new
+        {
+            t = "hello",
+            quality = ToQualityWireName(CurrentQuality),
+            displayIndex = ActiveDisplay,
+            codec = PreferHevc ? "hevc" : "h264",
+            maxWidth = InitialMaxWidth > 0 ? InitialMaxWidth : (int?)null,
+            maxHeight = InitialMaxHeight > 0 ? InitialMaxHeight : (int?)null,
+        });
+        await WriteP2pControlLineSafeAsync(helloJson).ConfigureAwait(false);
+
+        bool ack;
+        using (var ackCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        {
+            ackCts.CancelAfter(TimeSpan.FromSeconds(5));
+            try { ack = await _p2pHelloAckTcs.Task.WaitAsync(ackCts.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) { ack = false; }
+        }
+
+        if (!ack)
+        {
+            p2pRoute.Mux.RawDatagramReceived -= OnP2pRawDatagram;
+            _p2pCtlStream = null;
+            _p2pNativeRoute = null;
+            try { ctlStream.Dispose(); } catch { }
+            if (!_closing && !_disposed && !ct.IsCancellationRequested && !macOpts.IsDeployed)
+            {
+                Fail(ConnectionErrorCode.Timeout, "Mac 轻代理未返回画面握手信息，请确认远端轻代理正在运行并已升级到最新版本。");
+            }
+            return false;
+        }
+
+        SetConnectNotice(string.Empty);
+        SetState(ConnectionState.Connected);
+        PermissionsUpdated?.Invoke(ScreenRecordingGranted, AccessibilityGranted);
+        TransportUpdated?.Invoke(TransportMode, ActiveCodec);
+        if (IsAgentOutdated)
+            AgentUpdateAvailable?.Invoke(string.IsNullOrEmpty(AgentBuild) ? AgentVersion : AgentBuild, MacStreamProtocol.CurrentAgentBuild);
+
+        _logger.LogInformation(
+            "Mac 高速画面（原生 P2P UDP + XOR FEC）会话 {SessionId} 已连接（路由={Transport}，编码={Codec}，画质={Quality}，显示={DispW}×{DispH}，视频={PixW}×{PixH}）",
+            SessionId, TransportMode, ActiveCodec, CurrentQuality, RemoteWidth, RemoteHeight, PixelWidth, PixelHeight);
+
+        _pingLoop = Task.Run(() => P2pPingLoopAsync(_lifecycleCts.Token));
+        return true;
+    }
+
+    public Task SetAudioMutedAsync(bool muted, CancellationToken ct = default)
+    {
+        IsAudioMuted = muted;
+        if (State != ConnectionState.Connected)
+            return Task.CompletedTask;
+        return SendControlJsonAsync(JsonSerializer.Serialize(new { t = "audio", on = !muted }));
+    }
+
+    private void OnP2pRawDatagram(byte packetType, ReadOnlyMemory<byte> datagram)
+    {
+        if (_closing || _disposed) return;
+        if (packetType == (byte)P2pPacketType.MediaAudioChunk)
+        {
+            if (!IsAudioMuted && datagram.Length >= WinStreamAudioCodec.HeaderBytes + 1)
+                AudioPacketReceived?.Invoke(datagram);
+            return;
+        }
+        if (packetType != (byte)P2pPacketType.MediaVideoChunk) return;
+        var prevLost = _p2pAssembler.LostFrameCount;
+        if (!_p2pAssembler.TryPushChunk(datagram.Span, out var frame)) return;
+        if (_p2pAssembler.LostFrameCount > prevLost && !frame.IsKeyFrame)
+        {
+            _p2pWaitingForVideoKey = true;
+            _ = RequestKeyframeAsync();
+            return;
+        }
+        if (_p2pWaitingForVideoKey)
+        {
+            if (!frame.IsKeyFrame)
+            {
+                _ = RequestKeyframeAsync();
+                return;
+            }
+            _p2pWaitingForVideoKey = false;
+        }
+        _bridge.EnqueueVideoFrame(frame.IsKeyFrame, (long)frame.TimestampMs * 1000L, frame.Payload, frame.IsHevc);
+    }
+
+    private async Task P2pControlReadLoopAsync(Stream stream, CancellationToken ct)
+    {
+        var buf = new byte[8192];
+        using var ms = new MemoryStream();
+        try
+        {
+            while (!ct.IsCancellationRequested && !_closing)
+            {
+                int n;
+                try { n = await stream.ReadAsync(buf.AsMemory(), ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) { break; }
+                catch (ObjectDisposedException) { break; }
+                catch (IOException) { break; }
+                if (n <= 0) break;
+
+                ms.Write(buf, 0, n);
+                var arr = ms.GetBuffer();
+                var len = (int)ms.Length;
+                while (true)
+                {
+                    var nl = Array.IndexOf(arr, (byte)'\n', 0, len);
+                    if (nl < 0) break;
+                    if (nl > 0)
+                    {
+                        var lineBytes = new byte[nl];
+                        Buffer.BlockCopy(arr, 0, lineBytes, 0, nl);
+                        HandleServerEvent(lineBytes);
+                    }
+                    var remain = len - nl - 1;
+                    if (remain > 0) Buffer.BlockCopy(arr, nl + 1, arr, 0, remain);
+                    ms.SetLength(remain);
+                    len = remain;
+                }
+                if (ms.Length > 1024 * 1024) ms.SetLength(0);
+            }
+        }
+        catch (Exception ex) when (!_closing && !_disposed)
+        {
+            _logger.LogDebug(ex, "MacStream P2P 控制流读取结束");
+        }
+
+        if (!_closing && !_disposed && State == ConnectionState.Connected)
+        {
+            Fail(ConnectionErrorCode.RemoteClosed, "与远端 Mac 的点对点控制连接已中断。");
+        }
+    }
+
+    private async Task P2pPingLoopAsync(CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(150, ct).ConfigureAwait(false);
+            await WriteP2pControlLineSafeAsync(JsonSerializer.Serialize(new { t = "ping", ts = Stopwatch.GetTimestamp() })).ConfigureAwait(false);
+            var tick = 0;
+            var minRtt = int.MaxValue;
+            using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(500));
+            while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
+            {
+                tick++;
+                var rtt = _lastRttMs;
+                if (rtt > 0 && rtt < minRtt) minRtt = rtt;
+                var jitter = minRtt < int.MaxValue ? Math.Max(0, rtt - minRtt) : 0;
+                var (lossRate, bytes) = _p2pAssembler.ConsumeWindowStats();
+                var recvKbps = (int)(bytes * 8 / 500);
+                var isLan = TransportMode.Contains("内网", StringComparison.Ordinal);
+                var fbJson = JsonSerializer.Serialize(new
+                {
+                    t = "net_fb",
+                    loss = Math.Round(lossRate, 4),
+                    rtt,
+                    jitter,
+                    kbps = recvKbps,
+                    lan = isLan,
+                });
+                await SendP2pRawControlMoveAsync(fbJson).ConfigureAwait(false);
+
+                if ((tick & 3) == 0)
+                {
+                    await WriteP2pControlLineSafeAsync(JsonSerializer.Serialize(new { t = "ping", ts = Stopwatch.GetTimestamp() })).ConfigureAwait(false);
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private async Task SendP2pRawControlMoveAsync(string json)
+    {
+        var route = _p2pNativeRoute;
+        if (route is null || _closing || _disposed) return;
+        try
+        {
+            var utf8 = Encoding.UTF8.GetBytes(json);
+            var buf = new byte[1 + utf8.Length];
+            buf[0] = (byte)P2pPacketType.MediaControl;
+            Buffer.BlockCopy(utf8, 0, buf, 1, utf8.Length);
+            await route.Mux.SendRawDatagramAsync(buf, _lifecycleCts.Token).ConfigureAwait(false);
+        }
+        catch { }
+    }
+
+    private async Task WriteP2pControlLineSafeAsync(string json)
+    {
+        var stream = _p2pCtlStream;
+        if (stream is null || _closing || _disposed) return;
+        try
+        {
+            var line = Encoding.UTF8.GetBytes(json + "\n");
+            await _writeLock.WaitAsync(_lifecycleCts.Token).ConfigureAwait(false);
+            try { await stream.WriteAsync(line, _lifecycleCts.Token).ConfigureAwait(false); }
+            finally { _writeLock.Release(); }
+        }
+        catch { }
     }
 
     private async Task ReadLoopAsync(SslStream ssl, CancellationToken ct)
@@ -404,6 +857,10 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl
                         break;
                     case TypeServerEvent:
                         HandleServerEvent(payload);
+                        break;
+                    case TypeAudioFrame:
+                        if (!IsAudioMuted && payload.Length >= WinStreamAudioCodec.HeaderBytes + 1)
+                            AudioPacketReceived?.Invoke(payload);
                         break;
                     case TypePong:
                         if (payload.Length == 8)
@@ -491,12 +948,73 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl
             var t = root.TryGetProperty("t", out var tEl) ? tEl.GetString() : null;
             switch (t)
             {
+                case "hello_ack":
+                    if (root.TryGetProperty("ok", out var ackOkEl) && !ackOkEl.GetBoolean())
+                    {
+                        var ackErr = root.TryGetProperty("error", out var aeEl) ? aeEl.GetString() : "Mac 轻代理握手失败";
+                        _p2pHelloAckTcs.TrySetResult(false);
+                        Fail(ConnectionErrorCode.ProtocolNegotiationFailed, ackErr ?? "Mac 轻代理握手失败");
+                        return;
+                    }
+                    RemoteWidth = root.TryGetProperty("width", out var awEl) && awEl.TryGetInt32(out var aw) && aw > 0 ? aw : RemoteWidth;
+                    RemoteHeight = root.TryGetProperty("height", out var ahEl) && ahEl.TryGetInt32(out var ah) && ah > 0 ? ah : RemoteHeight;
+                    var prevPixW = PixelWidth;
+                    var prevPixH = PixelHeight;
+                    PixelWidth = root.TryGetProperty("pixelWidth", out var apwEl) && apwEl.TryGetInt32(out var apw) && apw > 0 ? apw : RemoteWidth;
+                    PixelHeight = root.TryGetProperty("pixelHeight", out var aphEl) && aphEl.TryGetInt32(out var aph) && aph > 0 ? aph : RemoteHeight;
+                    DisplayCount = root.TryGetProperty("displayCount", out var adcEl) && adcEl.TryGetInt32(out var adc) ? Math.Max(1, adc) : DisplayCount;
+                    ActiveDisplay = root.TryGetProperty("activeDisplay", out var aadEl) && aadEl.TryGetInt32(out var aad) ? Math.Max(0, aad) : ActiveDisplay;
+                    if (root.TryGetProperty("agentVersion", out var aavEl) && aavEl.GetString() is { } avStr) AgentVersion = avStr;
+                    if (root.TryGetProperty("agentBuild", out var aabEl) && aabEl.GetString() is { } abStr) AgentBuild = abStr;
+                    if (root.TryGetProperty("screenRecording", out var asrEl)) ScreenRecordingGranted = asrEl.GetBoolean();
+                    if (root.TryGetProperty("accessibility", out var aacEl)) AccessibilityGranted = aacEl.GetBoolean();
+                    if (root.TryGetProperty("codec", out var acEl))
+                    {
+                        var nextCodec = string.Equals(acEl.GetString(), "hevc", StringComparison.OrdinalIgnoreCase) ? "hevc" : "h264";
+                        if (!string.Equals(nextCodec, ActiveCodec, StringComparison.Ordinal))
+                        {
+                            ActiveCodec = nextCodec;
+                            TransportUpdated?.Invoke(TransportMode, ActiveCodec);
+                        }
+                    }
+                    if (_p2pHelloAckTcs.Task.IsCompleted && (PixelWidth != prevPixW || PixelHeight != prevPixH))
+                    {
+                        VideoSizeUpdated?.Invoke(PixelWidth, PixelHeight);
+                    }
+                    _p2pHelloAckTcs.TrySetResult(true);
+                    break;
+                case "pong":
+                    if (root.TryGetProperty("ts", out var ptsEl) && ptsEl.TryGetInt64(out var sentTs))
+                    {
+                        _lastRttMs = (int)Math.Clamp(Stopwatch.GetElapsedTime(sentTs).TotalMilliseconds, 0, 9999);
+                    }
+                    break;
+                case "patch":
+                case "patch_clear":
+                case "patch_erase":
+                    PatchMessageReceived?.Invoke(Encoding.UTF8.GetString(payload));
+                    break;
                 case "clip":
                     if (Profile.Vnc.ClipboardToLocal && root.TryGetProperty("s", out var sEl))
                     {
                         var text = sEl.GetString();
                         if (!string.IsNullOrEmpty(text)) ClipboardTextReceived?.Invoke(text);
                     }
+                    break;
+                case "clip_img":
+                    if (Profile.Vnc.ClipboardToLocal && root.TryGetProperty("d", out var imgEl) && imgEl.GetString() is { Length: > 32 } clipImgB64)
+                    {
+                        try
+                        {
+                            var png = Convert.FromBase64String(clipImgB64);
+                            if (png.Length <= 2 * 1024 * 1024) ClipboardImageReceived?.Invoke(png);
+                        }
+                        catch { }
+                    }
+                    break;
+                case "file_done":
+                    if (root.TryGetProperty("msg", out var fdEl) && fdEl.GetString() is { Length: > 0 } fdText)
+                        FileTransferNoticeReceived?.Invoke(fdText);
                     break;
                 case "notice":
                     if (root.TryGetProperty("msg", out var mEl) && !string.IsNullOrWhiteSpace(mEl.GetString()))
@@ -659,6 +1177,17 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl
     {
         _closing = true;
         try { _lifecycleCts.Cancel(); } catch { }
+        if (_p2pNativeRoute is { } p2pRoute)
+        {
+            p2pRoute.Mux.RawDatagramReceived -= OnP2pRawDatagram;
+            _p2pNativeRoute = null;
+        }
+        if (_p2pCtlStream is { } ctl)
+        {
+            _p2pCtlStream = null;
+            try { await ctl.CloseGracefullyAsync().ConfigureAwait(false); } catch { }
+            try { ctl.Dispose(); } catch { }
+        }
         if (_udpReceiver is { } udp)
         {
             _udpReceiver = null;
@@ -681,6 +1210,7 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl
 
     private void Fail(ConnectionErrorCode code, string message, Exception? ex = null)
     {
+        _logger.LogWarning(ex, "Mac 高速画面会话 {SessionId} 失败（{Code}）：{Message}", SessionId, code, message);
         ErrorCode = code;
         ErrorMessage = message;
         SetState(ConnectionState.Failed, code, message);

@@ -1,12 +1,14 @@
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Security.Cryptography;
 using Microsoft.Extensions.Logging;
 using RemoteFlow.Core.Cloud;
 using RemoteFlow.Core.Models;
 using RemoteFlow.Core.P2p;
 using RemoteFlow.Core.Sessions;
+using RemoteFlow.Core.WinStream;
 using RemoteFlow.Infrastructure.P2p;
 using RemoteFlow.Infrastructure.Settings;
 using RemoteFlow.Infrastructure.Sync.Sources;
@@ -33,15 +35,20 @@ public sealed class P2pCoordinatorService(
     ISshHostKeyPolicy? hostKeyPolicy = null,
     ISshInteractiveAuthPrompt? authPrompt = null,
     ISyncChangeTracker? syncTracker = null,
-    ILogger<P2pCoordinatorService>? logger = null) : IP2pService, IAsyncDisposable
+    ILogger<P2pCoordinatorService>? logger = null,
+    IWinStreamHostSessionFactory? winStreamHost = null) : IP2pService, IAsyncDisposable
 {
     private const int MaxActiveHostSessions = 16;
     private static readonly TimeSpan OfferSkewLimit = TimeSpan.FromSeconds(90);
+    /// <summary>被控端在线心跳周期：15 秒一次（兼顾低负载与快速保活）。</summary>
+    private static readonly TimeSpan HeartbeatInterval = TimeSpan.FromSeconds(15);
+    /// <summary>经服务端时钟校准后的在线新鲜度上限：超过 45 秒未续期即视作离线（异常崩溃/断网快速摘除）。</summary>
+    internal static readonly TimeSpan MaxPeerFreshness = TimeSpan.FromSeconds(45);
 
     private readonly ISyncChangeTracker _sync = syncTracker ?? NoOpSyncChangeTracker.Instance;
     private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
     private readonly ConcurrentDictionary<Guid, TaskCompletionSource<P2pEncryptedSignal>> _pendingAnswers = new();
-    private readonly ConcurrentDictionary<Guid, P2pReliableMux> _activeHostSessions = new();
+    private readonly ConcurrentDictionary<Guid, HostSessionEntry> _activeHostSessions = new();
     private readonly ConcurrentDictionary<Guid, DateTimeOffset> _seenOffers = new();
     private readonly Dictionary<string, int> _localPortOverrides = new(StringComparer.OrdinalIgnoreCase);
 
@@ -49,14 +56,92 @@ public sealed class P2pCoordinatorService(
     private Task? _heartbeatTask;
     private Task? _sseTask;
     private Guid _myDeviceId;
+    private DateTimeOffset? _lastHeartbeatUtc;
+    private TimeSpan _serverClockOffset;
+    private bool _hasServerClockOffset;
+    private bool _networkHooksAttached;
+    private long _lastNetworkTriggerTicks;
+    private string? _lastError;
+    private string? _lastWarnKey;
+    private long _lastWarnTicks;
+    private bool _lastVaultReady;
     private bool _disposed;
 
     public Guid CurrentDeviceId => _myDeviceId;
     public bool IsHostModeRunning => _hostCts is { IsCancellationRequested: false };
+    public int ActiveHostSessionCount => _activeHostSessions.Count;
+    /// <summary>
+    /// 退出时是否已把 P2P 被控所有权无缝移交给后台常驻系统服务：
+    /// 为 true 时 <see cref="DisposeAsync"/> 仅停止本进程心跳与 SSE，不向协调服发下线通知，实现 0ms 不断线交接。
+    /// </summary>
+    public bool SuppressOfflineOnDispose { get; set; }
     public P2pNatType LastDetectedNatType { get; private set; } = P2pNatType.Unknown;
     public bool LastDetectedIpv6 { get; private set; }
     public string HostStatusSummary { get; private set; } = "未开启被控模式";
     public event EventHandler? StatusChanged;
+
+    public P2pDiagnosticSnapshot GetDiagnostics()
+    {
+        var vaultReady = vaultProvider.TryGetVaultContext(out _);
+        // 优先使用协调服已确认登记的权威 DeviceId（_myDeviceId，与同账号其他设备在「直连设备」列表中看到的
+        // peer.DeviceId 完全一致），确保本机「直连已上线」弹窗与对端列表显示的 9 位设备码 100% 相同；
+        // 仅在尚未完成首次心跳时回退到硬件锚定 ID。
+        var devId = _myDeviceId != Guid.Empty
+            ? _myDeviceId.ToString("N")
+            : (HardwareDeviceIdentity.TryGetStableDeviceId(out var hwId)
+                ? hwId
+                : (!string.IsNullOrWhiteSpace(settings.CloudDeviceId) ? settings.CloudDeviceId : string.Empty));
+        return new P2pDiagnosticSnapshot(
+            HostModeEnabled: settings.P2p.HostModeEnabled,
+            IsHostModeRunning: IsHostModeRunning,
+            VaultReady: vaultReady,
+            DeviceId: devId,
+            DeviceName: Environment.MachineName,
+            NatType: LastDetectedNatType,
+            HasIpv6: LastDetectedIpv6,
+            AllowedServices: settings.P2p.GetAllowedServices(OperatingSystem.IsMacOS()),
+            LastHeartbeatUtc: _lastHeartbeatUtc,
+            LastError: _lastError,
+            StatusSummary: HostStatusSummary);
+    }
+
+    public async Task ResetLocalDeviceIdAsync(CancellationToken ct = default)
+    {
+        // 设备 ID 已升级为硬件锚定的全球唯一不变标识：不再随机改号，仅重新同步在线心跳。
+        await _lifecycleGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (_disposed) return;
+            await StopHostLoopsLockedAsync().ConfigureAwait(false);
+            try { await signaling.RemovePresenceAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
+            if (HardwareDeviceIdentity.TryGetStableDeviceId(out var hwId)
+                && !string.Equals(settings.CloudDeviceId, hwId, StringComparison.OrdinalIgnoreCase))
+            {
+                settings.CloudDeviceId = hwId;
+                await settingsStore.SaveAsync(settings, ct).ConfigureAwait(false);
+            }
+            _myDeviceId = Guid.Empty;
+            _lastHeartbeatUtc = null;
+            _lastError = null;
+            _lastWarnKey = null;
+            logger?.LogInformation("已刷新本机硬件唯一设备 ID 绑定（识别码 {Code}），准备重新上线",
+                HardwareDeviceIdentity.FormatDeviceCode(settings.CloudDeviceId));
+        }
+        finally
+        {
+            _lifecycleGate.Release();
+        }
+        await SyncHostModeAsync(ct).ConfigureAwait(false);
+    }
+
+    private void LogWarnRateLimited(string key, Exception? ex, string message, params object?[] args)
+    {
+        var now = Environment.TickCount64;
+        if (_lastWarnKey == key && now - _lastWarnTicks < 120_000) return;
+        _lastWarnKey = key;
+        _lastWarnTicks = now;
+        logger?.LogWarning(ex, message, args);
+    }
 
     /// <summary>仅测试使用：覆写被控端本地服务端口，避免测试依赖真实 3389/22/5900 端口。</summary>
     internal void SetLocalPortOverride(string serviceName, int localPort) =>
@@ -72,14 +157,20 @@ public sealed class P2pCoordinatorService(
         {
             if (_disposed) return;
 
+            var vaultReady = vaultProvider.TryGetVaultContext(out _);
+            var vaultJustUnlocked = vaultReady && !_lastVaultReady;
+            _lastVaultReady = vaultReady;
+
             if (!settings.P2p.HostModeEnabled)
             {
                 await StopHostLoopsLockedAsync().ConfigureAwait(false);
                 SetStatus("未开启被控模式");
+                if (vaultJustUnlocked)
+                    StatusChanged?.Invoke(this, EventArgs.Empty);
                 return;
             }
 
-            if (!vaultProvider.TryGetVaultContext(out _))
+            if (!vaultReady)
             {
                 await StopHostLoopsLockedAsync().ConfigureAwait(false);
                 SetStatus("等待登录云端账号并解锁保险库");
@@ -93,6 +184,7 @@ public sealed class P2pCoordinatorService(
                 return;
             }
 
+            EnsureNetworkHooksAttached();
             _hostCts = new CancellationTokenSource();
             var token = _hostCts.Token;
             SetStatus("正在上线至协调服…");
@@ -105,11 +197,122 @@ public sealed class P2pCoordinatorService(
         }
     }
 
+    private void EnsureNetworkHooksAttached()
+    {
+        if (_networkHooksAttached || _disposed) return;
+        _networkHooksAttached = true;
+        try
+        {
+            NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
+            NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailabilityChanged;
+        }
+        catch { }
+    }
+
+    private void DetachNetworkHooks()
+    {
+        if (!_networkHooksAttached) return;
+        _networkHooksAttached = false;
+        try
+        {
+            NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
+            NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailabilityChanged;
+        }
+        catch { }
+    }
+
+    private void OnNetworkAvailabilityChanged(object? sender, NetworkAvailabilityEventArgs e)
+    {
+        if (_disposed) return;
+        if (!e.IsAvailable)
+        {
+            if (IsHostModeRunning) SetStatus("网络已断开（等待恢复）");
+            StatusChanged?.Invoke(this, EventArgs.Empty);
+            return;
+        }
+        TriggerNetworkRecoveryRefresh();
+    }
+
+    private void OnNetworkAddressChanged(object? sender, EventArgs e)
+    {
+        if (_disposed) return;
+        TriggerNetworkRecoveryRefresh();
+    }
+
+    private void TriggerNetworkRecoveryRefresh()
+    {
+        var now = Environment.TickCount64;
+        var prev = Volatile.Read(ref _lastNetworkTriggerTicks);
+        if (now - prev < 1500) return;
+        Volatile.Write(ref _lastNetworkTriggerTicks, now);
+
+        // 网络切换/恢复后旧 NAT 探测已失效：延时 1.2s 待网卡 IP 稳定后立刻重探并上报最新在线态。
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(1200).ConfigureAwait(false);
+                if (_disposed) return;
+                LastDetectedNatType = P2pNatType.Unknown;
+                if (IsHostModeRunning)
+                {
+                    await SendPresenceOnceAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+                StatusChanged?.Invoke(this, EventArgs.Empty);
+            }
+            catch { }
+        });
+    }
+
+    /// <summary>系统即将进入睡眠/休眠：立刻尽力注销协调服在线态，避免合盖后对端仍误显在线 90 秒。</summary>
+    public async Task NotifyPowerSuspendAsync()
+    {
+        if (_disposed || !IsHostModeRunning) return;
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(1500));
+            await signaling.RemovePresenceAsync(cts.Token).ConfigureAwait(false);
+            logger?.LogInformation("系统休眠前已主动下线直连在线态");
+        }
+        catch { }
+    }
+
+    /// <summary>系统从睡眠/休眠唤醒：立刻重置 NAT 缓存并重新上报在线态与刷新对端列表。</summary>
+    public async Task NotifyPowerResumeAsync()
+    {
+        if (_disposed) return;
+        LastDetectedNatType = P2pNatType.Unknown;
+        await Task.Delay(1200).ConfigureAwait(false);
+        if (_disposed) return;
+        if (IsHostModeRunning)
+        {
+            await SendPresenceOnceAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        StatusChanged?.Invoke(this, EventArgs.Empty);
+    }
+
     public async Task<IReadOnlyList<P2pPeerInfo>> GetOnlinePeersAsync(CancellationToken ct = default)
     {
         if (!vaultProvider.TryGetVaultContext(out _))
             return [];
-        return await signaling.GetPeersAsync(ct).ConfigureAwait(false);
+        var raw = await signaling.GetPeersAsync(ct).ConfigureAwait(false);
+        var localId = _myDeviceId;
+        if (localId == Guid.Empty && Guid.TryParse(settings.CloudDeviceId, out var parsed))
+            localId = parsed;
+
+        // 经服务端时钟校准后的在线新鲜度过滤（仅在已收到过至少一次 ServerTimeUtc 校准后启用，杜绝本机时钟偏差误伤）。
+        DateTimeOffset? calibratedNow = _hasServerClockOffset
+            ? DateTimeOffset.UtcNow + _serverClockOffset
+            : null;
+
+        // 仅当本机开启了被控模式时才按主机名剔除本机旧 ID 残影；未开启被控模式的纯控制端不按主机名过滤。
+        return P2pPeerDeduplicator.Deduplicate(
+            raw,
+            excludeDeviceId: localId,
+            excludeDeviceName: settings.P2p.HostModeEnabled ? Environment.MachineName : null,
+            excludePlatform: settings.P2p.HostModeEnabled ? P2pPeerDeduplicator.CurrentPlatform : null,
+            maxStaleAge: calibratedNow.HasValue ? MaxPeerFreshness : null,
+            referenceUtc: calibratedNow);
     }
 
     public async Task<(P2pStunResult Stun, bool HasGlobalIpv6)> ProbeLocalNetworkAsync(CancellationToken ct = default)
@@ -178,8 +381,9 @@ public sealed class P2pCoordinatorService(
                 SessionKeyBase64: Convert.ToBase64String(sessionKey),
                 NatType: localGather.Stun.NatType,
                 Candidates: localGather.Candidates,
-                BirthdayBasePort: localGather.Stun.MappedPort > 0 ? localGather.Stun.MappedPort : null,
-                Relay: relayOffer);
+                BirthdayBasePort: localGather.Stun.AlternatePort ?? (localGather.Stun.MappedPort > 0 ? localGather.Stun.MappedPort : null),
+                Relay: relayOffer,
+                PortStride: localGather.Stun.PortStride);
 
             var (nonce, ciphertext) = P2pSignalCipher.Encrypt(
                 vault.Session, vault.UserId, vault.AppId, vault.KeyVersion,
@@ -198,6 +402,8 @@ public sealed class P2pCoordinatorService(
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
+                // 对端握手超时极可能是刚下线/断网：立刻触发 UI 刷新在线列表以纠正假在线状态。
+                StatusChanged?.Invoke(this, EventArgs.Empty);
                 throw new ConnectionException(
                     ConnectionErrorCode.Timeout,
                     $"等待“{targetDeviceName}”响应 P2P 握手超时，请确认对端设备在线且已开启“P2P 被控模式”。");
@@ -243,10 +449,16 @@ public sealed class P2pCoordinatorService(
                     answerPayload.Candidates,
                     relayOffer: relayOffer,
                     logger: logger,
-                    ct: ct).ConfigureAwait(false);
+                    ct: ct,
+                    remoteBasePort: answerPayload.BirthdayBasePort,
+                    remotePortStride: answerPayload.PortStride).ConfigureAwait(false);
             }
             catch (TimeoutException ex)
             {
+                logger?.LogWarning(
+                    "主控端 P2P 打洞超时：目标={Target} 本地NAT={LocalNat}（候选={LocalCnt}，IPv6={HasIpv6}） 远端NAT={RemoteNat}（候选={RemoteCnt}）",
+                    targetDeviceName, localGather.Stun.NatType, localGather.Candidates.Count, localGather.HasGlobalIpv6,
+                    answerPayload.NatType, answerPayload.Candidates.Count);
                 throw new ConnectionException(ConnectionErrorCode.NetworkUnreachable, ex.Message, ex);
             }
 
@@ -356,7 +568,7 @@ public sealed class P2pCoordinatorService(
         try
         {
             await SendPresenceOnceAsync(ct).ConfigureAwait(false);
-            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(35));
+            using var timer = new PeriodicTimer(HeartbeatInterval);
             while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
             {
                 await SendPresenceOnceAsync(ct).ConfigureAwait(false);
@@ -379,7 +591,7 @@ public sealed class P2pCoordinatorService(
             var update = new P2pPresenceUpdate(
                 DeviceName: Environment.MachineName,
                 Platform: isMac ? "macos" : OperatingSystem.IsWindows() ? "windows" : "linux",
-                AppVersion: typeof(P2pCoordinatorService).Assembly.GetName().Version?.ToString(3) ?? "0.50.0",
+                AppVersion: GetShortAppVersion(),
                 AgentMode: controllerProbeOnly ? "controller" : "app",
                 Capabilities: caps,
                 NatType: LastDetectedNatType,
@@ -387,6 +599,14 @@ public sealed class P2pCoordinatorService(
 
             var ack = await signaling.UpdatePresenceAsync(update, ct).ConfigureAwait(false);
             _myDeviceId = ack.DeviceId;
+            if (ack.ServerTimeUtc != default)
+            {
+                _serverClockOffset = ack.ServerTimeUtc - DateTimeOffset.UtcNow;
+                _hasServerClockOffset = true;
+            }
+            _lastHeartbeatUtc = DateTimeOffset.UtcNow;
+            _lastError = null;
+            _lastWarnKey = null;
             if (!controllerProbeOnly && IsHostModeRunning)
             {
                 var capText = caps.Count > 0 ? string.Join(" / ", caps).ToUpperInvariant() : "无开放服务";
@@ -397,19 +617,22 @@ public sealed class P2pCoordinatorService(
         catch (OperationCanceledException) { return null; }
         catch (CloudApiException apiEx) when (apiEx.StatusCode is 404 or 501)
         {
-            logger?.LogDebug(apiEx, "协调服尚未开启 P2P 端点（HTTP {StatusCode}）", apiEx.StatusCode);
-            if (IsHostModeRunning) SetStatus($"协调服尚未启用 P2P 接口（HTTP {apiEx.StatusCode}，需升级服务端）");
+            _lastError = $"协调服尚未启用直连端点（HTTP {apiEx.StatusCode}）";
+            LogWarnRateLimited($"http-{apiEx.StatusCode}", apiEx, "协调服尚未开启 P2P 端点（HTTP {StatusCode}）", apiEx.StatusCode);
+            if (IsHostModeRunning) SetStatus($"协调服尚未启用直连接口（HTTP {apiEx.StatusCode}，需升级服务端）");
             return null;
         }
         catch (CloudApiException apiEx) when (apiEx.StatusCode is 401 or 403)
         {
-            logger?.LogDebug(apiEx, "P2P 在线心跳认证失败（HTTP {StatusCode}）", apiEx.StatusCode);
+            _lastError = $"云账号登录状态已失效（HTTP {apiEx.StatusCode}）";
+            LogWarnRateLimited($"auth-{apiEx.StatusCode}", apiEx, "P2P 在线心跳认证失败（HTTP {StatusCode}）", apiEx.StatusCode);
             if (IsHostModeRunning) SetStatus("云账号登录状态已失效，请在「云同步」重新登录");
             return null;
         }
         catch (Exception ex)
         {
-            logger?.LogDebug(ex, "P2P 在线心跳上报失败（网络离线或协调服超时）");
+            _lastError = $"协调服暂不可达：{ex.Message}";
+            LogWarnRateLimited("net", ex, "P2P 在线心跳上报失败（网络离线或协调服超时）");
             if (IsHostModeRunning) SetStatus("协调服暂不可达（自动重试中）");
             return null;
         }
@@ -480,8 +703,8 @@ public sealed class P2pCoordinatorService(
         }
         else if (sig.Kind == P2pSignalKind.Bye)
         {
-            if (_activeHostSessions.TryRemove(sig.SessionId, out var mux))
-                _ = mux.DisposeAsync();
+            if (_activeHostSessions.TryRemove(sig.SessionId, out var entry))
+                _ = Task.Run(async () => { try { await entry.CloseAsync().ConfigureAwait(false); } catch { } });
         }
     }
 
@@ -563,8 +786,9 @@ public sealed class P2pCoordinatorService(
                 SessionKeyBase64: offer.SessionKeyBase64!,
                 NatType: localGather.Stun.NatType,
                 Candidates: localGather.Candidates,
-                BirthdayBasePort: localGather.Stun.MappedPort > 0 ? localGather.Stun.MappedPort : null,
-                Relay: offer.Relay);
+                BirthdayBasePort: localGather.Stun.AlternatePort ?? (localGather.Stun.MappedPort > 0 ? localGather.Stun.MappedPort : null),
+                Relay: offer.Relay,
+                PortStride: localGather.Stun.PortStride);
 
             var (nonce, ciphertext) = P2pSignalCipher.Encrypt(
                 vault.Session, vault.UserId, vault.AppId, vault.KeyVersion,
@@ -584,23 +808,80 @@ public sealed class P2pCoordinatorService(
                 offer.Candidates,
                 relayOffer: offer.Relay,
                 logger: logger,
-                ct: ct).ConfigureAwait(false);
+                ct: ct,
+                remoteBasePort: offer.BirthdayBasePort,
+                remotePortStride: offer.PortStride).ConfigureAwait(false);
 
             // 最小权限原则：单条会话的桥接器只开放本次 Offer 协商并校验通过的那一个服务。
-            var sessionAllowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { reqService };
-            var bridge = new P2pHostBridge(sessionAllowed, _localPortOverrides.Count > 0 ? _localPortOverrides : null, logger);
             var sid = offerSignal.SessionId;
-            var mux = new P2pReliableMux(
-                link,
-                isController: false,
-                onIncomingStream: bridge.HandleIncomingStreamAsync,
-                logger: logger,
-                onClosed: () =>
-                {
-                    if (_activeHostSessions.TryRemove(sid, out var closedMux))
-                        _ = Task.Run(async () => { try { await closedMux.DisposeAsync().ConfigureAwait(false); } catch { } });
-                });
-            _activeHostSessions[sid] = mux;
+            HostSessionEntry? entry = null;
+            P2pReliableMux mux;
+            if (string.Equals(reqService, P2pServiceWhitelist.WinStream, StringComparison.OrdinalIgnoreCase)
+                && winStreamHost is { IsSupported: true })
+            {
+                // Windows 高速画面：视频/鼠标走原始加密 UDP 数据报；控制/输入走控制端打开的可靠控制流。
+                Action<Stream>? controlStreamHandler = null;
+                Stream? pendingControlStream = null;
+                var controlGate = new object();
+                mux = new P2pReliableMux(
+                    link,
+                    isController: false,
+                    onIncomingStream: (_, service, stream) =>
+                    {
+                        if (!string.Equals(service, P2pServiceWhitelist.WinStreamControl, StringComparison.OrdinalIgnoreCase))
+                            return Task.CompletedTask;
+                        Action<Stream>? handler;
+                        lock (controlGate)
+                        {
+                            handler = controlStreamHandler;
+                            if (handler is null) pendingControlStream = stream;
+                        }
+                        handler?.Invoke(stream);
+                        return Task.CompletedTask;
+                    },
+                    logger: logger,
+                    onClosed: () =>
+                    {
+                        if (_activeHostSessions.TryRemove(sid, out var closed))
+                            _ = Task.Run(async () => { try { await closed.CloseAsync().ConfigureAwait(false); } catch { } });
+                    });
+                var entryLocal = new HostSessionEntry(mux);
+                entry = entryLocal;
+                var mediaSession = winStreamHost.AttachHostSession(
+                    sid,
+                    (data, token) => mux.SendRawDatagramAsync(data, token),
+                    handler => mux.RawDatagramReceived += handler,
+                    onHostNotice: null,
+                    subscribeControlStreams: handler =>
+                    {
+                        Stream? pending = null;
+                        lock (controlGate)
+                        {
+                            controlStreamHandler = handler;
+                            pending = pendingControlStream;
+                            pendingControlStream = null;
+                        }
+                        if (pending is not null) handler(pending);
+                    });
+                entryLocal.SetMedia(mediaSession);
+            }
+            else
+            {
+                var sessionAllowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { reqService };
+                var bridge = new P2pHostBridge(sessionAllowed, _localPortOverrides.Count > 0 ? _localPortOverrides : null, logger);
+                mux = new P2pReliableMux(
+                    link,
+                    isController: false,
+                    onIncomingStream: bridge.HandleIncomingStreamAsync,
+                    logger: logger,
+                    onClosed: () =>
+                    {
+                        if (_activeHostSessions.TryRemove(sid, out var closed))
+                            _ = Task.Run(async () => { try { await closed.CloseAsync().ConfigureAwait(false); } catch { } });
+                    });
+                entry = new HostSessionEntry(mux);
+            }
+            _activeHostSessions[sid] = entry;
             logger?.LogInformation("被控端已接受 P2P 会话 {SessionId}（服务={Service}，模式={Mode}）",
                 sid, reqService, link.Diagnostics.Mode);
         }
@@ -668,22 +949,58 @@ public sealed class P2pCoordinatorService(
         return resolved;
     }
 
-    private async Task StopHostLoopsLockedAsync()
+    /// <summary>
+    /// 仅暂停本实例的心跳与 SSE 监听（不向协调服发下线、不切断已建链的 UDP 媒体会话）：
+    /// 供后台常驻服务在主界面打开接管 RefreshToken 时无损交接，避免双端并行刷新令牌或踢断正在观看的远控画面。
+    /// </summary>
+    public async Task PauseSignalingKeepSessionsAsync(CancellationToken ct = default)
+    {
+        await _lifecycleGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (_disposed || _hostCts is null) return;
+            _hostCts.Cancel();
+            if (_heartbeatTask is not null) { try { await _heartbeatTask.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false); } catch { } }
+            if (_sseTask is not null) { try { await _sseTask.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false); } catch { } }
+            _hostCts.Dispose();
+            _hostCts = null;
+            _heartbeatTask = null;
+            _sseTask = null;
+            SetStatus("已交由主界面托管");
+        }
+        finally
+        {
+            _lifecycleGate.Release();
+        }
+    }
+
+    private async Task StopHostLoopsLockedAsync(bool sendOfflineNotice = true)
     {
         if (_hostCts is null) return;
         _hostCts.Cancel();
-        if (_heartbeatTask is not null) { try { await _heartbeatTask.ConfigureAwait(false); } catch { } }
-        if (_sseTask is not null) { try { await _sseTask.ConfigureAwait(false); } catch { } }
+
+        // 优先发出有界下线通知（1.8s 超时），避免退出阶段被慢会话关闭拖超时导致遗留 90 秒假在线。
+        if (sendOfflineNotice)
+        {
+            try
+            {
+                using var rmCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(1800));
+                await signaling.RemovePresenceAsync(rmCts.Token).ConfigureAwait(false);
+            }
+            catch { }
+        }
+
+        if (_heartbeatTask is not null) { try { await _heartbeatTask.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false); } catch { } }
+        if (_sseTask is not null) { try { await _sseTask.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false); } catch { } }
         _hostCts.Dispose();
         _hostCts = null;
         _heartbeatTask = null;
         _sseTask = null;
 
-        try { await signaling.RemovePresenceAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
         foreach (var kv in _activeHostSessions)
         {
-            if (_activeHostSessions.TryRemove(kv.Key, out var mux))
-                await mux.DisposeAsync().ConfigureAwait(false);
+            if (_activeHostSessions.TryRemove(kv.Key, out var entry))
+                await entry.CloseAsync().ConfigureAwait(false);
         }
     }
 
@@ -705,6 +1022,21 @@ public sealed class P2pCoordinatorService(
         _ => "未检测",
     };
 
+    private static string GetShortAppVersion()
+    {
+        var info = typeof(P2pCoordinatorService).Assembly
+            .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+            .OfType<System.Reflection.AssemblyInformationalVersionAttribute>()
+            .FirstOrDefault()?.InformationalVersion;
+        if (!string.IsNullOrWhiteSpace(info))
+        {
+            var plus = info.IndexOf('+');
+            var clean = (plus > 0 ? info[..plus] : info).Trim();
+            if (clean.Length > 0) return clean.Length > 32 ? clean[..32] : clean;
+        }
+        return typeof(P2pCoordinatorService).Assembly.GetName().Version?.ToString(3) ?? "0.51.0";
+    }
+
     private static uint NextSessionId()
     {
         Span<byte> b = stackalloc byte[4];
@@ -717,8 +1049,57 @@ public sealed class P2pCoordinatorService(
     {
         if (_disposed) return;
         _disposed = true;
+        DetachNetworkHooks();
         await _lifecycleGate.WaitAsync().ConfigureAwait(false);
-        try { await StopHostLoopsLockedAsync().ConfigureAwait(false); }
+        try { await StopHostLoopsLockedAsync(sendOfflineNotice: !SuppressOfflineOnDispose).ConfigureAwait(false); }
         finally { _lifecycleGate.Release(); _lifecycleGate.Dispose(); }
+    }
+
+    /// <summary>
+    /// 单条被控会话的唯一所有权：同时持有 mux 与媒体宿主会话，注册或关闭以原子顺序进行，
+    /// 所有退出路径（Bye / 控制流关闭 / 隧道失联 / 停止被控模式）都经同一个幂等 CloseAsync 收尾，
+    /// 避免「先 TryRemove 再 Dispose」漏掉媒体会话导致的采集、重试或系统状态残留。
+    /// </summary>
+    private sealed class HostSessionEntry
+    {
+        private readonly object _gate = new();
+        private P2pReliableMux? _mux;
+        private IAsyncDisposable? _media;
+        private int _closed;
+
+        public HostSessionEntry(P2pReliableMux mux) => _mux = mux;
+
+        public void SetMedia(IAsyncDisposable media)
+        {
+            bool closeNow;
+            lock (_gate)
+            {
+                _media = media;
+                closeNow = _closed != 0;
+            }
+            if (closeNow) _ = media.DisposeAsync();
+        }
+
+        public async ValueTask CloseAsync()
+        {
+            if (Interlocked.Exchange(ref _closed, 1) != 0) return;
+            IAsyncDisposable? media;
+            P2pReliableMux? mux;
+            lock (_gate)
+            {
+                media = _media;
+                _media = null;
+                mux = _mux;
+                _mux = null;
+            }
+            if (media is not null)
+            {
+                try { await media.DisposeAsync().ConfigureAwait(false); } catch { }
+            }
+            if (mux is not null)
+            {
+                try { await mux.DisposeAsync().ConfigureAwait(false); } catch { }
+            }
+        }
     }
 }

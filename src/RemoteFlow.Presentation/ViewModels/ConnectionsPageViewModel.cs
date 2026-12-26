@@ -18,7 +18,8 @@ public enum ConnectionFilter
 {
     All,
     Favorites,
-    Recent
+    Recent,
+    Direct
 }
 
 /// <summary>「最近连接」的时间范围筛选。</summary>
@@ -150,6 +151,11 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
         _acceleration = acceleration;
         _macStream = macStream;
         _p2p = p2p;
+        if (_p2p is not null)
+        {
+            _p2p.StatusChanged += (_, _) => _ = RefreshOnlineP2pPeersAsync();
+            StartP2pPeerAutoRefreshLoop();
+        }
 
         Items = [];
 
@@ -230,6 +236,7 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
         new(ConnectionFilter.All, "所有设备", "ResourceIcon.AllDevices"),
         new(ConnectionFilter.Favorites, "收藏", "ResourceIcon.Favorites"),
         new(ConnectionFilter.Recent, "最近连接", "ResourceIcon.Recent"),
+        new(ConnectionFilter.Direct, "托管设备", "ResourceIcon.Direct"),
     ];
 
     /// <summary>左树当前选中的智能视图；选中分组时为 null。</summary>
@@ -260,6 +267,8 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
         // macOS 资源导航同款胶囊都靠这两个属性隐藏)。
         OnPropertyChanged(nameof(HasGroupFilter));
         OnPropertyChanged(nameof(ViewTitle));
+        OnPropertyChanged(nameof(IsDirectView));
+        OnPropertyChanged(nameof(HostColumnHeaderText));
 
         if (Filter != value.FilterValue)
         {
@@ -299,6 +308,8 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
 
         OnPropertyChanged(nameof(HasGroupFilter));
         OnPropertyChanged(nameof(ViewTitle));
+        OnPropertyChanged(nameof(IsDirectView));
+        OnPropertyChanged(nameof(HostColumnHeaderText));
         ApplyFilter();
         TriggerPresenceProbeIfEnabled();
     }
@@ -312,6 +323,7 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
         {
             ConnectionFilter.Favorites => "收藏",
             ConnectionFilter.Recent => "最近连接",
+            ConnectionFilter.Direct => "托管设备",
             _ => "所有设备"
         };
 
@@ -323,22 +335,39 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
         SelectedSmartView = SmartViews[0];
     }
 
-    /// <summary>树计数徽章：各智能视图的全量计数（不受当前筛选影响）。</summary>
-    public int AllCount => _allItems.Count;
+    /// <summary>树计数徽章：各智能视图的全量计数（高速直连设备独立计入「直连设备」，不混入「所有设备」）。</summary>
+    public int AllCount => _allItems.Count(i => !IsDirectFastItem(i));
 
     /// <summary>读取全部已保存设备（命令面板用；不依赖工作台是否已加载）。</summary>
     public Task<IReadOnlyList<ConnectionProfile>> GetAllProfilesAsync(CancellationToken ct = default)
         => _connections.GetAllAsync(ct);
 
-    public int FavoritesCount => _allItems.Count(i => i.IsFavorite);
+    public int FavoritesCount => _allItems.Count(i => !IsDirectFastItem(i) && i.IsFavorite);
 
-    public int RecentCount => _allItems.Count(i => i.LastConnectedAt is not null);
+    public int RecentCount => _allItems.Count(i => !IsDirectFastItem(i) && i.LastConnectedAt is not null);
+
+    public int DirectCount => GetDirectDisplayItems().Count;
+
+    /// <summary>「直连设备」中当前在线的设备数量（含已在线的本机与远端设备，与列表所见一致）。</summary>
+    public int DirectOnlineCount => GetDirectDisplayItems().Count(i => i.IsLocalSelfDevice ? i.IsLocalSelfOnline : i.IsP2pOnline);
+
+    public bool HasDirectOnlineDevices => DirectOnlineCount > 0;
+
+    /// <summary>当前是否处于「直连设备」视图（列表第 2 列列头自动切换为「设备识别码」）。</summary>
+    public bool IsDirectView => Filter == ConnectionFilter.Direct && SelectedGroupNode is null;
+
+    public string HostColumnHeaderText => IsDirectView ? "设备识别码 / 地址" : "IP / 主机";
 
     private void RaiseViewCounts()
     {
         OnPropertyChanged(nameof(AllCount));
         OnPropertyChanged(nameof(FavoritesCount));
         OnPropertyChanged(nameof(RecentCount));
+        OnPropertyChanged(nameof(DirectCount));
+        OnPropertyChanged(nameof(DirectOnlineCount));
+        OnPropertyChanged(nameof(HasDirectOnlineDevices));
+        OnPropertyChanged(nameof(IsDirectView));
+        OnPropertyChanged(nameof(HostColumnHeaderText));
         OnPropertyChanged(nameof(TotalConnectionCount));
         OnPropertyChanged(nameof(TotalConnectionsDisplay));
     }
@@ -493,6 +522,10 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
         {
             ApplyRealtimeState(item);
         }
+        foreach (var item in _transientP2pItems)
+        {
+            ApplyRealtimeState(item);
+        }
 
         // 「已连接」也是在线数的一部分；会话状态跳变会影响状态栏在线计数。
         RefreshPresenceCounts();
@@ -500,14 +533,18 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
 
     private void ApplyRealtimeState(ConnectionItemViewModel item)
     {
-        if (_sessions is null)
+        if (_sessions is null || item.IsLocalSelfDevice)
         {
             return;
         }
 
-        var matches = _sessions.ActiveSessions.Where(x => x.Profile.Id == item.Id).ToArray();
+        var p2pId = item.Profile.Network.P2pTargetDeviceId;
+        var matches = _sessions.ActiveSessions
+            .Where(x => x.Profile.Id == item.Id
+                        || (p2pId is { } tid && x.Profile.Network.P2pTargetDeviceId == tid))
+            .ToArray();
         item.IsConnected = matches.Any(x => x.State == ConnectionState.Connected);
-        item.HasActiveSession = _sessions.HasActiveSession(item.Id);
+        item.HasActiveSession = matches.Length > 0;
         item.IsConnecting = matches.Any(x => x.State is ConnectionState.Connecting or ConnectionState.Reconnecting);
         item.IsFailed = matches.Any(x => x.State == ConnectionState.Failed);
     }
@@ -515,10 +552,12 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
     private void RaiseSelectedDetail()
     {
         var item = SelectedItem;
-        var matches = item is null
+        var p2pId = item?.Profile.Network.P2pTargetDeviceId;
+        var matches = item is null || item.IsLocalSelfDevice
             ? Array.Empty<IRemoteSession>()
             : (_sessions?.ActiveSessions ?? Array.Empty<IRemoteSession>())
-                .Where(s => s.Profile.Id == item.Id).ToArray();
+                .Where(s => s.Profile.Id == item.Id
+                            || (p2pId is { } tid && s.Profile.Network.P2pTargetDeviceId == tid)).ToArray();
 
         if (matches.Any(s => s.State == ConnectionState.Connected))
         {
@@ -802,7 +841,8 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
     public bool HasConnections => _allItems.Count > 0;
 
     // 先判断资源域是否为空，再判断搜索条件，避免把「收藏里搜不到」误报成「还没收藏」。
-    public string EmptyStateKind => !HasConnections ? "Library"
+    public string EmptyStateKind => Filter == ConnectionFilter.Direct && SelectedGroupNode is null && DirectCount == 0 ? "Direct"
+        : !HasConnections ? "Library"
         : SelectedGroupNode is { TotalCount: 0 } ? "Group"
         : Filter == ConnectionFilter.Favorites && FavoritesCount == 0 ? "Favorites"
         : Filter == ConnectionFilter.Recent && RecentCount == 0 ? "Recent"
@@ -810,6 +850,7 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
 
     public string EmptyTitle => EmptyStateKind switch
     {
+        "Direct" => "等待托管设备上线",
         "Library" => "从第一个连接开始",
         "Group" => "这个分组还没有连接",
         "Favorites" => "把常用连接放在手边",
@@ -819,6 +860,7 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
 
     public string EmptyDescription => EmptyStateKind switch
     {
+        "Direct" => "开启 RemoteFlow 托管服务的 Windows / Mac 设备（含 P2P 跨网直连与 Mac 高速隧道）会统一归集在这里，支持自动优选链路一键连接。",
         "Library" => "添加远程设备，在一个工作台管理 RDP、SSH 与 VNC 连接。已有连接列表？也可以从 CSV 导入。",
         "Group" => $"在“{ViewTitle}”中新建连接，或从其他分组将已有连接移动到这里。",
         "Favorites" => "在设备列表中点击星标收藏，下次就能在这里快速找到。",
@@ -828,6 +870,7 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
 
     public string EmptyIconKey => EmptyStateKind switch
     {
+        "Direct" => "Ui.P2p",
         "Group" => "Ui.Folder",
         "Favorites" => "Ui.Favorite",
         "Recent" => "Ui.Recent",
@@ -837,6 +880,7 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
 
     public string EmptyActionText => EmptyStateKind switch
     {
+        "Direct" => "刷新在线设备",
         "Library" => "新建连接",
         "Group" => "在此分组新建连接",
         "NoMatches" => "重置搜索与筛选",
@@ -889,6 +933,9 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
     {
         switch (EmptyStateKind)
         {
+            case "Direct":
+                await RefreshOnlineP2pPeersAsync();
+                break;
             case "Library":
             case "Group":
                 await CreateConnectionAsync(defaultGroupId: SelectedGroupNode?.GroupId);
@@ -982,8 +1029,14 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
     partial void OnFilterChanged(ConnectionFilter value)
     {
         OnPropertyChanged(nameof(IsRecentView));
+        OnPropertyChanged(nameof(IsDirectView));
+        OnPropertyChanged(nameof(HostColumnHeaderText));
         SyncSmartViewSelection();
         ApplyFilter();
+        if (value == ConnectionFilter.Direct)
+        {
+            RefreshOnlineP2pPeersIfStale();
+        }
     }
 
     /// <summary>让左树智能视图的选中态与 Filter / 分组过滤保持一致（分组浏览时无选中项）。</summary>
@@ -1047,6 +1100,7 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
                 }
                 _allItems.Add(created);
             }
+            SyncP2pOnlineFlagsToRows();
 
             // 标签筛选下拉重建；当前选中项若已被删除则回到「全部标签」。
             var tagOptions = new List<TagFilterOption> { new(null, "全部标签", "") };
@@ -1153,6 +1207,102 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
         ApplyCredentialName(item);
     }
 
+    /// <summary>返回可作为「SSH 跳转主机」的 SSH 连接列表（排除自身、VMware 与已套跳转主机的二级跳板）。</summary>
+    public IReadOnlyList<ConnectionProfile> GetJumpHostCandidates(ConnectionItemViewModel? row)
+    {
+        var selfId = row?.Id ?? Guid.Empty;
+        return _allItems
+            .Where(i => i.Profile.Protocol == ProtocolType.Ssh
+                        && i.Id != selfId
+                        && !i.IsLocalSelfDevice
+                        && !i.IsTransientP2pPeer
+                        && !i.Profile.Vmware.Enabled
+                        && i.Profile.Network.JumpConnectionId is null)
+            .Select(i => i.Profile)
+            .OrderBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase)
+            .ToList();
+    }
+
+    /// <summary>
+    /// 通过右键菜单快速设置或清除连接的 SSH 跳转主机（支持常规设备、Mac 托管设备及 Windows 托管设备）。
+    /// 对尚未填写内网地址的 Windows 托管设备（Host 为 127.0.0.1），会自动提示录入一次内网 IP 以便 SSH 高速隧道直达。
+    /// </summary>
+    public async Task SetJumpConnectionForRowAsync(ConnectionItemViewModel? row, Guid? jumpConnectionId)
+    {
+        row ??= SelectedItem;
+        if (row is null || row.IsLocalSelfDevice || row.Profile.Vmware.Enabled) return;
+        if (row.Profile.Protocol == ProtocolType.Rdp && row.Profile.Rdp.UsesGateway) return;
+
+        var host = (row.Profile.Host ?? string.Empty).Trim();
+        var isLoopback = string.IsNullOrEmpty(host)
+            || host.Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase)
+            || host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+            || host.Equals("::1", StringComparison.OrdinalIgnoreCase);
+
+        if (jumpConnectionId is not null && row.IsWindowsDirectConnection && isLoopback)
+        {
+            var entered = await _dialogs.PromptTextAsync(
+                "设置内网主机地址",
+                $"请输入“{row.Name}”在跳转主机内网中的 IP 或主机名（如 10.0.0.10），用于 Windows 高速隧道连接：",
+                string.Empty);
+            if (string.IsNullOrWhiteSpace(entered)) return;
+            row.Profile.Host = entered.Trim();
+        }
+
+        if (row.Profile.Network.JumpConnectionId == jumpConnectionId && !row.IsTransientP2pPeer)
+        {
+            return;
+        }
+
+        row.Profile.Network.JumpConnectionId = jumpConnectionId;
+        row.Profile.UpdatedAt = DateTimeOffset.Now;
+
+        if (row.IsTransientP2pPeer)
+        {
+            await _connections.CreateAsync(row.Profile);
+            await RefreshAsync();
+            return;
+        }
+
+        await _connections.UpdateAsync(row.Profile);
+        _profilesById = _allItems.ToDictionary(i => i.Id, i => i.Profile);
+        row.ApplyRoute(_profilesById);
+        row.NotifyP2pIdentityChanged();
+    }
+
+    /// <summary>修改 Windows 托管设备的内网目标主机地址（用于 SSH 高速隧道）。</summary>
+    public async Task EditWindowsDirectHostAsync(ConnectionItemViewModel? row)
+    {
+        row ??= SelectedItem;
+        if (row is null || !row.IsWindowsDirectConnection) return;
+
+        var current = (row.Profile.Host ?? string.Empty).Trim();
+        var initial = current.Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase)
+            || current.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+            ? string.Empty
+            : current;
+
+        var entered = await _dialogs.PromptTextAsync(
+            "设置内网主机地址",
+            $"请输入“{row.Name}”在局域网或 SSH 跳转内网中的 IP / 主机名（留空将清除）：",
+            initial);
+        if (entered is null) return;
+
+        row.Profile.Host = string.IsNullOrWhiteSpace(entered) ? "127.0.0.1" : entered.Trim();
+        row.Profile.UpdatedAt = DateTimeOffset.Now;
+
+        if (row.IsTransientP2pPeer)
+        {
+            await _connections.CreateAsync(row.Profile);
+            await RefreshAsync();
+            return;
+        }
+
+        await _connections.UpdateAsync(row.Profile);
+        row.ApplyRoute(_profilesById);
+        row.NotifyP2pIdentityChanged();
+    }
+
     /// <summary>本次加载的全部连接，用来解析各行使用的跳转主机。</summary>
     private IReadOnlyDictionary<Guid, ConnectionProfile> _profilesById = new Dictionary<Guid, ConnectionProfile>();
 
@@ -1160,12 +1310,18 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
     {
         const int MaxVisibleTags = 2;
 
+        var isManaged = profile.Network.P2pTargetDeviceId is not null
+            || (profile.Protocol == ProtocolType.Vnc
+                && !profile.Vmware.Enabled
+                && profile.Vnc.MacStream is { Enabled: true, IsDeployed: true });
         var item = new ConnectionItemViewModel(profile)
         {
-            GroupName = profile.GroupId is { } gid && _groupNames.TryGetValue(gid, out var groupName)
-                ? groupName
-                : "未分组",
-            GroupPath = BuildGroupPath(profile.GroupId)
+            GroupName = isManaged
+                ? "托管设备"
+                : profile.GroupId is { } gid && _groupNames.TryGetValue(gid, out var groupName)
+                    ? groupName
+                    : "未分组",
+            GroupPath = isManaged ? "托管设备" : BuildGroupPath(profile.GroupId)
         };
         ApplyCredentialName(item);
         item.ApplyRoute(_profilesById);
@@ -1204,7 +1360,17 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
     /// </summary>
     private IEnumerable<ConnectionItemViewModel> FilterWithoutPresence()
     {
-        IEnumerable<ConnectionItemViewModel> source = _allItems;
+        // 固定分组「直连设备」单独收纳所有高速直连（WinStream / MacStream / P2P），
+        // 不混入「所有设备」「收藏」「最近连接」及自定义分组中，保持主列表清爽。
+        IEnumerable<ConnectionItemViewModel> source;
+        if (Filter == ConnectionFilter.Direct && SelectedGroupNode is null)
+        {
+            source = GetDirectDisplayItems();
+        }
+        else
+        {
+            source = _allItems.Where(i => !IsDirectFastItem(i));
+        }
 
         source = Filter switch
         {
@@ -1274,8 +1440,8 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
         if (PresenceProbeEnabled && PresenceFilter != PresenceFilterOption.All)
         {
             source = PresenceFilter == PresenceFilterOption.Online
-                ? source.Where(i => i.IsConnected || i.Presence == PresenceState.Online)
-                : source.Where(i => !i.IsConnected && i.Presence == PresenceState.Offline);
+                ? source.Where(i => i.IsConnected || i.IsP2pOnline || i.Presence == PresenceState.Online)
+                : source.Where(i => !i.IsConnected && !i.IsP2pOnline && i.Presence == PresenceState.Offline);
         }
 
         if (!string.IsNullOrWhiteSpace(SearchText))
@@ -1289,18 +1455,25 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
         }
         else
         {
-            // 「最近连接」固定按时间倒序；其余视图按用户选择的排序方式。
+            // 「最近连接」固定按时间倒序；其余视图按用户选择的排序方式（本机直连展示行始终置顶，便于随时一眼确认状态）。
             source = Filter == ConnectionFilter.Recent
                 ? source.OrderByDescending(i => i.LastConnectedAt)
                 : SortMode switch
                 {
                     ConnectionSortMode.LastConnected => source
-                        .OrderByDescending(i => i.LastConnectedAt ?? DateTimeOffset.MinValue),
+                        .OrderByDescending(i => i.IsLocalSelfDevice)
+                        .ThenByDescending(i => i.LastConnectedAt ?? DateTimeOffset.MinValue),
                     ConnectionSortMode.Protocol => source
-                        .OrderBy(i => i.Profile.Protocol).ThenBy(i => i.Name, StringComparer.CurrentCultureIgnoreCase),
+                        .OrderByDescending(i => i.IsLocalSelfDevice)
+                        .ThenBy(i => i.Profile.Protocol)
+                        .ThenBy(i => i.Name, StringComparer.CurrentCultureIgnoreCase),
                     ConnectionSortMode.Status => source
-                        .OrderBy(i => StatusRank(i)).ThenBy(i => i.Name, StringComparer.CurrentCultureIgnoreCase),
-                    _ => source.OrderBy(i => i.Name, StringComparer.CurrentCultureIgnoreCase)
+                        .OrderByDescending(i => i.IsLocalSelfDevice)
+                        .ThenBy(i => StatusRank(i))
+                        .ThenBy(i => i.Name, StringComparer.CurrentCultureIgnoreCase),
+                    _ => source
+                        .OrderByDescending(i => i.IsLocalSelfDevice)
+                        .ThenBy(i => i.Name, StringComparer.CurrentCultureIgnoreCase)
                 };
         }
 
@@ -1461,7 +1634,8 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
 
         var byGroup = new Dictionary<Guid, List<ConnectionItemViewModel>>();
         var ungroupedItems = new List<ConnectionItemViewModel>();
-        foreach (var item in allItems.OrderBy(i => i.Name, StringComparer.CurrentCultureIgnoreCase))
+        // P2P 直连设备归属于固定视图「直连设备」，绝不计入「未分组」或普通分组树（防止未分组空列表却显示计数 1）。
+        foreach (var item in allItems.Where(i => !IsDirectFastItem(i)).OrderBy(i => i.Name, StringComparer.CurrentCultureIgnoreCase))
         {
             if (item.Profile.GroupId is { } gid && gid != ConnectionGroup.UngroupedId)
             {
@@ -1691,16 +1865,59 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
     /// <summary>发起连接。这是列表页最高频的操作，由双击或 Enter 触发。
     /// 真正的开会话由 MainViewModel 的统一漏斗处理（去重 / 聚焦 / 失败提示）。</summary>
     [RelayCommand]
-    public Task ConnectAsync(ConnectionItemViewModel? item)
+    public async Task ConnectAsync(ConnectionItemViewModel? item)
     {
         item ??= SelectedItem;
         if (item is null)
         {
-            return Task.CompletedTask;
+            return;
+        }
+
+        if (item.IsLocalSelfDevice)
+        {
+            RequestOpenDirectDiagnostics();
+            return;
+        }
+
+        if (item.IsTransientP2pPeer && !item.HasP2pCapabilities)
+        {
+            await _dialogs.ShowMessageAsync(
+                "对端尚未开放服务",
+                $"设备“{item.Name}”已上线，但尚未勾选可被控服务。请在对方「设置 → P2P 直连」中勾选高速画面、RDP、SSH 或 VNC 后重试。",
+                DialogKind.Warning);
+            return;
+        }
+
+        // Windows 点对点直连设备与标准 RDP 彻底解耦：双击直接进入高速画面（WinStream），绝不回落弹 127.0.0.1 RDP 账密框。
+        if (item.IsWindowsDirectConnection)
+        {
+            if (!item.IsP2pOnline && !item.HasActiveSession)
+            {
+                // 已配置 SSH 跳转主机与内网地址时，0ms 跳过 P2P 离线提示，直接走 SSH 高速隧道。
+                if (item.HasWinStreamJumpFallback)
+                {
+                    OpenWinStreamTunnelRequested?.Invoke(this, item.Profile);
+                    return;
+                }
+                await _dialogs.ShowMessageAsync(
+                    "设备当前离线",
+                    $"托管设备“{item.Name}”当前未在线，请确认对端 RemoteFlow 已启动并开启被控模式后重试。\n\n提示：若内网部署了 SSH 跳板机，可右键本设备设置「SSH 跳转主机」，即使跨网 P2P 受限也能经单跳板机高速直达。",
+                    DialogKind.Warning);
+                return;
+            }
+            OpenWinStreamRequested?.Invoke(this, item.Profile);
+            return;
+        }
+
+        // 混合 Mac 托管设备：若已知对端 P2P 当前离线（如未重新下发令牌或跨网暂未上报），0ms 跳过 10 秒 P2P 握手等待，
+        // 直接走局域网 / SSH 跳转高速隧道（P2P 在线时仍优先 P2P 并在失败时自动回落）。
+        if (item.CanConnectMacStreamTunnel && !item.IsP2pOnline && !item.HasActiveSession)
+        {
+            OpenMacStreamTunnelRequested?.Invoke(this, item.Profile);
+            return;
         }
 
         OpenConnectionRequested?.Invoke(this, item.Profile);
-        return Task.CompletedTask;
     }
 
     /// <summary>详情「打开会话 ▾ → 新建会话」：跳过去重聚焦，强制为该设备再开一个会话。</summary>
@@ -1714,7 +1931,7 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
 
     /// <summary>该行是否提供「PowerShell 会话」入口（Windows 版上的 RDP 主机）。</summary>
     public bool CanOpenPowerShell(ConnectionItemViewModel? item)
-        => item is not null && _sessions?.SupportsSessionKind(item.Profile, SessionKind.PowerShell) == true;
+        => item is not null && !item.IsWindowsDirectConnection && _sessions?.SupportsSessionKind(item.Profile, SessionKind.PowerShell) == true;
 
     [RelayCommand]
     private void OpenPowerShell(ConnectionItemViewModel? item)
@@ -1775,8 +1992,10 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
             return;
         }
 
+        var p2pId = item.Profile.Network.P2pTargetDeviceId;
         var sessionIds = _sessions.ActiveSessions
-            .Where(s => s.Profile.Id == item.Id)
+            .Where(s => s.Profile.Id == item.Id
+                        || (p2pId is { } tid && s.Profile.Network.P2pTargetDeviceId == tid))
             .Select(s => s.SessionId)
             .ToList();
 
@@ -1898,7 +2117,7 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
     private async Task EditAsync(ConnectionItemViewModel? item)
     {
         item ??= SelectedItem;
-        if (item is null)
+        if (item is null || item.IsLocalSelfDevice)
         {
             return;
         }
@@ -1929,7 +2148,7 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
     private async Task DuplicateAsync(ConnectionItemViewModel? item)
     {
         item ??= SelectedItem;
-        if (item is null)
+        if (item is null || item.IsLocalSelfDevice)
         {
             return;
         }
@@ -2017,7 +2236,7 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
     private async Task DeleteAsync(ConnectionItemViewModel? item)
     {
         item ??= SelectedItem;
-        if (item is null)
+        if (item is null || item.IsLocalSelfDevice)
         {
             return;
         }
@@ -2041,7 +2260,7 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
     private async Task ToggleFavoriteAsync(ConnectionItemViewModel? item)
     {
         item ??= SelectedItem;
-        if (item is null)
+        if (item is null || !item.CanFavorite)
         {
             return;
         }
@@ -2365,7 +2584,7 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
     /// <summary>勾选 / 取消勾选单台（多选模式下行单击或点 CheckBox）。</summary>
     public void ToggleSelect(ConnectionItemViewModel? item)
     {
-        if (item is null)
+        if (item is null || item.IsLocalSelfDevice)
         {
             return;
         }
@@ -2390,6 +2609,7 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
     {
         foreach (var item in _filtered)
         {
+            if (item.IsLocalSelfDevice) continue;
             if (!SelectedConnections.Contains(item))
             {
                 SelectedConnections.Add(item);
@@ -2480,6 +2700,7 @@ public sealed partial class ConnectionsPageViewModel : ObservableObject
         for (var index = Math.Min(from, to); index <= Math.Max(from, to); index++)
         {
             var item = _filtered[index];
+            if (item.IsLocalSelfDevice) continue;
             if (!SelectedConnections.Contains(item))
             {
                 SelectedConnections.Add(item);

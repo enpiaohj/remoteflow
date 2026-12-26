@@ -15,10 +15,18 @@ public sealed partial class ConnectionsPageViewModel
     /// <summary>请求强制以标准 VNC 协议打开指定连接（绕过 Mac H.264 轻代理，便于登录界面或首次授权）。</summary>
     public event EventHandler<ConnectionProfile>? OpenStandardVncRequested;
 
+    /// <summary>请求强制经局域网 / SSH 跳转高速隧道（TLS 15900）打开 Mac 轻代理，绕过 P2P 打洞。</summary>
+    public event EventHandler<ConnectionProfile>? OpenMacStreamTunnelRequested;
+
     public bool IsMacStreamAvailable => _macStream is not null;
 
     public bool CanConfigureMacStream(ConnectionItemViewModel? row) =>
-        _macStream is not null && row is not null && row.Profile.Protocol == ProtocolType.Vnc && !row.Profile.Vmware.Enabled;
+        _macStream is not null
+        && row is not null
+        && !row.IsLocalSelfDevice
+        && !row.IsTransientP2pPeer
+        && row.Profile.Protocol == ProtocolType.Vnc
+        && !row.Profile.Vmware.Enabled;
 
     /// <summary>返回所有可用作 Mac 轻代理控制面的 SSH 连接（包含已配置跳转主机的 SSH 连接）。</summary>
     public IReadOnlyList<ConnectionProfile> GetMacSshCandidates() =>
@@ -39,6 +47,8 @@ public sealed partial class ConnectionsPageViewModel
 
     private ConnectionProfile? FindSshProfileForMac(ConnectionProfile vncProfile)
     {
+        if (vncProfile.Vnc.MacStream.IsSshExplicitlyUnlinked)
+            return null;
         if (vncProfile.Vnc.MacStream.LinkedSshProfileId is { } linkedId)
         {
             var linked = _allItems.FirstOrDefault(i => i.Profile.Id == linkedId && i.Profile.Protocol == ProtocolType.Ssh)?.Profile;
@@ -55,6 +65,13 @@ public sealed partial class ConnectionsPageViewModel
     {
         if (row is null || row.Profile.Protocol != ProtocolType.Vnc) return;
         OpenStandardVncRequested?.Invoke(this, row.Profile);
+    }
+
+    [RelayCommand]
+    private void OpenMacStreamTunnelForRow(ConnectionItemViewModel? row)
+    {
+        if (row is null || row.Profile.Protocol != ProtocolType.Vnc) return;
+        OpenMacStreamTunnelRequested?.Invoke(this, row.Profile);
     }
 
     [RelayCommand]
@@ -77,7 +94,10 @@ public sealed partial class ConnectionsPageViewModel
             if (!proceed) return;
             using (credential)
             {
-                var status = await _macStream.ProbeRemoteAsync(ssh, credential);
+                var status = await _dialogs.RunWithProgressAsync(
+                    $"检查 Mac 环境：{row.Name}",
+                    $"正在经 SSH（{ssh.Name}）检查 Mac 轻代理、Swift 编译器与系统权限…",
+                    (_, ct) => _macStream.ProbeRemoteAsync(ssh, credential, ct));
                 var swiftTip = status.HasSwiftCompiler
                     ? "已检测到 Swift 编译器（swiftc），支持一键编译部署。"
                     : "未检测到 Swift 编译器（swiftc）。请先在 Mac 终端执行 xcode-select --install。";
@@ -87,10 +107,122 @@ public sealed partial class ConnectionsPageViewModel
                     DialogKind.Info);
             }
         }
+        catch (OperationCanceledException) { }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "检查 Mac 高速画面环境失败");
             await _dialogs.ShowMessageAsync("检查失败", ex.Message, DialogKind.Error);
+        }
+    }
+
+    [RelayCommand]
+    private async Task EnableMacStreamWizardForRowAsync(ConnectionItemViewModel? row)
+    {
+        if (_macStream is null || row is null || row.Profile.Protocol != ProtocolType.Vnc) return;
+        var candidates = GetMacSshCandidates()
+            .Select(p => new MacStreamSshCandidate(p.Id, p.Name, p.Host))
+            .ToList();
+        var currentSsh = FindSshProfileForMac(row.Profile);
+        var defaultPort = row.Profile.Vnc.MacStream.StreamPort is >= 1024 and <= 65535
+            ? row.Profile.Vnc.MacStream.StreamPort
+            : 15900;
+        var isCloudReady = _p2p?.GetDiagnostics().VaultReady == true;
+
+        var setup = await _dialogs.PromptMacStreamSetupAsync(new MacStreamSetupPrompt(
+            ConnectionName: row.Name,
+            Host: row.Host,
+            SshCandidates: candidates,
+            PreselectedSshId: currentSsh?.Id,
+            DefaultPort: defaultPort,
+            DefaultIncludeP2p: row.IsP2pConnection,
+            IsCloudSignedIn: isCloudReady,
+            IsAlreadyDeployed: row.HasMacStreamDeployed));
+        if (setup is null) return;
+
+        var ssh = _allItems.FirstOrDefault(i => i.Profile.Id == setup.SshProfileId && i.Profile.Protocol == ProtocolType.Ssh)?.Profile;
+        if (ssh is null) return;
+
+        // 记住用户选择的管理 SSH 连接（不覆盖显式「无」之外的新选择）
+        if (row.Profile.Vnc.MacStream.LinkedSshProfileId != ssh.Id)
+        {
+            row.Profile.Vnc.MacStream.LinkedSshProfileId = ssh.Id;
+            row.Profile.Vnc.MacStream.StreamPort = setup.Port;
+            row.Profile.UpdatedAt = DateTimeOffset.Now;
+            await _connections.UpdateAsync(row.Profile);
+        }
+
+        try
+        {
+            var (proceed, credential) = await ResolveAccelCredentialAsync(ssh);
+            if (!proceed) return;
+            using (credential)
+            {
+                if (setup.IncludeP2p && !string.IsNullOrEmpty(setup.CloudPassword))
+                {
+                    var identity = await _dialogs.RunWithProgressAsync(
+                        $"启用高速画面：{row.Name}",
+                        $"正在经 SSH（{ssh.Name}）更新代理、配置对等直连 (P2P) 并验证上线状态…",
+                        (_, ct) => _macStream.EnableP2pForVncAsync(row.Profile, ssh, setup.CloudPassword, allowVnc: true, allowSsh: true, credential, ct));
+                    row.RefreshMacStreamDisplay();
+                    row.NotifyP2pIdentityChanged();
+                    await RefreshAsync();
+                    await RefreshOnlineP2pPeersAsync();
+                    await _dialogs.ShowMessageAsync(
+                        identity.VerifiedOnline ? "已启用高速画面" : "配置已下发",
+                        identity.VerifiedOnline
+                            ? $"设备“{identity.HostName}”（识别码：{identity.DeviceCode}）已上线并支持对等直连 (P2P) 与 SSH 隧道自动回落。"
+                            : $"已为“{identity.HostName}”（识别码：{identity.DeviceCode}）部署代理并写入 P2P 配置，正在等待协调服务心跳。\n在此期间可使用局域网或 SSH 隧道连接。",
+                        identity.VerifiedOnline ? DialogKind.Info : DialogKind.Warning);
+                    return;
+                }
+
+                // 局域网或 SSH 隧道模式：默认自动检测，已安装则无损同步凭据（不重启、不丢失系统权限）
+                if (!setup.ForceDeployOrUpdate)
+                {
+                    var status = await _dialogs.RunWithProgressAsync(
+                        $"启用高速画面：{row.Name}",
+                        $"正在经 SSH（{ssh.Name}）检测远端代理状态…",
+                        (_, ct) => _macStream.ProbeRemoteAsync(ssh, credential, ct));
+
+                    if (status.AgentInstalled)
+                    {
+                        var adoptRes = await _dialogs.RunWithProgressAsync(
+                            $"启用高速画面：{row.Name}",
+                            $"已检测到现有代理，正在同步凭据…",
+                            (_, ct) => _macStream.AdoptForVncAsync(row.Profile, ssh, credential, ct));
+                        row.RefreshMacStreamDisplay();
+                        RaiseViewCounts();
+                        ApplyFilter();
+                        await _dialogs.ShowMessageAsync(
+                            "已启用高速画面",
+                            $"已同步现有代理凭据（TCP {adoptRes.ListenPort}，未重新启动代理）。\n{adoptRes.Status.Summary}",
+                            DialogKind.Info);
+                        return;
+                    }
+                }
+
+                var deployRes = await _dialogs.RunWithProgressAsync(
+                    $"启用高速画面：{row.Name}",
+                    $"正在经 SSH（{ssh.Name}）部署并启动 Mac 轻代理…",
+                    (_, ct) => _macStream.DeployForVncAsync(row.Profile, ssh, setup.Port, credential, ct));
+                row.RefreshMacStreamDisplay();
+                RaiseViewCounts();
+                ApplyFilter();
+
+                var permMsg = (deployRes.Status.ScreenRecordingGranted == true && deployRes.Status.AccessibilityGranted == true)
+                    ? "屏幕录制与辅助功能权限已就绪。"
+                    : "首次使用需在 Mac“系统设置 → 隐私与安全性”中授予“录屏与系统录音”和“辅助功能”权限。";
+                await _dialogs.ShowMessageAsync(
+                    "已启用高速画面",
+                    $"Mac 轻代理已部署并运行（TCP {deployRes.ListenPort}）。\n{deployRes.Status.Summary}\n\n{permMsg}",
+                    DialogKind.Info);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "启用 Mac 高速画面失败");
+            await _dialogs.ShowMessageAsync("启用失败", ex.Message, DialogKind.Error);
         }
     }
 
@@ -124,9 +256,14 @@ public sealed partial class ConnectionsPageViewModel
             if (!proceed) return false;
             using (credential)
             {
-                var result = await _macStream.AdoptForVncAsync(profile, ssh, credential);
+                var result = await _dialogs.RunWithProgressAsync(
+                    $"接入 Mac 轻代理：{profile.Name}",
+                    $"正在经 SSH（{ssh.Name}）无损读取 Mac 轻代理证书指纹与安全令牌…",
+                    (_, ct) => _macStream.AdoptForVncAsync(profile, ssh, credential, ct));
                 var row = _allItems.FirstOrDefault(r => r.Profile.Id == profile.Id);
                 row?.RefreshMacStreamDisplay();
+                RaiseViewCounts();
+                ApplyFilter();
 
                 if (showSuccessDialog)
                 {
@@ -138,6 +275,7 @@ public sealed partial class ConnectionsPageViewModel
                 return true;
             }
         }
+        catch (OperationCanceledException) { return false; }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "接入现有 Mac 高速画面轻代理失败");
@@ -336,8 +474,13 @@ public sealed partial class ConnectionsPageViewModel
             if (!proceed) return;
             using (credential)
             {
-                var result = await _macStream.DeployForVncAsync(row.Profile, ssh, port, credential);
+                var result = await _dialogs.RunWithProgressAsync(
+                    row.HasMacStreamDeployed ? $"更新 Mac 轻代理：{row.Name}" : $"部署 Mac 轻代理：{row.Name}",
+                    $"正在经 SSH（{ssh.Name}）上传源码、编译并启动 Mac 高速轻代理（约 15–30 秒）…",
+                    (_, ct) => _macStream.DeployForVncAsync(row.Profile, ssh, port, credential, ct));
                 row.RefreshMacStreamDisplay();
+                RaiseViewCounts();
+                ApplyFilter();
 
                 var permMsg = (result.Status.ScreenRecordingGranted == true && result.Status.AccessibilityGranted == true)
                     ? "屏幕录制与辅助功能均已授权，现在直接连接即可体验 60 FPS 硬件 H.264 画面。"
@@ -348,6 +491,7 @@ public sealed partial class ConnectionsPageViewModel
                     DialogKind.Info);
             }
         }
+        catch (OperationCanceledException) { }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "部署 Mac 高速画面轻代理失败");
@@ -378,12 +522,20 @@ public sealed partial class ConnectionsPageViewModel
             if (!proceed) return false;
             using (credential)
             {
-                await _macStream.DeployForVncAsync(profile, ssh, port, credential);
+                await _dialogs.RunWithProgressAsync(
+                    $"更新 Mac 轻代理：{profile.Name}",
+                    $"正在经 SSH（{ssh.Name}）编译并升级 Mac 轻代理到最新版本（约 15–30 秒）…",
+                    async (_, ct) =>
+                    {
+                        await _macStream.DeployForVncAsync(profile, ssh, port, credential, ct);
+                        return true;
+                    });
                 var row = _allItems.FirstOrDefault(r => r.Profile.Id == profile.Id);
                 row?.RefreshMacStreamDisplay();
                 return true;
             }
         }
+        catch (OperationCanceledException) { return false; }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "一键更新 Mac 轻代理失败");
@@ -400,6 +552,8 @@ public sealed partial class ConnectionsPageViewModel
         row.Profile.UpdatedAt = DateTimeOffset.Now;
         await _connections.UpdateAsync(row.Profile);
         row.RefreshMacStreamDisplay();
+        RaiseViewCounts();
+        ApplyFilter();
     }
 
     public async Task SetMacStreamQualityForRowAsync(ConnectionItemViewModel? row, MacStreamQuality quality)
@@ -431,7 +585,10 @@ public sealed partial class ConnectionsPageViewModel
             if (!proceed) return;
             using (credential)
             {
-                var status = await _macStream.RestartForVncAsync(row.Profile, ssh, credential);
+                var status = await _dialogs.RunWithProgressAsync(
+                    $"重启 Mac 轻代理：{row.Name}",
+                    $"正在经 SSH（{ssh.Name}）重启远端 Mac 轻代理并校验运行状态…",
+                    (_, ct) => _macStream.RestartForVncAsync(row.Profile, ssh, credential, ct));
                 row.RefreshMacStreamDisplay();
                 await _dialogs.ShowMessageAsync(
                     "已重启 Mac 轻代理",
@@ -439,6 +596,7 @@ public sealed partial class ConnectionsPageViewModel
                     DialogKind.Info);
             }
         }
+        catch (OperationCanceledException) { }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "重启 Mac 高速画面轻代理失败");
@@ -470,15 +628,134 @@ public sealed partial class ConnectionsPageViewModel
             if (!proceed) return;
             using (credential)
             {
-                await _macStream.UninstallForVncAsync(row.Profile, ssh, credential);
+                await _dialogs.RunWithProgressAsync(
+                    $"卸载 Mac 轻代理：{row.Name}",
+                    $"正在经 SSH（{ssh.Name}）停止并移除 Mac 轻代理及本地安全令牌…",
+                    async (_, ct) =>
+                    {
+                        await _macStream.UninstallForVncAsync(row.Profile, ssh, credential, ct);
+                        return true;
+                    });
                 row.RefreshMacStreamDisplay();
-                await _dialogs.ShowMessageAsync("已卸载", "Mac 高速画面轻代理及本地安全令牌已清理。", DialogKind.Info);
+                row.NotifyP2pIdentityChanged();
+                RaiseViewCounts();
+                ApplyFilter();
+                await _dialogs.ShowMessageAsync("已卸载", "Mac 高速画面轻代理及本地安全令牌已清理，该连接已回到「所有设备」。", DialogKind.Info);
             }
         }
+        catch (OperationCanceledException) { }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "卸载 Mac 高速画面轻代理失败");
             await _dialogs.ShowMessageAsync("卸载失败", ex.Message, DialogKind.Error);
+        }
+    }
+
+    [RelayCommand]
+    private async Task EnableMacP2pForRowAsync(ConnectionItemViewModel? row)
+    {
+        if (_macStream is null || row is null || row.Profile.Protocol != ProtocolType.Vnc) return;
+        var ssh = FindSshProfileForMac(row.Profile);
+        if (ssh is null)
+        {
+            await _dialogs.ShowMessageAsync(
+                "未找到对应的 SSH 连接",
+                $"请先为“{row.Name}”创建或关联指向同一台 Mac（{row.Host}）的 SSH 连接，RemoteFlow 将通过该 SSH 通道（含跳转主机）为 Mac 开启 P2P 跨网直连。",
+                DialogKind.Warning);
+            return;
+        }
+
+        var cloudPassword = await _dialogs.PromptPasswordAsync(
+            "开启 Mac P2P 跨网直连",
+            $"将为远程 Mac“{row.Name}”自动更新轻代理并签发独立的硬件锚定 P2P 设备令牌（保留现有 SSH 跳转连接不变，且支持 P2P 加密 UDP + XOR FEC + 无损静态补丁）。\n\n请输入当前云同步账号的登录密码以签发该 Mac 的设备令牌：",
+            confirm: false);
+        if (string.IsNullOrEmpty(cloudPassword)) return;
+
+        try
+        {
+            var (proceed, credential) = await ResolveAccelCredentialAsync(ssh);
+            if (!proceed) return;
+            using (credential)
+            {
+                var identity = await _dialogs.RunWithProgressAsync(
+                    $"开启 Mac P2P 通道：{row.Name}",
+                    $"正在经 SSH（{ssh.Name}）升级轻代理、签发设备令牌并验证协调服上线（约 15–30 秒）…",
+                    (_, ct) => _macStream.EnableP2pForVncAsync(row.Profile, ssh, cloudPassword, allowVnc: true, allowSsh: true, credential, ct));
+                row.RefreshMacStreamDisplay();
+                row.NotifyP2pIdentityChanged();
+                await RefreshAsync();
+                await RefreshOnlineP2pPeersAsync();
+                if (identity.VerifiedOnline)
+                {
+                    await _dialogs.ShowMessageAsync(
+                        "已开启 Mac 跨网 P2P 通道",
+                        $"Mac“{identity.HostName}”（设备识别码：{identity.DeviceCode}）已上线并合并归入「托管设备」！\n\n"
+                        + "• 双击自动优选：云端解锁且对端在线时走 P2P 加密 UDP（XOR FEC + 无损静态补丁）；\n"
+                        + "• 未登录云账号或 P2P 不可达时，自动无感回落至局域网 / SSH 高速隧道，不再拆成两条重复设备。",
+                        DialogKind.Info);
+                }
+                else
+                {
+                    await _dialogs.ShowMessageAsync(
+                        "已下发 Mac P2P 配置（正在上线中）",
+                        $"已为 Mac“{identity.HostName}”（设备识别码：{identity.DeviceCode}）升级轻代理并写入 P2P 配置，但 6 秒内尚未收到协调服心跳。\n\n"
+                        + "期间双击该「托管设备」会自动走局域网 / SSH 高速隧道；若持续未上线，请在 Mac 查看日志：\n~/Library/Application Support/RemoteFlow/mac-stream.log（含 [MacP2p] 诊断记录）。",
+                        DialogKind.Warning);
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "为 Mac 开启 P2P 跨网直连失败");
+            await _dialogs.ShowMessageAsync("开启 Mac P2P 失败", ex.Message, DialogKind.Error);
+        }
+    }
+
+    [RelayCommand]
+    private async Task DisableMacP2pForRowAsync(ConnectionItemViewModel? row)
+    {
+        if (_macStream is null || row is null || row.Profile.Protocol != ProtocolType.Vnc) return;
+        var ssh = FindSshProfileForMac(row.Profile);
+        if (ssh is null)
+        {
+            await _dialogs.ShowMessageAsync("未找到对应的 SSH 连接", $"未找到指向“{row.Host}”的 SSH 连接。", DialogKind.Warning);
+            return;
+        }
+
+        var ok = await _dialogs.ConfirmAsync(
+            "关闭 Mac P2P 跨网直连",
+            $"将清除远程 Mac“{row.Name}”上的 P2P 直连配置并重启轻代理（保留现有 SSH 跳转与局域网高速画面连接）。是否继续？",
+            "关闭 P2P",
+            isDanger: false);
+        if (!ok) return;
+
+        try
+        {
+            var (proceed, credential) = await ResolveAccelCredentialAsync(ssh);
+            if (!proceed) return;
+            using (credential)
+            {
+                await _dialogs.RunWithProgressAsync(
+                    $"关闭 Mac P2P 通道：{row.Name}",
+                    $"正在经 SSH（{ssh.Name}）清理远端 Mac 的 P2P 配置并重启轻代理…",
+                    async (_, ct) =>
+                    {
+                        await _macStream.DisableP2pForVncAsync(row.Profile, ssh, credential, ct);
+                        return true;
+                    });
+                row.NotifyP2pIdentityChanged();
+                RaiseViewCounts();
+                ApplyFilter();
+                _ = RefreshOnlineP2pPeersAsync();
+                await _dialogs.ShowMessageAsync("已关闭 Mac P2P 通道", "已清除远程 Mac 的 P2P 跨网配置；该 Mac 仍保留在「托管设备」中，继续通过局域网 / SSH 高速隧道连接。", DialogKind.Info);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "关闭 Mac P2P 跨网直连失败");
+            await _dialogs.ShowMessageAsync("关闭失败", ex.Message, DialogKind.Error);
         }
     }
 }

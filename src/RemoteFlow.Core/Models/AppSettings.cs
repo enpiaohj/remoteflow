@@ -351,6 +351,19 @@ public sealed class AppSettings
     /// <summary>P2P 被控模式白名单与自有中继非敏感配置（中继共享密钥由安全存储独立保存）。</summary>
     public P2p.P2pSettings P2p { get; set; } = new();
 
+    // ── 高速画面（WinStream / MacStream）默认画质与全屏 HUD 记忆 ──
+    /// <summary>Windows 高速画面全局默认画质（新设备或未单独记忆过的设备生效）。</summary>
+    public WinStream.WinStreamQuality DefaultWinStreamQuality { get; set; } = WinStream.WinStreamQuality.Balanced;
+
+    /// <summary>Mac 高速画面全局默认画质（新设备或未单独记忆过的设备生效）。</summary>
+    public MacStream.MacStreamQuality DefaultMacStreamQuality { get; set; } = MacStream.MacStreamQuality.Balanced;
+
+    /// <summary>按设备（P2P 设备 ID 或连接 Profile ID）记住的最近一次高速画面画质，确保自动发现设备也能跨会话持久记忆。</summary>
+    public Dictionary<string, string> FastStreamDeviceQualities { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>全屏胶囊条是否展开实时遥测参数（延迟 / FPS / 码率），默认展开，可一键收起。</summary>
+    public bool FullScreenHudExpanded { get; set; } = true;
+
     public AppSettings Clone()
     {
         var copy = (AppSettings)MemberwiseClone();
@@ -358,6 +371,7 @@ public sealed class AppSettings
         copy.DismissedAttentionKeys = [.. DismissedAttentionKeys];
         copy.ConnectionColumnWidths = new(ConnectionColumnWidths);
         copy.LastSessionProfileIds = [.. LastSessionProfileIds];
+        copy.FastStreamDeviceQualities = new(FastStreamDeviceQualities ?? new(), StringComparer.OrdinalIgnoreCase);
         copy.Acceleration = Acceleration.Clone();
         copy.P2p = (P2p ?? new P2p.P2pSettings()).Clone();
         return copy;

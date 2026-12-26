@@ -41,6 +41,15 @@ public sealed partial class ConnectionItemViewModel
                && jump.Protocol == ProtocolType.Ssh && jump.Network.JumpConnectionId is null
             ? jump
             : null;
+        OnPropertyChanged(nameof(Jump));
+        OnPropertyChanged(nameof(UsesJump));
+        OnPropertyChanged(nameof(HasRoute));
+        OnPropertyChanged(nameof(CanConnectDirect));
+        OnPropertyChanged(nameof(IsRouteBroken));
+        OnPropertyChanged(nameof(RouteIconKey));
+        OnPropertyChanged(nameof(RouteBadge));
+        OnPropertyChanged(nameof(RouteSummary));
+        OnPropertyChanged(nameof(RouteToolTip));
     }
 
     /// <summary>设置了跳转主机但它已不可用：标记改用警告色。</summary>

@@ -207,10 +207,15 @@ public sealed class SystemInfoCollector : ISystemInfoCollector
         };
     }
 
-    private static string ClientVersion() =>
-        Assembly.GetEntryAssembly()?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
-        ?? Assembly.GetEntryAssembly()?.GetName().Version?.ToString()
-        ?? string.Empty;
+    private static string ClientVersion()
+    {
+        var raw = Assembly.GetEntryAssembly()?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+                  ?? Assembly.GetEntryAssembly()?.GetName().Version?.ToString()
+                  ?? string.Empty;
+        // 去掉 +gitsha 元数据并限制 50 字符以内，满足 AppsCloud ClientVersion 字段上限校验。
+        var clean = raw.Split('+', 2)[0];
+        return clean.Length <= 50 ? clean : clean[..50];
+    }
 
     // ── 磁盘 ────────────────────────────────────────────────────
 

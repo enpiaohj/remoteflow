@@ -524,6 +524,66 @@ public sealed class ConnectionCapabilityTests : IDisposable
         Assert.False(editor.HasNetworkSettings);
     }
 
+    [Fact]
+    public async Task HybridMacStream_inherits_auto_matched_ssh_jump_for_tunnel_and_p2p_fallback()
+    {
+        var jump = await AddJumpAsync(ProtocolType.Ssh, "jump-pass");
+
+        var macSsh = new ConnectionProfile
+        {
+            Name = "MacbookAir-SSH",
+            Host = "198.51.100.17",
+            Port = 22,
+            Protocol = ProtocolType.Ssh,
+        };
+        macSsh.Network.JumpConnectionId = jump.Id;
+        await _connections.AddAsync(macSsh, default);
+
+        // LinkedSshProfileId 为 null（自动按主机地址匹配），且绑定了 P2P 目标 ID
+        var macVnc = new ConnectionProfile
+        {
+            Name = "MacbookAir",
+            Host = "198.51.100.17",
+            Port = 5900,
+            Protocol = ProtocolType.Vnc,
+            DeviceType = DeviceType.Mac,
+        };
+        macVnc.Network.P2pTargetDeviceId = Guid.NewGuid();
+        macVnc.Vnc.MacStream.Enabled = true;
+        macVnc.Vnc.MacStream.TlsFingerprintSha256 = "deadbeef";
+        await _connections.AddAsync(macVnc, default);
+
+        var p2pFactory = new StubP2pRouteFactory();
+        var resolver = new SessionRouteResolver(_connections, _credentials, _routes, p2pFactory);
+
+        // 1. 显式 SSH 高速隧道模式：跳过 P2P，自动按 Host 继承同主机 SSH 连接的跳转主机
+        await using var tunnelRoute = await resolver.CreateAsync(macVnc, null, null, default, SessionKind.MacStreamTunnel);
+        Assert.NotNull(tunnelRoute);
+        Assert.Equal(jump.Name, tunnelRoute.JumpName);
+        Assert.Single(_routes.Created);
+
+        // 2. 默认模式：返回带经典回退工厂的 LazyP2pSessionRoute，回退时同样能打开继承的 SSH 跳转主机
+        await using var defaultRoute = await resolver.CreateAsync(macVnc, null, null, default, SessionKind.Default);
+        var lazy = Assert.IsType<RemoteFlow.Core.P2p.LazyP2pSessionRoute>(defaultRoute);
+        Assert.True(lazy.HasClassicFallback);
+        var fallback = await lazy.OpenClassicFallbackRouteAsync(default);
+        Assert.NotNull(fallback);
+        Assert.Equal(jump.Name, fallback.JumpName);
+        Assert.Equal(2, _routes.Created.Count);
+
+        // 3. 显式选择「无（不关联）」Mac SSH：不从同主机 SSH 自动继承跳转主机
+        macVnc.Vnc.MacStream.LinkedSshProfileId = RemoteFlow.Core.MacStream.MacStreamOptions.UnlinkedSshId;
+        await using var unlinkedTunnel = await resolver.CreateAsync(macVnc, null, null, default, SessionKind.MacStreamTunnel);
+        Assert.Null(unlinkedTunnel);
+    }
+
+    private sealed class StubP2pRouteFactory : RemoteFlow.Core.P2p.IP2pRouteFactory
+    {
+        public Task<ISessionRoute> CreateP2pRouteAsync(
+            Guid targetDeviceId, string targetDeviceName, string serviceName, CancellationToken ct = default)
+            => throw new InvalidOperationException("stub");
+    }
+
     // ── 辅助 ───────────────────────────────────────────────────
 
     private SessionRouteResolver Resolver() => new(_connections, _credentials, _routes);

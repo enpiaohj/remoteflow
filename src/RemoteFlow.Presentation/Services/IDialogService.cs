@@ -99,6 +99,16 @@ public interface IDialogService
     Task<string?> PromptTextAsync(string title, string label, string initialText = "")
         => Task.FromResult<string?>(null);
 
+    /// <summary>
+    /// 在执行耗时运维任务（部署 / 更新 / 接入 / 重启 / 卸载轻代理等）期间展示进度反馈窗口并支持取消；
+    /// 未实现的平台与测试替身直接执行任务体。
+    /// </summary>
+    Task<T> RunWithProgressAsync<T>(
+        string title,
+        string initialMessage,
+        Func<Action<string>, CancellationToken, Task<T>> work)
+        => work(_ => { }, CancellationToken.None);
+
     /// <summary>部署网络加速服务的单一确认对话框（含可编辑 UDP 端口）。取消返回 null。</summary>
     Task<int?> ConfirmDeployAccelerationAsync(string title, string message, int defaultPort, string confirmText = "部署并启动")
         => Task.FromResult<int?>(null);
@@ -126,6 +136,10 @@ public interface IDialogService
 
     /// <summary>虚拟机快照管理对话框，关闭后返回。未实现的平台为空操作。</summary>
     Task ShowVmwareSnapshotsAsync(VmwareSnapshotManagerViewModel manager) => Task.CompletedTask;
+
+    /// <summary>打开「启用高速画面」统一配置对话框。取消返回 null。</summary>
+    Task<MacStreamSetupResult?> PromptMacStreamSetupAsync(MacStreamSetupPrompt prompt)
+        => Task.FromResult<MacStreamSetupResult?>(null);
 
     /// <summary>
     /// 打开统一「测试连接」对话框：对 <paramref name="profile"/> 自动执行
@@ -179,6 +193,28 @@ public sealed record TagEditorResult(
 
 /// <summary>导入网络代理节点对话框的返回结果。</summary>
 public sealed record ImportProxyNodeResult(string ShareUri, bool StartImmediately);
+
+/// <summary>「启用 Mac 高速画面」配置对话框的输入上下文。</summary>
+public sealed record MacStreamSetupPrompt(
+    string ConnectionName,
+    string Host,
+    IReadOnlyList<MacStreamSshCandidate> SshCandidates,
+    Guid? PreselectedSshId,
+    int DefaultPort,
+    bool DefaultIncludeP2p,
+    bool IsCloudSignedIn,
+    bool IsAlreadyDeployed);
+
+/// <summary>可供选择的 SSH 管理连接项。</summary>
+public sealed record MacStreamSshCandidate(Guid Id, string Name, string Host);
+
+/// <summary>「启用 Mac 高速画面」配置对话框的返回结果。</summary>
+public sealed record MacStreamSetupResult(
+    Guid SshProfileId,
+    int Port,
+    bool IncludeP2p,
+    bool ForceDeployOrUpdate,
+    string? CloudPassword);
 
 /// <summary>
 /// 凭据编辑结果。

@@ -7,6 +7,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Extensions.Logging;
 using RemoteFlow.App.Services;
+using RemoteFlow.Infrastructure.Windows.WinStream;
 using RemoteFlow.Presentation.ViewModels;
 using RemoteFlow.Core.Models;
 using RemoteFlow.Core.Sessions;
@@ -35,6 +36,9 @@ public sealed partial class RdpSessionView : ContentControl, IDisposable
     private readonly ILogger<RdpSessionView> _logger;
     private readonly WindowsFormsHost _host;
     private readonly DispatcherTimer _resizeTimer;
+    private readonly Win32RawInputCapture _rdpEscapeHook = new();
+    private HwndSource? _rdpHwndSource;
+    private Window? _rdpHostWindow;
 
     private CancellationTokenSource? _connectCts;
     private bool _connectStarted;
@@ -69,7 +73,90 @@ public sealed partial class RdpSessionView : ContentControl, IDisposable
         IsVisibleChanged += OnIsVisibleChanged;
 
         _viewModel.ActionRequested += OnActionRequested;
+        _viewModel.GameMouseModeRequested += OnRdpGameMouseModeRequested;
+        _rdpEscapeHook.UnlockedBySafety += OnRdpEscapeUnlocked;
         _session.StateChanged += OnSessionStateChanged;
+    }
+
+    private void OnRdpEscapeUnlocked(string reason)
+        => Dispatcher.BeginInvoke(ReleaseRdpGameMouseMode);
+
+    private IntPtr RdpWndProcHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (_rdpEscapeHook.ProcessWindowMessage(msg, wParam, lParam))
+            handled = true;
+        return IntPtr.Zero;
+    }
+
+    private void AttachRdpEscapeHook()
+    {
+        var win = Window.GetWindow(this);
+        if (win is null || ReferenceEquals(win, _rdpHostWindow)) return;
+        DetachRdpEscapeHook();
+
+        _rdpHostWindow = win;
+        _rdpHostWindow.Deactivated += OnRdpHostDeactivated;
+        _rdpHwndSource = PresentationSource.FromVisual(win) as HwndSource;
+        if (_rdpHwndSource is not null)
+        {
+            _rdpHwndSource.AddHook(RdpWndProcHook);
+            _rdpEscapeHook.AttachWindow(_rdpHwndSource.Handle);
+        }
+    }
+
+    private void DetachRdpEscapeHook()
+    {
+        if (_rdpHwndSource is not null)
+        {
+            _rdpHwndSource.RemoveHook(RdpWndProcHook);
+            _rdpHwndSource = null;
+        }
+        if (_rdpHostWindow is not null)
+        {
+            _rdpHostWindow.Deactivated -= OnRdpHostDeactivated;
+            _rdpHostWindow = null;
+        }
+        _rdpEscapeHook.DetachWindow();
+    }
+
+    private void OnRdpGameMouseModeRequested(bool enable)
+    {
+        if (_disposed) return;
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(() => OnRdpGameMouseModeRequested(enable));
+            return;
+        }
+
+        if (enable && _session.State == ConnectionState.Connected && IsVisible)
+        {
+            AttachRdpEscapeHook();
+            // 用 RIDEV_INPUTSINK 硬件键盘监听保证即便 mstscax 抢占焦点，Ctrl+Alt+G / Win / Alt+Tab 仍 100% 强制退出。
+            _rdpEscapeHook.EnterKeyboardEscapeOnly();
+            _session.TrySetRelativeMouseMode(true);
+            var tl = _host.PointToScreen(new Point(0, 0));
+            var br = _host.PointToScreen(new Point(_host.ActualWidth, _host.ActualHeight));
+            var rect = new ClipRect { Left = (int)tl.X, Top = (int)tl.Y, Right = (int)br.X, Bottom = (int)br.Y };
+            if (rect.Right > rect.Left && rect.Bottom > rect.Top)
+            {
+                ClipCursor(ref rect);
+            }
+            _viewModel.SetGameMouseModeVisual(true);
+        }
+        else
+        {
+            ReleaseRdpGameMouseMode();
+        }
+    }
+
+    private void OnRdpHostDeactivated(object? sender, EventArgs e) => ReleaseRdpGameMouseMode();
+
+    private void ReleaseRdpGameMouseMode()
+    {
+        _rdpEscapeHook.ExitGameMode(null);
+        try { ClipCursor(IntPtr.Zero); } catch { }
+        _session.TrySetRelativeMouseMode(false);
+        _viewModel.SetGameMouseModeVisual(false);
     }
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
@@ -103,6 +190,10 @@ public sealed partial class RdpSessionView : ContentControl, IDisposable
         if (IsVisible)
         {
             ScheduleDisplayUpdate();
+        }
+        else
+        {
+            ReleaseRdpGameMouseMode();
         }
     }
 
@@ -437,7 +528,12 @@ public sealed partial class RdpSessionView : ContentControl, IDisposable
         SizeChanged -= OnSizeChanged;
         IsVisibleChanged -= OnIsVisibleChanged;
         _viewModel.ActionRequested -= OnActionRequested;
+        _viewModel.GameMouseModeRequested -= OnRdpGameMouseModeRequested;
+        _rdpEscapeHook.UnlockedBySafety -= OnRdpEscapeUnlocked;
         _session.StateChanged -= OnSessionStateChanged;
+        ReleaseRdpGameMouseMode();
+        DetachRdpEscapeHook();
+        _rdpEscapeHook.Dispose();
         if (ThemeService.Instance is { } theme)
         {
             theme.AppearanceChanged -= OnAppearanceChanged;
@@ -517,4 +613,13 @@ public sealed partial class RdpSessionView : ContentControl, IDisposable
 
     [LibraryImport("user32.dll")]
     private static partial nint GetFocus();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool ClipCursor(ref ClipRect lpRect);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool ClipCursor(IntPtr lpRect);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ClipRect { public int Left, Top, Right, Bottom; }
 }

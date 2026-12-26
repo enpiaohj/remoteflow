@@ -149,9 +149,11 @@ public partial class SessionHostView : UserControl
     private double _dragStartH;
 
     private ContextMenu? _pillContextMenu;
+    private ContextMenu? _pillSubMenu;
 
     private bool IsToolbarMenuOpen => _sessionMenu is { IsOpen: true }
-        || _pillContextMenu is { IsOpen: true };
+        || _pillContextMenu is { IsOpen: true }
+        || _pillSubMenu is { IsOpen: true };
 
     /// <summary>会话切换下拉菜单（代码构建，独立 HWND，可盖在 airspace 之上）。</summary>
     private ContextMenu? _sessionMenu;
@@ -389,40 +391,90 @@ public partial class SessionHostView : UserControl
         }
     }
 
-    /// <summary>按协议显示悬浮药丸的工具分组（标题栏工具条由 SessionToolsBar 自行处理）。</summary>
+    /// <summary>按协议显示悬浮药丸的工具分组（高速画面统一走 StreamToolsPill，与常规工具条 100% 对称）。</summary>
     private void ShowToolsFor(ProtocolType protocol)
     {
-        var rdp = protocol == ProtocolType.Rdp ? Visibility.Visible : Visibility.Collapsed;
-        var ssh = protocol == ProtocolType.Ssh ? Visibility.Visible : Visibility.Collapsed;
-        var vnc = protocol == ProtocolType.Vnc ? Visibility.Visible : Visibility.Collapsed;
-
-        RdpToolsPill.Visibility = rdp;
-        SshToolsPill.Visibility = ssh;
-        VncToolsPill.Visibility = vnc;
+        var isFast = _tab?.IsFastStream == true;
+        StreamToolsPill.Visibility = isFast ? Visibility.Visible : Visibility.Collapsed;
+        RdpToolsPill.Visibility = !isFast && protocol == ProtocolType.Rdp ? Visibility.Visible : Visibility.Collapsed;
+        SshToolsPill.Visibility = !isFast && protocol == ProtocolType.Ssh ? Visibility.Visible : Visibility.Collapsed;
+        VncToolsPill.Visibility = !isFast && protocol == ProtocolType.Vnc ? Visibility.Visible : Visibility.Collapsed;
     }
 
     // ── 全屏 <-> 非全屏 ──────────────────────────────────────────
 
+    private void OpenPillSubMenu(Button button, ContextMenu menu)
+    {
+        if (_pillSubMenu is not null)
+        {
+            _pillSubMenu.Closed -= OnPillSubMenuClosed;
+            _pillSubMenu.IsOpen = false;
+        }
+
+        _pillSubMenu = menu;
+        menu.PlacementTarget = button;
+        menu.Placement = PlacementMode.Bottom;
+        menu.Closed += OnPillSubMenuClosed;
+        _autoHideTimer.Stop();
+        menu.IsOpen = true;
+    }
+
+    private void OnPillSubMenuClosed(object? sender, RoutedEventArgs e)
+    {
+        if (sender is ContextMenu menu)
+        {
+            menu.Closed -= OnPillSubMenuClosed;
+            if (ReferenceEquals(_pillSubMenu, menu))
+                _pillSubMenu = null;
+        }
+
+        if (IsLoaded && IsVisible && IsScreenFullTier)
+            ScheduleAutoHide(ResolveHideDelay());
+    }
+
+    private void OnPillStreamQualityClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button button || _tab is null) return;
+        if (_tab.IsWinStream)
+            OpenPillSubMenu(button, SessionToolsBar.BuildWinStreamQualityMenu(_tab));
+        else if (_tab.IsMacStream)
+            OpenPillSubMenu(button, SessionToolsBar.BuildMacQualityMenu(_tab));
+    }
+
+    private void OnPillStreamScaleClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button button || _tab is null) return;
+        OpenPillSubMenu(button, SessionToolsBar.BuildStreamScaleMenu(_tab));
+    }
+
+    private void OnPillMacCtrlToCmdClick(object sender, RoutedEventArgs e)
+    {
+        if (_tab is { IsMacStream: true } tab)
+            tab.ToggleMacCtrlToCmd();
+    }
+
+    private void OnPillStreamMoreClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button button || _tab is null) return;
+        var menu = new ContextMenu();
+        foreach (var item in SessionToolsBar.BuildMoreItems("Stream", _tab))
+            menu.Items.Add(item);
+        OpenPillSubMenu(button, menu);
+    }
+
     private void OnPillMacQualityClick(object sender, RoutedEventArgs e)
     {
         if (sender is not Button button || _tab is not { IsMacStream: true } tab) return;
-        var menu = SessionToolsBar.BuildMacQualityMenu(tab);
-        menu.PlacementTarget = button;
-        menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
-        menu.IsOpen = true;
+        OpenPillSubMenu(button, SessionToolsBar.BuildMacQualityMenu(tab));
     }
 
     private void OnPillMacMoreClick(object sender, RoutedEventArgs e)
     {
         if (sender is not Button button || _tab is not { IsMacStream: true } tab) return;
-        var menu = new ContextMenu
-        {
-            PlacementTarget = button,
-            Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom,
-        };
+        var menu = new ContextMenu();
         foreach (var item in SessionToolsBar.BuildMoreItems("Vnc", tab))
             menu.Items.Add(item);
-        menu.IsOpen = true;
+        OpenPillSubMenu(button, menu);
     }
 
     private void OnMainViewModelChanged(object? sender, PropertyChangedEventArgs e)
@@ -1006,6 +1058,11 @@ public partial class SessionHostView : UserControl
         if (_pillContextMenu is not null)
         {
             _pillContextMenu.IsOpen = false;
+        }
+
+        if (_pillSubMenu is not null)
+        {
+            _pillSubMenu.IsOpen = false;
         }
     }
 

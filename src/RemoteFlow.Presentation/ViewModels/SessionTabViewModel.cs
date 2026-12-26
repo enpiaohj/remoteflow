@@ -60,7 +60,10 @@ public sealed partial class SessionTabViewModel : WorkspaceTabViewModel, IDispos
         InitializePowerActions(dialogs, logger);
 
         // 同一主机可能同时开着远程桌面与 PowerShell，标题要能分清。
-        Title = session.Kind == SessionKind.PowerShell ? $"{session.Profile.Name} · PowerShell" : session.Profile.Name;
+        var cleanName = session.Profile.Network.P2pTargetDeviceId is not null
+            ? Core.P2p.P2pPeerDeduplicator.NormalizeDeviceName(session.Profile.Name)
+            : session.Profile.Name;
+        Title = session.Kind == SessionKind.PowerShell ? $"{cleanName} · PowerShell" : cleanName;
         Icon = ToolProtocol switch
         {
             ProtocolType.Rdp => "\uE7F4",
@@ -96,13 +99,21 @@ public sealed partial class SessionTabViewModel : WorkspaceTabViewModel, IDispos
 
         UpdateStateDisplay(session.State, session.ErrorCode, session.ErrorMessage);
 
-        // VNC 会话打开时按该连接记住的档位初始化（RDP 不读此项）。
-        if (Protocol == ProtocolType.Vnc)
+        // VNC / 高速画面缩放初始化（Windows 与 Mac 高速画面统一对齐）：
+        // • 默认等比适应（FitToWindow），配合高 DPI WebGL2 CAS 锐化零滚条且清晰；用户切到 1:1 / 拉伸时保留偏好。
+        if (IsWinStream || IsMacStream)
+        {
+            VncScale = Session.Profile.Vnc.ScaleMode is VncScaleMode.FitToWindow or VncScaleMode.Fill or VncScaleMode.Original
+                ? Session.Profile.Vnc.ScaleMode
+                : VncScaleMode.FitToWindow;
+        }
+        else if (Protocol == ProtocolType.Vnc)
         {
             VncScale = Session.Profile.Vnc.ScaleMode;
         }
 
         InitializeMacStreamState();
+        InitializeWinStreamState();
     }
 
     public IRemoteSession Session { get; }
@@ -276,6 +287,11 @@ public sealed partial class SessionTabViewModel : WorkspaceTabViewModel, IDispos
 
     public ConnectionProfile Profile => Session.Profile;
 
+    /// <summary>会话连接中遮罩与全屏状态条展示的目标地址：P2P 直连设备展示 9 位识别码，常规主机展示 IP/域名。</summary>
+    public string TargetAddressDisplay => Profile.Network.P2pTargetDeviceId is { } pid
+        ? Core.P2p.HardwareDeviceIdentity.FormatDeviceCode(pid)
+        : Profile.Host;
+
     // ── 标签头：主机设备图标（与列表 / 详情 / 首页同一套规则），协议与状态进悬停提示 ──
 
     private DeviceTypeInfo DeviceVisual => DeviceTypeCatalog.Resolve(Profile.DeviceType)
@@ -287,29 +303,42 @@ public sealed partial class SessionTabViewModel : WorkspaceTabViewModel, IDispos
     /// <summary>设备类型配色资源键。</summary>
     public string DeviceBrushKey => DeviceVisual.AccentBrushKey;
 
-    public string ProtocolName => Session.Kind == SessionKind.PowerShell ? "PowerShell" : IsVmwareConsole ? "VMware 控制台" : Protocol switch
-    {
-        ProtocolType.Rdp => "RDP",
-        ProtocolType.Ssh => "SSH",
-        _ => "VNC"
-    };
+    public string ProtocolName => Session.Kind == SessionKind.PowerShell ? "PowerShell"
+        : Session.Kind == SessionKind.WinStreamTunnel ? "Windows 高速隧道"
+        : Session.Kind == SessionKind.MacStreamTunnel ? "Mac 高速隧道"
+        : (IsWinStream || (IsMacStream && Profile.Network.P2pTargetDeviceId is not null)) ? "点对点高速直连"
+        : IsMacStream ? "Mac 高速画面"
+        : IsVmwareConsole ? "VMware 控制台"
+        : Protocol switch
+        {
+            ProtocolType.Rdp => "RDP",
+            ProtocolType.Ssh => "SSH",
+            _ => "VNC"
+        };
 
     /// <summary>本次连接实际使用的账号，仅含用户名 / 域，不持有解析后的凭据。</summary>
     public string AccountDisplay { get; }
 
     /// <summary>标签上显示的名字。类型由前面的标记区分，不再拼在名字后面（会被截断）。</summary>
-    public string TabTitle => Profile.Name;
+    public string TabTitle => Profile.Network.P2pTargetDeviceId is not null
+        ? Core.P2p.P2pPeerDeduplicator.NormalizeDeviceName(Profile.Name)
+        : Profile.Name;
 
     /// <summary>标签最前面的类型标记：短、定宽，名字再长也不会被挤掉。</summary>
-    public string KindBadge => Session.Kind == SessionKind.PowerShell ? "PS" : IsVmwareConsole ? "VM" : Protocol switch
-    {
-        ProtocolType.Rdp => "RDP",
-        ProtocolType.Ssh => "SSH",
-        _ => "VNC"
-    };
+    public string KindBadge => Session.Kind == SessionKind.PowerShell ? "PS"
+        : IsWinStream ? "高速"
+        : IsMacStream ? "高速"
+        : IsVmwareConsole ? "VM"
+        : Protocol switch
+        {
+            ProtocolType.Rdp => "RDP",
+            ProtocolType.Ssh => "SSH",
+            _ => "VNC"
+        };
 
     /// <summary>类型标记里的立体图标，与连接列表的协议图标一致。</summary>
     public string KindIconKey => Session.Kind == SessionKind.PowerShell ? "ProtocolIcon.PowerShell"
+        : (IsWinStream || Profile.Network.P2pTargetDeviceId is not null) ? "ResourceIcon.Direct"
         : IsVmwareConsole ? "DeviceIcon.VirtualMachine"
         : Protocol switch
         {
@@ -318,15 +347,17 @@ public sealed partial class SessionTabViewModel : WorkspaceTabViewModel, IDispos
             _ => "ProtocolIcon.Vnc"
         };
 
-    public string KindBrushKey => Session.Kind == SessionKind.PowerShell ? "Protocol.PowerShell" : Protocol switch
-    {
-        ProtocolType.Rdp => "Protocol.Rdp",
-        ProtocolType.Ssh => "Protocol.Ssh",
-        _ => "Protocol.Vnc"
-    };
+    public string KindBrushKey => Session.Kind == SessionKind.PowerShell ? "Protocol.PowerShell"
+        : (IsWinStream || IsMacStream) ? "Status.Success"
+        : Protocol switch
+        {
+            ProtocolType.Rdp => "Protocol.Rdp",
+            ProtocolType.Ssh => "Protocol.Ssh",
+            _ => "Protocol.Vnc"
+        };
 
-    /// <summary>会话选择器第二行：主机 · 协议。</summary>
-    public string TabHostLine => $"{Profile.Host} · {ProtocolName}";
+    /// <summary>会话选择器第二行：地址/识别码 · 协议。</summary>
+    public string TabHostLine => $"{TargetAddressDisplay} · {ProtocolName}";
 
     /// <summary>所有会话入口共用的悬停详情，账号来自本次连接而非 Profile 的凭据绑定。</summary>
     /// <summary>连接路径说明；直接连接为 null。</summary>
@@ -341,15 +372,24 @@ public sealed partial class SessionTabViewModel : WorkspaceTabViewModel, IDispos
     public string RouteBadge => !HasRoute ? string.Empty
         : Profile.Network.JumpConnectionId is not null ? "跳转" : "网关";
 
-    public string TabToolTip => $"名称：{Title}\n协议：{ProtocolName}\n主机：{HostPortLine}"
-        + (RouteDescription is null ? string.Empty : $"\n连接路径：{RouteDescription}")
-        + $"\n账号：{AccountDisplay}\n状态：{StateText}";
+    public string TabToolTip => IsFastStream
+        ? $"名称：{Title}\n协议：{ProtocolName}\n{HostLabelText}：{HostPortLine}"
+          + (RouteDescription is null ? string.Empty : $"\n连接路径：{RouteDescription}")
+          + $"\n状态：{StateText}"
+        : $"名称：{Title}\n协议：{ProtocolName}\n主机：{HostPortLine}"
+          + (RouteDescription is null ? string.Empty : $"\n连接路径：{RouteDescription}")
+          + $"\n账号：{AccountDisplay}\n状态：{StateText}";
 
     /// <summary>连接质量详情状态（Flyout 绑定源）。</summary>
     public SessionQualityState Quality { get; }
 
-    /// <summary>Host:Port 摘要，供 Flyout 头部展示。</summary>
-    public string HostPortLine => Session.Kind == SessionKind.PowerShell ? Profile.Host : $"{Profile.Host}:{Profile.Port}";
+    /// <summary>Flyout 目标地址行标签：直连设备显示「设备识别码」，常规主机显示「主机」。</summary>
+    public string HostLabelText => Profile.Network.P2pTargetDeviceId is not null ? "设备识别码" : "主机";
+
+    /// <summary>目标地址摘要：P2P 直连设备展示 9 位识别码（绝不暴露 127.0.0.1:3389），常规主机展示 Host:Port。</summary>
+    public string HostPortLine => Profile.Network.P2pTargetDeviceId is { } pid
+        ? Core.P2p.HardwareDeviceIdentity.FormatDeviceCode(pid)
+        : (Session.Kind == SessionKind.PowerShell ? Profile.Host : $"{Profile.Host}:{Profile.Port}");
 
     // ── Flyout 头部（统一连接状态，叠加「网络波动」派生）───────────
 
@@ -432,14 +472,25 @@ public sealed partial class SessionTabViewModel : WorkspaceTabViewModel, IDispos
 
     /// <summary>VNC 缩放模式（VNC 专用三态；RDP 仍用 ScaleToFit bool）。</summary>
     [ObservableProperty]
-    private VncScaleMode _vncScale = VncScaleMode.FitToWindow;
+    private VncScaleMode _vncScale = VncScaleMode.Original;
 
-    /// <summary>VNC 缩放按钮 ToolTip，随档位变化。</summary>
+    /// <summary>是否为任意高速画面会话（Windows 高速画面 或 Mac 高速画面）。</summary>
+    public bool IsFastStream => IsWinStream || IsMacStream;
+
+    /// <summary>VNC / 高速画面缩放按钮文案，随档位变化。</summary>
     public string VncScalingLabel => VncScale switch
     {
         VncScaleMode.Fill => "拉伸铺满",
         VncScaleMode.Original => "1:1 原始",
         _ => "等比适应"
+    };
+
+    /// <summary>全屏药丸与紧凑标题栏使用的简短缩放标签。</summary>
+    public string VncScalingShortLabel => VncScale switch
+    {
+        VncScaleMode.Fill => "铺满",
+        VncScaleMode.Original => "1:1",
+        _ => "等比"
     };
 
     /// <summary>是否为 VMware 虚拟机控制台（工具条据此显示「分辨率」按钮）。</summary>
@@ -506,18 +557,28 @@ public sealed partial class SessionTabViewModel : WorkspaceTabViewModel, IDispos
         ActionRequested?.Invoke(this, SessionAction.ToggleScaling);
     }
 
-    /// <summary>VNC 缩放三档循环：等比适应 → 拉伸铺满 → 1:1 → 等比适应。</summary>
+    /// <summary>直接切换并记住缩放模式（供统一下拉菜单及播放器溢出提示按钮调用）。</summary>
+    public void SetVncScale(VncScaleMode mode)
+    {
+        if (VncScale == mode) return;
+        VncScale = mode;
+        Session.Profile.Vnc.ScaleMode = mode;
+        OnPropertyChanged(nameof(VncScalingLabel));
+        OnPropertyChanged(nameof(VncScalingShortLabel));
+        ActionRequested?.Invoke(this, SessionAction.ToggleScaling);
+    }
+
+    /// <summary>缩放三档循环：1:1 原始 → 等比适应 → 拉伸铺满 → 1:1 原始。</summary>
     [RelayCommand]
     private void CycleVncScaling()
     {
-        VncScale = VncScale switch
+        var next = VncScale switch
         {
+            VncScaleMode.Original => VncScaleMode.FitToWindow,
             VncScaleMode.FitToWindow => VncScaleMode.Fill,
-            VncScaleMode.Fill => VncScaleMode.Original,
-            _ => VncScaleMode.FitToWindow
+            _ => VncScaleMode.Original
         };
-        OnPropertyChanged(nameof(VncScalingLabel));
-        ActionRequested?.Invoke(this, SessionAction.ToggleScaling);
+        SetVncScale(next);
     }
 
     /// <summary>VMware 控制台分辨率档位循环：自适应 → 1280×720 → 1024×768 → 800×600 → 保持不变。</summary>

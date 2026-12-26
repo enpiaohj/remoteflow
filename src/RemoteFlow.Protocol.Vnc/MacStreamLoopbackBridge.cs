@@ -19,11 +19,13 @@ internal sealed class MacStreamLoopbackBridge : IAsyncDisposable
     private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
     private readonly string _nonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
     private readonly CancellationTokenSource _cts = new();
-    private readonly Channel<byte[]> _outbound = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(8)
+    // 注意：必须用 Wait 模式配合 TryWrite——DropWrite 模式下队满时 TryWrite 仍返回 true，下方丢帧检测会失效。
+    // 容量控制在 3 帧（而非 8 帧），避免短暂渲染抖动后积压 100ms+ 陈旧帧造成持续跟手延迟。
+    private readonly Channel<byte[]> _outbound = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(3)
     {
         SingleReader = true,
         SingleWriter = false,
-        FullMode = BoundedChannelFullMode.DropWrite,
+        FullMode = BoundedChannelFullMode.Wait,
     });
 
     private Task? _acceptLoop;
@@ -32,6 +34,8 @@ internal sealed class MacStreamLoopbackBridge : IAsyncDisposable
     private Action? _onClientConnected;
     private Func<string, Task>? _onControlText;
     private Action? _onFrameDropped;
+    private readonly object _keyCacheLock = new();
+    private byte[]? _cachedKeyFrame;
 
     public int Port { get; private set; }
     public string WebSocketUrl => $"ws://127.0.0.1:{Port}/{_nonce}";
@@ -51,10 +55,17 @@ internal sealed class MacStreamLoopbackBridge : IAsyncDisposable
 
     public void EnqueueVideoFrame(bool isKeyFrame, long timestampUs, ReadOnlySpan<byte> annexB, bool isHevc = false)
     {
-        if (!_clientConnected || annexB.Length == 0) return;
+        if (annexB.Length == 0) return;
+
+        var buf = new byte[9 + annexB.Length];
+        buf[0] = (byte)((isKeyFrame ? 1 : 0) | (isHevc ? 2 : 0));
+        System.Buffers.Binary.BinaryPrimitives.WriteInt64BigEndian(buf.AsSpan(1, 8), timestampUs);
+        annexB.CopyTo(buf.AsSpan(9));
 
         if (isKeyFrame)
         {
+            // 缓存最近关键帧：WebView2 回环 WebSocket 可能晚于首帧到达数百毫秒，连接建立时立即重放，实现秒开首帧。
+            lock (_keyCacheLock) _cachedKeyFrame = buf;
             _dropUntilKey = false;
         }
         else if (_dropUntilKey)
@@ -62,14 +73,13 @@ internal sealed class MacStreamLoopbackBridge : IAsyncDisposable
             return;
         }
 
-        var buf = new byte[9 + annexB.Length];
-        buf[0] = (byte)((isKeyFrame ? 1 : 0) | (isHevc ? 2 : 0));
-        System.Buffers.Binary.BinaryPrimitives.WriteInt64BigEndian(buf.AsSpan(1, 8), timestampUs);
-        annexB.CopyTo(buf.AsSpan(9));
+        if (!_clientConnected) return;
+
         if (!_outbound.Writer.TryWrite(buf))
         {
-            // 队列满时绝不丢弃单个 P 帧后继续送后续孤立 P 帧，直接请求新关键帧以保护硬件解码器。
-            if (!isKeyFrame) _dropUntilKey = true;
+            // 队列满（Wait 模式 TryWrite 返回 false）：无论丢的是 P 帧还是关键帧，都进入等关键帧状态并请求新关键帧，
+            // 绝不让解码器收到依赖缺失参考帧的后续 P 帧。
+            _dropUntilKey = true;
             _onFrameDropped?.Invoke();
         }
     }
@@ -137,6 +147,12 @@ internal sealed class MacStreamLoopbackBridge : IAsyncDisposable
 
                 using var ws = WebSocket.CreateFromStream(stream, isServer: true, subProtocol: null, keepAliveInterval: TimeSpan.FromSeconds(15));
                 _clientConnected = true;
+                byte[]? cachedKey;
+                lock (_keyCacheLock) cachedKey = _cachedKeyFrame;
+                if (cachedKey is not null)
+                {
+                    await ws.SendAsync(cachedKey, WebSocketMessageType.Binary, endOfMessage: true, ct).ConfigureAwait(false);
+                }
                 _onClientConnected?.Invoke();
 
                 // 边发送视频帧边直接消费来自 Web Worker 的低延迟控制帧（绕过 WPF UI 线程）。

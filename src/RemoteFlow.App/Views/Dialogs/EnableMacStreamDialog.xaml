@@ -1,0 +1,185 @@
+<Window x:Class="RemoteFlow.App.Views.Dialogs.EnableMacStreamDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        ResizeMode="NoResize"
+        ShowInTaskbar="False"
+        SizeToContent="Height"
+        Width="480"
+        WindowStartupLocation="CenterOwner"
+        FontFamily="{StaticResource UiFont}"
+        UseLayoutRounding="True"
+        TextElement.Foreground="{DynamicResource Text.Primary}">
+
+    <Border Background="{DynamicResource Bg.Layer}"
+            BorderBrush="{DynamicResource Stroke.Default}"
+            BorderThickness="1"
+            CornerRadius="12"
+            Margin="16">
+        <Border.Effect>
+            <DropShadowEffect BlurRadius="24" ShadowDepth="6" Opacity="0.24" Direction="270" />
+        </Border.Effect>
+
+        <StackPanel>
+            <StackPanel Margin="28,24,28,0">
+                <!-- 标题栏 -->
+                <StackPanel Orientation="Horizontal">
+                    <Border Width="28" Height="28" CornerRadius="6"
+                            Background="{DynamicResource Bg.Subtle}"
+                            BorderBrush="{DynamicResource Stroke.Subtle}"
+                            BorderThickness="1"
+                            VerticalAlignment="Center">
+                        <Path Style="{StaticResource UiIcon}"
+                              Data="{StaticResource Ui.FastStream}"
+                              Width="14" Height="14"
+                              Fill="{DynamicResource Brand.Default}"
+                              HorizontalAlignment="Center"
+                              VerticalAlignment="Center" />
+                    </Border>
+                    <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
+                        <TextBlock Text="启用高速画面"
+                                   Style="{StaticResource Text.SectionTitle}"
+                                   Foreground="{DynamicResource Text.Primary}" />
+                        <TextBlock x:Name="SubtitleText"
+                                   Style="{StaticResource Text.Caption}"
+                                   Foreground="{DynamicResource Text.Secondary}"
+                                   Margin="0,2,0,0" />
+                    </StackPanel>
+                </StackPanel>
+
+                <!-- SSH 管理连接与代理端口 -->
+                <Grid Margin="0,20,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="12" />
+                        <ColumnDefinition Width="104" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0">
+                        <TextBlock Text="SSH 管理连接"
+                                   Style="{StaticResource Text.Caption}"
+                                   Foreground="{DynamicResource Text.Secondary}"
+                                   Margin="0,0,0,6" />
+                        <ComboBox x:Name="SshCombo"
+                                  Style="{StaticResource Input.ComboBox}"
+                                  DisplayMemberPath="Display"
+                                  AutomationProperties.Name="SSH 管理连接" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="2">
+                        <TextBlock Text="代理端口"
+                                   Style="{StaticResource Text.Caption}"
+                                   Foreground="{DynamicResource Text.Secondary}"
+                                   Margin="0,0,0,6" />
+                        <TextBox x:Name="PortInput"
+                                 Style="{StaticResource Input.TextBox}"
+                                 Text="15900"
+                                 AutomationProperties.Name="代理端口" />
+                    </StackPanel>
+                </Grid>
+
+                <!-- 连接模式选择 -->
+                <TextBlock Text="连接模式"
+                           Style="{StaticResource Text.Caption}"
+                           Foreground="{DynamicResource Text.Secondary}"
+                           Margin="0,18,0,8" />
+
+                <Border Background="{DynamicResource Bg.Subtle}"
+                        BorderBrush="{DynamicResource Stroke.Subtle}"
+                        BorderThickness="1"
+                        CornerRadius="8"
+                        Padding="14,12">
+                    <StackPanel>
+                        <RadioButton x:Name="LanOnlyRadio"
+                                     GroupName="MacStreamMode"
+                                     Foreground="{DynamicResource Text.Primary}"
+                                     Checked="OnModeChanged"
+                                     Cursor="Hand">
+                            <StackPanel Margin="4,0,0,0">
+                                <TextBlock Text="局域网或 SSH 隧道"
+                                           FontSize="13" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Text.Primary}" />
+                                <TextBlock Text="无需云账号，自动同步已有代理或部署新代理。"
+                                           Style="{StaticResource Text.Caption}"
+                                           Foreground="{DynamicResource Text.Secondary}"
+                                           Margin="0,2,0,0" />
+                            </StackPanel>
+                        </RadioButton>
+
+                        <Border Height="1" Background="{DynamicResource Stroke.Subtle}" Margin="0,10" />
+
+                        <RadioButton x:Name="P2pRadio"
+                                     GroupName="MacStreamMode"
+                                     Foreground="{DynamicResource Text.Primary}"
+                                     Checked="OnModeChanged"
+                                     Cursor="Hand">
+                            <StackPanel Margin="4,0,0,0">
+                                <TextBlock Text="包含对等直连 (P2P)"
+                                           FontSize="13" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Text.Primary}" />
+                                <TextBlock Text="自动更新代理并注册托管设备，支持跨网穿透与自动回落。"
+                                           Style="{StaticResource Text.Caption}"
+                                           Foreground="{DynamicResource Text.Secondary}"
+                                           Margin="0,2,0,0" />
+                            </StackPanel>
+                        </RadioButton>
+
+                        <!-- 云账号密码（仅 P2P 模式展开） -->
+                        <StackPanel x:Name="CloudPasswordPanel" Margin="22,10,0,0" Visibility="Collapsed">
+                            <TextBlock Text="云账号密码"
+                                       Style="{StaticResource Text.Caption}"
+                                       Foreground="{DynamicResource Text.Secondary}"
+                                       Margin="0,0,0,6" />
+                            <PasswordBox x:Name="CloudPasswordInput"
+                                         Style="{StaticResource Input.PasswordBox}"
+                                         AutomationProperties.Name="云账号密码" />
+                            <TextBlock x:Name="CloudHintText"
+                                       Text="用于签发此设备的 P2P 访问令牌，密码不会本地保存。"
+                                       Style="{StaticResource Text.Caption}"
+                                       Foreground="{DynamicResource Text.Tertiary}"
+                                       Margin="0,4,0,0" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- 自动检测策略与强制重装选项 -->
+                <CheckBox x:Name="ForceDeployCheck"
+                          Margin="0,14,0,0"
+                          Foreground="{DynamicResource Text.Primary}"
+                          Cursor="Hand">
+                    <TextBlock Text="强制重新部署最新版本（重新授权系统权限）"
+                               Style="{StaticResource Text.Caption}"
+                               Foreground="{DynamicResource Text.Secondary}" />
+                </CheckBox>
+
+                <TextBlock x:Name="ErrorText"
+                           Style="{StaticResource Text.Caption}"
+                           Foreground="{DynamicResource Status.Danger}"
+                           TextWrapping="Wrap"
+                           Margin="0,10,0,0"
+                           Visibility="Collapsed" />
+            </StackPanel>
+
+            <!-- 底部操作栏（Microsoft 规范：具体动词主按钮 + 取消） -->
+            <Border Background="{DynamicResource Bg.Subtle}"
+                    CornerRadius="0,0,11,11"
+                    Margin="0,22,0,0"
+                    Padding="24,14">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button Style="{StaticResource Button.Secondary}"
+                            Foreground="{DynamicResource Text.Primary}"
+                            Content="取消"
+                            IsCancel="True"
+                            Click="OnCancelClick" />
+                    <Button x:Name="ConfirmButton"
+                            Style="{StaticResource Button.Primary}"
+                            Foreground="White"
+                            Content="启用"
+                            IsDefault="True"
+                            Margin="8,0,0,0"
+                            Click="OnConfirmClick" />
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </Border>
+</Window>

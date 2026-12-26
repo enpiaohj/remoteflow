@@ -14,6 +14,122 @@ public sealed partial class SettingsPageViewModel
 
     public bool IsP2pAvailable => _p2p is not null;
 
+    /// <summary>由 Windows 宿主注入的一键提权重启回调；macOS / 非 Windows 或已管理员运行时为 null。</summary>
+    public Func<Task>? RestartAsAdminAsync { get; set; }
+
+    /// <summary>由 Windows 宿主注入：创建 / 删除免 UAC 管理员计划任务，返回是否成功。</summary>
+    public Func<bool, Task<bool>>? SetElevatedAutoLaunchAsync { get; set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ElevatedAutoLaunchButtonText))]
+    private bool _p2pRunElevated;
+
+    public bool ShowElevatedAutoLaunch => OperatingSystem.IsWindows() && SetElevatedAutoLaunchAsync is not null;
+
+    public string ElevatedAutoLaunchButtonText => P2pRunElevated ? "关闭管理员自启" : "启用管理员自启（免 UAC）";
+
+    [RelayCommand]
+    private async Task ToggleElevatedAutoLaunchAsync()
+    {
+        if (SetElevatedAutoLaunchAsync is null) return;
+        var enable = !P2pRunElevated;
+        var ok = await SetElevatedAutoLaunchAsync(enable);
+        if (!ok)
+        {
+            await _dialogs.ShowMessageAsync(
+                enable ? "未能启用管理员自启" : "未能关闭管理员自启",
+                "需要在 Windows 的 UAC 弹窗中点「是」授权一次（创建「最高权限计划任务」）。已取消或失败。",
+                DialogKind.Warning);
+            return;
+        }
+
+        P2pRunElevated = enable;
+        await _dialogs.ShowMessageAsync(
+            enable ? "已启用管理员自启" : "已关闭管理员自启",
+            enable
+                ? "下次启动 RemoteFlow 将自动以管理员权限运行（无 UAC 弹窗），可正常远程操控管理员权限运行的游戏与窗口。现在可点「以管理员身份重启」立即生效。"
+                : "已移除管理员计划任务，下次启动恢复普通权限。",
+            DialogKind.Info);
+    }
+
+    /// <summary>由 Windows 宿主注入：查询锁屏与系统弹窗支持服务（RemoteFlowHostService）状态。</summary>
+    public Func<(bool IsInstalled, bool IsRunning)>? GetWinStreamServiceStatus { get; set; }
+
+    /// <summary>由 Windows 宿主注入：安装/启动或卸载锁屏与系统弹窗支持服务。</summary>
+    public Func<bool, Task<(bool Ok, string Message)>>? SetWinStreamServiceEnabledAsync { get; set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(WinStreamServiceStatusText))]
+    [NotifyPropertyChangedFor(nameof(WinStreamServiceButtonText))]
+    private bool _isWinStreamServiceRunning;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(WinStreamServiceStatusText))]
+    [NotifyPropertyChangedFor(nameof(WinStreamServiceButtonText))]
+    private bool _isWinStreamServiceInstalled;
+
+    public bool ShowWinStreamServiceRow => OperatingSystem.IsWindows() && SetWinStreamServiceEnabledAsync is not null;
+
+    public string WinStreamServiceButtonText => IsWinStreamServiceRunning
+        ? "卸载后台常驻服务"
+        : IsWinStreamServiceInstalled ? "启动并更新服务" : "安装后台常驻服务";
+
+    public string WinStreamServiceStatusText => IsWinStreamServiceRunning
+        ? "已启用「后台常驻被控与锁屏支持服务」（关闭主界面或开机锁屏状态下仍保持 24/7 在线直连，并支持锁屏解锁与 UAC 弹窗操作）"
+        : IsWinStreamServiceInstalled
+            ? "已安装后台常驻被控服务但当前未运行；点右侧启动即可支持关闭主界面后台在线与锁屏解锁"
+            : "未安装后台常驻被控服务（仅需授权一次管理员）：启用后无需常开 RemoteFlow 主窗口，开机锁屏与关闭主界面后仍可直接远程连接";
+
+    public void RefreshWinStreamServiceStatus()
+    {
+        if (GetWinStreamServiceStatus is null) return;
+        var (installed, running) = GetWinStreamServiceStatus();
+        IsWinStreamServiceInstalled = installed;
+        IsWinStreamServiceRunning = running;
+        OnPropertyChanged(nameof(ShowWinStreamServiceRow));
+    }
+
+    [RelayCommand]
+    private async Task ToggleWinStreamServiceAsync()
+    {
+        if (SetWinStreamServiceEnabledAsync is null || IsP2pBusy) return;
+        IsP2pBusy = true;
+        try
+        {
+            var enable = !IsWinStreamServiceRunning;
+            var (ok, message) = await SetWinStreamServiceEnabledAsync(enable);
+            if (ok)
+            {
+                _settings.P2p.SkipAutoInstallHostService = !enable;
+                Save();
+            }
+            RefreshWinStreamServiceStatus();
+            await _dialogs.ShowMessageAsync(
+                ok ? (enable ? "服务已启用" : "服务已卸载") : "操作未完成",
+                message,
+                ok ? DialogKind.Info : DialogKind.Warning);
+        }
+        finally
+        {
+            IsP2pBusy = false;
+        }
+    }
+
+    public bool IsRunningAsAdmin { get; set; }
+
+    public bool ShowRestartAsAdmin => OperatingSystem.IsWindows() && !IsRunningAsAdmin;
+
+    public string ElevationStatusText => IsRunningAsAdmin
+        ? "当前已以管理员身份运行（支持远程操控管理员权限运行的游戏与系统窗口）"
+        : "当前为普通用户权限；若被控端游戏/窗口以管理员身份运行，系统会拦截键鼠输入";
+
+    [RelayCommand]
+    private async Task RestartAsAdminCommandExecuteAsync()
+    {
+        if (RestartAsAdminAsync is not null)
+            await RestartAsAdminAsync();
+    }
+
     [ObservableProperty]
     private bool _p2pHostModeEnabled;
 
@@ -28,6 +144,9 @@ public sealed partial class SettingsPageViewModel
 
     [ObservableProperty]
     private bool _p2pAllowMacStream = true;
+
+    [ObservableProperty]
+    private bool _p2pAllowWinStream = true;
 
     [ObservableProperty]
     private string _p2pCustomStunServers = string.Empty;
@@ -74,6 +193,8 @@ public sealed partial class SettingsPageViewModel
             P2pAllowSsh = p.AllowSsh;
             P2pAllowVnc = p.AllowVnc;
             P2pAllowMacStream = p.AllowMacStream;
+            P2pAllowWinStream = p.AllowWinStream;
+            P2pRunElevated = p.RunElevated;
             P2pCustomStunServers = p.CustomStunServers ?? string.Empty;
 
             var r = p.Relay ?? new P2pRelayConfig();
@@ -123,11 +244,30 @@ public sealed partial class SettingsPageViewModel
                 : "未配置自有中继（仅在双对称 NAT 等极端网络下需要）。";
     }
 
-    partial void OnP2pHostModeEnabledChanged(bool value) => PersistAndSyncP2pHost();
+    partial void OnP2pHostModeEnabledChanged(bool value)
+    {
+        PersistAndSyncP2pHost();
+        if (!_isLoading && value && !_settings.P2p.SkipAutoInstallHostService
+            && SetWinStreamServiceEnabledAsync is not null && !IsWinStreamServiceRunning)
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await SetWinStreamServiceEnabledAsync(true).ConfigureAwait(false);
+                    if (_uiDispatcher is not null) _uiDispatcher.Post(RefreshWinStreamServiceStatus);
+                    else RefreshWinStreamServiceStatus();
+                }
+                catch { }
+            });
+        }
+    }
     partial void OnP2pAllowRdpChanged(bool value) => PersistAndSyncP2pHost();
     partial void OnP2pAllowSshChanged(bool value) => PersistAndSyncP2pHost();
     partial void OnP2pAllowVncChanged(bool value) => PersistAndSyncP2pHost();
     partial void OnP2pAllowMacStreamChanged(bool value) => PersistAndSyncP2pHost();
+    partial void OnP2pAllowWinStreamChanged(bool value) => PersistAndSyncP2pHost();
+    partial void OnP2pRunElevatedChanged(bool value) => PersistAndSyncP2pHost();
     partial void OnP2pCustomStunServersChanged(string value) => PersistAndSyncP2pHost();
 
     private void PersistAndSyncP2pHost()
@@ -138,6 +278,8 @@ public sealed partial class SettingsPageViewModel
         _settings.P2p.AllowSsh = P2pAllowSsh;
         _settings.P2p.AllowVnc = P2pAllowVnc;
         _settings.P2p.AllowMacStream = P2pAllowMacStream;
+        _settings.P2p.AllowWinStream = P2pAllowWinStream;
+        _settings.P2p.RunElevated = P2pRunElevated;
         _settings.P2p.CustomStunServers = (P2pCustomStunServers ?? string.Empty).Trim();
         Save();
         if (_p2p is not null)

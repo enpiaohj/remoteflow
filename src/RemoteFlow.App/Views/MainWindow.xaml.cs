@@ -31,6 +31,9 @@ public partial class MainWindow : Window
     /// <summary>是否为真正的退出（而非最小化到托盘）。</summary>
     private bool _isExiting;
 
+    private readonly System.Windows.Threading.DispatcherTimer _p2pToastTimer;
+    private readonly System.Windows.Threading.DispatcherTimer _p2pStatusTimer;
+
     /// <summary>
     /// 无边框完全全屏生效中（非 null 即 WindowStyle / ResizeMode 已被改写）。
     /// 只表示「是否去边框」；「是否处于某个全屏档」由 <see cref="_windowViewMode"/> 表达。
@@ -87,6 +90,27 @@ public partial class MainWindow : Window
         viewModel.PropertyChanged += OnViewModelPropertyChanged;
         Loaded += (_, _) => UpdateNewTabButtonVisibility();
 
+        _p2pToastTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(4.5) };
+        _p2pToastTimer.Tick += (_, _) =>
+        {
+            _p2pToastTimer.Stop();
+            P2pPresenceToast.Visibility = Visibility.Collapsed;
+        };
+        _p2pStatusTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(12) };
+        _p2pStatusTimer.Tick += (_, _) =>
+        {
+            _p2pStatusTimer.Stop();
+            P2pPresenceStatusBlock.Visibility = Visibility.Collapsed;
+        };
+        viewModel.ConnectionsPage.P2pPresenceNoticeRaised += OnP2pPresenceNoticeRaised;
+        Activated += (_, _) => _viewModel.ConnectionsPage.RefreshOnlineP2pPeersIfStale();
+        Closed += (_, _) =>
+        {
+            _p2pToastTimer.Stop();
+            _p2pStatusTimer.Stop();
+            viewModel.ConnectionsPage.P2pPresenceNoticeRaised -= OnP2pPresenceNoticeRaised;
+        };
+
         // 关闭会话是一次打断性的上下文切换（跳到另一个会话或回工作区）——退出全屏
         // 回到常驻条，让用户看清被切到哪。主动切换会话（不涉及移除）则保持全屏。
         ((INotifyCollectionChanged)viewModel.Tabs).CollectionChanged += OnTabsCollectionChanged;
@@ -137,6 +161,9 @@ public partial class MainWindow : Window
     private const int VkHome = 0x24;
 
     internal event EventHandler? ToolbarRevealRequested;
+
+    internal void RequestToolbarReveal()
+        => Dispatcher.BeginInvoke(() => ToolbarRevealRequested?.Invoke(this, EventArgs.Empty));
     private int _toolbarRevealKey;
     /// <summary>
     /// 已按下、尚未收到抬起的键。用于抑制长按自动重复——F11 改成逐档循环后，
@@ -1494,6 +1521,9 @@ public partial class MainWindow : Window
     private void OnStatusBarMacTelemetryClick(object sender, RoutedEventArgs e)
         => _viewModel.ActiveMacStreamTab?.RaiseStatusEntryRequested();
 
+    private void OnStatusBarWinStreamTelemetryClick(object sender, RoutedEventArgs e)
+        => _viewModel.ActiveWinStreamTab?.RaiseStatusEntryRequested();
+
     private void OnTabMacCtrlCmdClick(object sender, RoutedEventArgs e)
     {
         if (ResolveTab(sender) is { IsMacStream: true } tab)
@@ -1547,22 +1577,29 @@ public partial class MainWindow : Window
             fileTransfer.Header = tab.IsFileTransferOpen ? "收起文件传输" : "文件传输";
         }
 
-        // Mac 高速画面会话标签右键专属分组：画质、Ctrl→⌘、重启代理、切换标准 VNC。
+        // 高速画面（Windows / Mac 统一）会话标签右键专属分组：画质切换（含记忆默认）、Mac 专项操作。
         var isMacStream = tab.IsMacStream;
+        var isFastStream = tab.IsFastStream;
         var macVis = isMacStream ? Visibility.Visible : Visibility.Collapsed;
+        var fastVis = isFastStream ? Visibility.Visible : Visibility.Collapsed;
         foreach (var sep in menu.Items.OfType<Separator>())
         {
             if (Equals(sep.Tag, "macstreamGroup"))
-                sep.Visibility = macVis;
+                sep.Visibility = fastVis;
         }
 
         if (menu.Items.OfType<MenuItem>().FirstOrDefault(i => Equals(i.Tag, "macstreamQuality")) is { } macQ)
         {
-            macQ.Visibility = macVis;
+            macQ.Visibility = fastVis;
             macQ.Items.Clear();
             if (isMacStream)
             {
                 foreach (var qi in Sessions.SessionToolsBar.BuildMacQualityItems(tab))
+                    macQ.Items.Add(qi);
+            }
+            else if (tab.IsWinStream)
+            {
+                foreach (var qi in Sessions.SessionToolsBar.BuildWinStreamQualityItems(tab))
                     macQ.Items.Add(qi);
             }
         }
@@ -1942,5 +1979,32 @@ public partial class MainWindow : Window
         }
 
         return null;
+    }
+
+    private void OnP2pPresenceNoticeRaised(object? sender, P2pPresenceNotice notice)
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(() => OnP2pPresenceNoticeRaised(sender, notice));
+            return;
+        }
+
+        var brushKey = !string.IsNullOrWhiteSpace(notice.BrushKey)
+            ? notice.BrushKey
+            : (notice.IsOnline ? "Status.Success" : "Status.Warning");
+        P2pPresenceStatusDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, brushKey);
+        P2pPresenceStatusText.Text = notice.Message;
+        P2pPresenceStatusBlock.Visibility = Visibility.Visible;
+        _p2pStatusTimer.Stop();
+        _p2pStatusTimer.Start();
+
+        if (!_viewModel.IsSessionFullScreen && WindowState != WindowState.Minimized)
+        {
+            P2pPresenceToastDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, brushKey);
+            P2pPresenceToastText.Text = notice.Message;
+            P2pPresenceToast.Visibility = Visibility.Visible;
+            _p2pToastTimer.Stop();
+            _p2pToastTimer.Start();
+        }
     }
 }

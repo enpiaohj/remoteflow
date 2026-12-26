@@ -16,16 +16,90 @@
     overflow: hidden; position: relative; outline: none;
   }
   #stage.original {
-    overflow: auto; align-items: flex-start; justify-content: flex-start;
+    overflow: auto;
+    align-items: flex-start;
+    justify-content: flex-start;
+  }
+  #stage.original #viewport-box {
+    margin: auto;
+  }
+  #overflow-toast {
+    position: fixed;
+    left: 50%;
+    bottom: 16px;
+    transform: translateX(-50%);
+    z-index: 20;
+    display: none;
+    align-items: center;
+    gap: 10px;
+    padding: 7px 12px;
+    border-radius: 99px;
+    background: rgba(17, 24, 39, 0.90);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    color: #f3f4f6;
+    font-size: 12px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+    backdrop-filter: blur(8px);
+  }
+  #overflow-toast.show { display: inline-flex; }
+  #overflow-toast button {
+    border: none;
+    border-radius: 99px;
+    padding: 3px 10px;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    background: #3b62ec;
+    color: #fff;
+  }
+  #overflow-toast button.dismiss {
+    background: transparent;
+    color: #9ca3af;
+    padding: 2px 5px;
+  }
+  #viewport-box {
+    position: relative;
+    flex-shrink: 0;
   }
   #screen {
     display: block; background: #000;
-    flex-shrink: 0;
+    position: relative; z-index: 1;
+    width: 100%; height: 100%;
+    image-rendering: auto;
+  }
+  #patch-overlay {
+    position: absolute; left: 0; top: 0;
+    z-index: 2;
+    width: 100%; height: 100%;
+    pointer-events: none;
+    background: transparent;
+    opacity: 0;
+    image-rendering: auto;
+  }
+  #remote-cursor {
+    position: absolute; left: 0; top: 0;
+    z-index: 5;
+    pointer-events: none;
+    display: none;
+    transform-origin: 0 0;
+    will-change: transform;
     image-rendering: auto;
   }
   #ime-sink {
     position: fixed; left: -9999px; top: 0; width: 1px; height: 1px; opacity: 0;
   }
+  #drop-overlay {
+    position: fixed; inset: 14px; z-index: 30;
+    display: none; align-items: center; justify-content: center; flex-direction: column; gap: 8px;
+    border-radius: 14px;
+    border: 2px dashed rgba(96, 165, 250, 0.85);
+    background: rgba(15, 23, 42, 0.72);
+    backdrop-filter: blur(8px);
+    color: #f8fafc; font-size: 14px; font-weight: 600;
+    pointer-events: none;
+  }
+  #drop-overlay.show { display: flex; }
+  #drop-overlay span.sub { font-size: 12px; font-weight: 400; color: #cbd5e1; }
   #placeholder {
     position: absolute; display: flex; flex-direction: column;
     align-items: center; gap: 10px;
@@ -48,10 +122,23 @@
 </head>
 <body>
   <div id="stage" tabindex="0">
-    <canvas id="screen" width="1440" height="900"></canvas>
+    <div id="viewport-box">
+      <canvas id="screen" width="1440" height="900"></canvas>
+      <canvas id="patch-overlay" width="1440" height="900"></canvas>
+      <img id="remote-cursor" alt="" />
+    </div>
     <div id="placeholder">
       <div class="spinner"></div>
       <div id="placeholder-text">正在等待 Mac 硬件 H.264 画面首帧…</div>
+    </div>
+    <div id="overflow-toast">
+      <span>远端画面大于当前窗口，可滚动查看</span>
+      <button id="overflow-fit-btn" type="button">切为等比适应</button>
+      <button id="overflow-close-btn" class="dismiss" type="button">×</button>
+    </div>
+    <div id="drop-overlay">
+      <span>松开鼠标发送文件到远端桌面</span>
+      <span class="sub">单文件支持最大 200 MB · 端到端加密传输</span>
     </div>
     <input id="ime-sink" type="text" autocomplete="off" spellcheck="false" />
   </div>

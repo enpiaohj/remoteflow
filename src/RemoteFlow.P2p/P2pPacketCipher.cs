@@ -16,6 +16,10 @@ public enum P2pPacketType : byte
     StreamAck = 0x41,
     StreamOpen = 0x42,
     StreamClose = 0x43,
+    MediaVideoChunk = 0x50,
+    MediaAudioChunk = 0x51,
+    InputFastControl = 0x52,
+    MediaControl = 0x53,
 }
 
 /// <summary>
@@ -41,9 +45,10 @@ public sealed class P2pPacketCipher : IDisposable
     private readonly AesGcm _aes;
     private readonly object _replayLock = new();
 
+    private const int ReplayWindowBits = 2048;
     private long _sendSeq;
     private ulong _maxRecvSeq;
-    private ulong _recvWindowBitmap;
+    private readonly ulong[] _recvWindowWords = new ulong[ReplayWindowBits / 64];
     private bool _hasRecvPacket;
     private bool _disposed;
 
@@ -145,8 +150,10 @@ public sealed class P2pPacketCipher : IDisposable
             if (!_hasRecvPacket) return true;
             if (seq > _maxRecvSeq) return true;
             var diff = _maxRecvSeq - seq;
-            if (diff >= 64) return false;
-            return (_recvWindowBitmap & (1UL << (int)diff)) == 0;
+            if (diff >= ReplayWindowBits) return false;
+            var wordIdx = (int)(diff >> 6);
+            var bitIdx = (int)(diff & 63);
+            return (_recvWindowWords[wordIdx] & (1UL << bitIdx)) == 0;
         }
     }
 
@@ -158,21 +165,51 @@ public sealed class P2pPacketCipher : IDisposable
             {
                 _hasRecvPacket = true;
                 _maxRecvSeq = seq;
-                _recvWindowBitmap = 1UL;
+                Array.Clear(_recvWindowWords);
+                _recvWindowWords[0] = 1UL;
                 return true;
             }
             if (seq > _maxRecvSeq)
             {
                 var shift = seq - _maxRecvSeq;
-                _recvWindowBitmap = shift >= 64 ? 1UL : ((_recvWindowBitmap << (int)shift) | 1UL);
+                if (shift >= ReplayWindowBits)
+                {
+                    Array.Clear(_recvWindowWords);
+                }
+                else
+                {
+                    var wordShift = (int)(shift >> 6);
+                    var bitShift = (int)(shift & 63);
+                    for (int i = _recvWindowWords.Length - 1; i >= 0; i--)
+                    {
+                        var src = i - wordShift;
+                        if (src < 0)
+                        {
+                            _recvWindowWords[i] = 0;
+                        }
+                        else if (bitShift == 0)
+                        {
+                            _recvWindowWords[i] = _recvWindowWords[src];
+                        }
+                        else
+                        {
+                            ulong high = _recvWindowWords[src] << bitShift;
+                            ulong low = src > 0 ? (_recvWindowWords[src - 1] >> (64 - bitShift)) : 0;
+                            _recvWindowWords[i] = high | low;
+                        }
+                    }
+                }
+                _recvWindowWords[0] |= 1UL;
                 _maxRecvSeq = seq;
                 return true;
             }
             var diff = _maxRecvSeq - seq;
-            if (diff >= 64) return false;
-            var mask = 1UL << (int)diff;
-            if ((_recvWindowBitmap & mask) != 0) return false;
-            _recvWindowBitmap |= mask;
+            if (diff >= ReplayWindowBits) return false;
+            var w = (int)(diff >> 6);
+            var b = (int)(diff & 63);
+            var mask = 1UL << b;
+            if ((_recvWindowWords[w] & mask) != 0) return false;
+            _recvWindowWords[w] |= mask;
             return true;
         }
     }

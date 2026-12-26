@@ -28,10 +28,14 @@ public sealed class VncConnectionProvider(
 
     public IRemoteSession CreateSession(SessionRequest request)
     {
+        var isP2pMacStream = request.Profile.Network.P2pTargetDeviceId is not null
+            && request.Profile.Vnc.MacStream.Enabled;
+        var isClassicMacStream = request.Profile.Vnc.MacStream is { Enabled: true, IsDeployed: true }
+            && macStreamSecrets is not null;
+
         if (request.Kind != SessionKind.StandardVnc
             && !request.Profile.Vmware.Enabled
-            && request.Profile.Vnc.MacStream is { Enabled: true, IsDeployed: true }
-            && macStreamSecrets is not null)
+            && (isP2pMacStream || isClassicMacStream))
         {
             return new MacStreamSession(request, macStreamSecrets, loggerFactory);
         }

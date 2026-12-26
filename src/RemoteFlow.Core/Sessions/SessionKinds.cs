@@ -15,7 +15,19 @@ public enum SessionKind
     PowerShell,
 
     /// <summary>强制使用标准 VNC 连接（即使该连接已启用 Mac 高速画面，也走系统原生 VNC，便于登录界面或首次授权）。</summary>
-    StandardVnc
+    StandardVnc,
+
+    /// <summary>强制使用标准 RDP 连接（即使该 P2P 连接默认启用了 Windows 高速画面，也走系统原生 mstscax RDP）。</summary>
+    StandardRdp,
+
+    /// <summary>Windows 高速画面（DXGI 抓屏 + 硬件 H.264/HEVC 编码 + 相对鼠标游戏模式 + P2P 原始加密 UDP 直通）。</summary>
+    WinStream,
+
+    /// <summary>Windows 高速画面经局域网或 SSH 跳转高速隧道（TCP 15910 + E2EE），单跳板即可高速连接全部内网 Windows。</summary>
+    WinStreamTunnel,
+
+    /// <summary>强制使用局域网 / SSH 跳转高速隧道（TLS 15900）连接 Mac 轻代理，绕过 P2P 打洞。</summary>
+    MacStreamTunnel
 }
 
 /// <summary>

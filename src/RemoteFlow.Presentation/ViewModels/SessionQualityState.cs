@@ -109,8 +109,25 @@ public sealed partial class SessionQualityState : ObservableObject, IDisposable
     /// 探测实现：每次都新建本轮 CTS，取消只作用于本轮；探测仅在打开 / 点击时执行，
     /// 不自动周期扫描。异常一律吞掉并落到「无可评估」展示，不让 UI 崩溃。
     /// </summary>
+    /// <summary>高速画面（WinStream / MacStream）遥测更新时直接同步质量详情，避免去探测 127.0.0.1。</summary>
+    public void RefreshFromP2pTelemetryIfApplicable()
+    {
+        if (!_tab.IsFastStream) return;
+        HasResult = (_tab.IsWinStream ? _tab.WinStreamLastRttMs : _tab.MacLastRttMs) is not null;
+        Recompute();
+    }
+
     private async Task RunProbeCoreAsync()
     {
+        if (_tab.IsFastStream)
+        {
+            // 高速画面（WinStream / MacStream）直接读取端到端加密通道实时 RTT / 抖动遥测，不再去探测 127.0.0.1。
+            IsProbing = false;
+            HasResult = (_tab.IsWinStream ? _tab.WinStreamLastRttMs : _tab.MacLastRttMs) is not null;
+            Recompute();
+            return;
+        }
+
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token);
         _runningCts = cts;
         IsProbing = true;
@@ -149,6 +166,12 @@ public sealed partial class SessionQualityState : ObservableObject, IDisposable
     /// </summary>
     private void Recompute()
     {
+        if (_tab.IsFastStream)
+        {
+            RecomputeFromFastStreamTelemetry();
+            return;
+        }
+
         var last = _last;
         var reconnectCount = _tab.ReconnectCount;
 
@@ -203,6 +226,44 @@ public sealed partial class SessionQualityState : ObservableObject, IDisposable
 
         NoteText = BuildNote(last);
         HasNote = NoteText.Length > 0;
+    }
+
+    private void RecomputeFromFastStreamTelemetry()
+    {
+        var rtt = _tab.IsWinStream ? _tab.WinStreamLastRttMs : _tab.MacLastRttMs;
+        var jitter = (_tab.IsWinStream ? _tab.WinStreamLastJitterMs : _tab.MacLastJitterMs) ?? 0;
+        var lastAt = _tab.IsWinStream ? _tab.WinStreamLastTelemetryAt : _tab.MacLastTelemetryAt;
+        var transport = _tab.IsWinStream ? _tab.WinStreamTransportMode : _tab.MacTransportMode;
+        var reconnectCount = _tab.ReconnectCount;
+        var level = rtt is { } r
+            ? QualityGradeEvaluator.Evaluate(r, jitter, 0, reconnectCount)
+            : QualityLevel.Unknown;
+
+        GradeLevel = level;
+        IsVolatile = _tab.IsConnected && level == QualityLevel.Poor;
+        GradeText = level switch
+        {
+            QualityLevel.Excellent => "优秀",
+            QualityLevel.Good => "良好",
+            QualityLevel.Fair => "一般",
+            QualityLevel.Poor => "较差",
+            _ => "未测得"
+        };
+        GradeBrushKey = level switch
+        {
+            QualityLevel.Excellent or QualityLevel.Good => "Status.Success",
+            QualityLevel.Fair => "Status.Warning",
+            QualityLevel.Poor => "Status.Danger",
+            _ => "Text.Tertiary"
+        };
+        LatencyText = rtt is { } rv ? $"{rv} ms" : "--";
+        JitterText = rtt is not null ? $"{jitter:0.#} ms" : "--";
+        LossText = rtt is not null ? "0%" : "--";
+        LastProbeText = lastAt is { } at
+            ? $"实时遥测 {at:HH:mm:ss}"
+            : string.Empty;
+        NoteText = $"端到端加密 {transport} 实时链路遥测";
+        HasNote = true;
     }
 
     private string BuildNote(ConnectionQualityResult? last)

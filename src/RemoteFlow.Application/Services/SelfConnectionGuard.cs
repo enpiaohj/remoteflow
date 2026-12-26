@@ -244,7 +244,8 @@ public sealed class SelfConnectionGuard
     internal static bool IsGraphicalDesktopSession(ConnectionProfile profile, SessionKind kind)
     {
         if (profile.Vmware.Enabled) return false;
-        if (kind is not (SessionKind.Default or SessionKind.StandardVnc)) return false;
+        if (kind is SessionKind.WinStream or SessionKind.WinStreamTunnel) return true;
+        if (kind is not (SessionKind.Default or SessionKind.StandardVnc or SessionKind.MacStreamTunnel)) return false;
         return profile.Protocol is ProtocolType.Rdp or ProtocolType.Vnc;
     }
 

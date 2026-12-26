@@ -7,6 +7,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using RemoteFlow.Core.MacStream;
 using RemoteFlow.Core.Models;
+using RemoteFlow.Core.P2p;
 using RemoteFlow.Core.Sessions;
 using RemoteFlow.Core.Tunnels;
 
@@ -31,7 +32,10 @@ public sealed class SshMacStreamDeployer(
     private const string CertEnd = "===RF_MAC_CERT_END===";
     private const string ConfigBegin = "===RF_MAC_CFG_BEGIN===";
     private const string ConfigEnd = "===RF_MAC_CFG_END===";
+    private const string IdentityBegin = "===RF_MAC_ID_BEGIN===";
+    private const string IdentityEnd = "===RF_MAC_ID_END===";
     private const string EmbeddedSwiftResource = "RemoteFlow.MacStream.RemoteFlowMacAgent.swift";
+    private const string EmbeddedP2pSwiftResource = "RemoteFlow.MacStream.RemoteFlowMacP2pHost.swift";
     private const string EmbeddedIconResource = "RemoteFlow.MacStream.AgentIcon.png";
 
     public async Task<MacStreamProbeStatus> ProbeAsync(
@@ -69,8 +73,9 @@ public sealed class SshMacStreamDeployer(
         var authToken = GenerateSecret(32);
         var p12Password = GenerateSecret(24);
         var swiftSource = LoadEmbeddedSwiftSource();
+        var p2pSwiftSource = LoadEmbeddedP2pSwiftSource();
         var iconPngBase64 = LoadEmbeddedIconBase64();
-        var script = ToUnixLf(BuildDeployScript(listenPort, authToken, p12Password, sni, san, swiftSource, iconPngBase64));
+        var script = ToUnixLf(BuildDeployScript(listenPort, authToken, p12Password, sni, san, swiftSource, iconPngBase64, p2pSwiftSource));
 
         logger.LogInformation("开始通过 SSH 在远程 Mac 上部署 H.264 轻代理（端口 TCP {Port}，经跳转={ViaRoute}）",
             listenPort, route is not null);
@@ -164,10 +169,62 @@ public sealed class SshMacStreamDeployer(
             throw new InvalidOperationException(DescribeFailure("卸载 Mac 轻代理失败", result.ExitCode, result.Error));
     }
 
+    public async Task<MacStreamDeviceIdentity> ReadDeviceIdentityAsync(
+        ConnectionProfile sshProfile,
+        ResolvedCredential credential,
+        ISessionRoute? route = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(sshProfile);
+        ArgumentNullException.ThrowIfNull(credential);
+
+        await using var shell = await shellFactory.ConnectAsync(sshProfile, credential, hostKeyPolicy, authPrompt, route, ct)
+            .ConfigureAwait(false);
+        var result = await shell.RunAsync("sh -s", ToUnixLf(BuildReadIdentityScript()), ct).ConfigureAwait(false);
+        if (result.ExitCode != 0)
+            throw new InvalidOperationException(DescribeFailure("读取 Mac 硬件设备标识失败", result.ExitCode, result.Error));
+
+        return ParseDeviceIdentity(result.Output, sshProfile.Name);
+    }
+
+    public async Task ConfigureP2pAsync(
+        ConnectionProfile sshProfile,
+        ResolvedCredential credential,
+        MacStreamP2pDeployConfig? config,
+        ISessionRoute? route = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(sshProfile);
+        ArgumentNullException.ThrowIfNull(credential);
+
+        var script = config is not null
+            ? BuildConfigureP2pScript(config)
+            : BuildDisableP2pScript();
+
+        logger.LogInformation("{Action} 远端 Mac 轻代理 P2P 跨网直连（经跳转={ViaRoute}）",
+            config is not null ? "配置并启用" : "关闭并清理", route is not null);
+
+        await using var shell = await shellFactory.ConnectAsync(sshProfile, credential, hostKeyPolicy, authPrompt, route, ct)
+            .ConfigureAwait(false);
+        var result = await shell.RunAsync("sh -s", ToUnixLf(script), ct).ConfigureAwait(false);
+        if (result.ExitCode != 0)
+            throw new InvalidOperationException(DescribeFailure(
+                config is not null ? "配置 Mac P2P 跨网直连失败" : "关闭 Mac P2P 跨网直连失败",
+                result.ExitCode, result.Error));
+    }
+
     internal static string LoadEmbeddedSwiftSource()
     {
         using var stream = typeof(SshMacStreamDeployer).Assembly.GetManifestResourceStream(EmbeddedSwiftResource)
             ?? throw new InvalidOperationException($"未找到内嵌的 Mac 轻代理源码资源：{EmbeddedSwiftResource}");
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+        return reader.ReadToEnd();
+    }
+
+    internal static string LoadEmbeddedP2pSwiftSource()
+    {
+        using var stream = typeof(SshMacStreamDeployer).Assembly.GetManifestResourceStream(EmbeddedP2pSwiftResource)
+            ?? throw new InvalidOperationException($"未找到内嵌的 Mac P2P 源码资源：{EmbeddedP2pSwiftResource}");
         using var reader = new StreamReader(stream, Encoding.UTF8);
         return reader.ReadToEnd();
     }
@@ -240,8 +297,10 @@ public sealed class SshMacStreamDeployer(
         string sni,
         string san,
         string swiftSource,
-        string iconPngBase64 = "")
+        string iconPngBase64 = "",
+        string? p2pSwiftSource = null)
     {
+        var effectiveP2pSource = p2pSwiftSource ?? LoadEmbeddedP2pSwiftSource();
         var configJson = JsonSerializer.Serialize(new
         {
             listenPort,
@@ -281,7 +340,8 @@ public sealed class SshMacStreamDeployer(
             RES_DIR="$APP_DIR/Contents/Resources"
             PLIST_DIR="$HOME/Library/LaunchAgents"
             PLIST_PATH="$PLIST_DIR/cn.remoteflow.mac-agent.plist"
-            SRC_FILE="$BASE_DIR/RemoteFlowMacAgent.swift"
+            SRC_FILE="$BASE_DIR/main.swift"
+            P2P_SRC_FILE="$BASE_DIR/RemoteFlowMacP2pHost.swift"
             BIN_PATH="$MACOS_DIR/RemoteFlowAgent"
             ICON_PATH="$RES_DIR/AppIcon.icns"
             CERT_PATH="$BASE_DIR/mac-stream-cert.pem"
@@ -304,8 +364,8 @@ public sealed class SshMacStreamDeployer(
               <key>CFBundleDisplayName</key><string>RemoteFlowAgent</string>
               <key>CFBundleExecutable</key><string>RemoteFlowAgent</string>
               <key>CFBundleIconFile</key><string>AppIcon.icns</string>
-              <key>CFBundleVersion</key><string>0.1.0-r6</string>
-              <key>CFBundleShortVersionString</key><string>0.1.0</string>
+              <key>CFBundleVersion</key><string>0.2.0-r15</string>
+              <key>CFBundleShortVersionString</key><string>0.2.0</string>
               <key>CFBundlePackageType</key><string>APPL</string>
               <key>LSMinimumSystemVersion</key><string>13.0</string>
               <key>LSUIElement</key><true/>
@@ -320,6 +380,9 @@ public sealed class SshMacStreamDeployer(
             """);
         sb.AppendLine(ToUnixLf(swiftSource));
         sb.AppendLine("EOF_RF_SWIFT");
+        sb.AppendLine("cat > \"$P2P_SRC_FILE\" <<'EOF_RF_P2P_SWIFT'");
+        sb.AppendLine(ToUnixLf(effectiveP2pSource));
+        sb.AppendLine("EOF_RF_P2P_SWIFT");
         sb.AppendLine("""
             HASH_FILE="$BASE_DIR/mac-stream-build.sha256"
             ICON_B64="$BASE_DIR/AgentIcon.png.b64"
@@ -332,13 +395,14 @@ public sealed class SshMacStreamDeployer(
         }
         sb.AppendLine("""
             EOF_RF_ICON
-            NEW_HASH="$(cat "$SRC_FILE" "$APP_DIR/Contents/Info.plist" "$ICON_B64" | shasum -a 256 | awk '{print $1}')"
+            NEW_HASH="$(cat "$SRC_FILE" "$P2P_SRC_FILE" "$APP_DIR/Contents/Info.plist" "$ICON_B64" | shasum -a 256 | awk '{print $1}')"
             OLD_HASH="$(cat "$HASH_FILE" 2>/dev/null || true)"
             if [ ! -x "$BIN_PATH" ] || [ ! -s "$ICON_PATH" ] || [ "$NEW_HASH" != "$OLD_HASH" ]; then
               TMP_BIN="$BASE_DIR/RemoteFlowAgent.tmp"
-              swiftc -O "$SRC_FILE" -o "$TMP_BIN" \
-                -framework Foundation -framework AppKit -framework ApplicationServices -framework CoreGraphics \
-                -framework CoreMedia -framework VideoToolbox -framework ScreenCaptureKit \
+              swiftc -O "$SRC_FILE" "$P2P_SRC_FILE" -o "$TMP_BIN" \
+                -framework Foundation -framework Accelerate -framework AppKit -framework ApplicationServices -framework CoreGraphics \
+                -framework CoreMedia -framework CoreAudio -framework VideoToolbox -framework ScreenCaptureKit \
+                -framework ImageIO -framework UniformTypeIdentifiers \
                 -framework Network -framework Security -framework IOKit
               mv -f "$TMP_BIN" "$BIN_PATH"
               # 生成独立专属的 Mac 轻代理图标 AppIcon.icns（512px RGBA 源图 + 强制 PNG 格式，完整 iconset 避免 macOS 图标异常）
@@ -540,12 +604,108 @@ public sealed class SshMacStreamDeployer(
                "$HOME/Applications/RemoteFlowAgent.app" \
                "$BASE_DIR/RemoteFlowAgent.app" \
                "$BASE_DIR/RemoteFlowMacAgent.swift" \
+               "$BASE_DIR/main.swift" \
+               "$BASE_DIR/RemoteFlowMacP2pHost.swift" \
                "$BASE_DIR/mac-stream-build.sha256" \
                "$BASE_DIR/mac-stream.json" \
+               "$BASE_DIR/mac-p2p.json" \
                "$BASE_DIR/mac-stream-cert.pem" \
                "$BASE_DIR/mac-stream-key.pem" \
                "$BASE_DIR/mac-stream-identity.p12" \
                "$BASE_DIR/mac-stream.log"
+        """);
+
+    internal static string BuildReadIdentityScript() => ToUnixLf("""
+        set -eu
+        OS_NAME="$(uname -s 2>/dev/null || echo unknown)"
+        if [ "$OS_NAME" != "Darwin" ]; then
+          echo "目标主机系统为 $OS_NAME，非 macOS。" >&2
+          exit 11
+        fi
+        RAW_UUID="$(/usr/sbin/ioreg -rd1 -c IOPlatformExpertDevice 2>/dev/null | sed -n 's/.*"IOPlatformUUID"[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+        HOST_NAME="$(scutil --get ComputerName 2>/dev/null || hostname -s 2>/dev/null || echo Mac)"
+        echo "===RF_MAC_ID_BEGIN==="
+        printf 'rawUuid=%s\n' "$RAW_UUID"
+        printf 'hostName=%s\n' "$HOST_NAME"
+        echo "===RF_MAC_ID_END==="
+        """);
+
+    internal static MacStreamDeviceIdentity ParseDeviceIdentity(string output, string fallbackHostName)
+    {
+        var block = ExtractBlock(output, IdentityBegin, IdentityEnd) ?? output;
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var raw in block.Split('\n'))
+        {
+            var line = raw.Trim();
+            var eq = line.IndexOf('=');
+            if (eq > 0) map[line[..eq]] = line[(eq + 1)..].Trim();
+        }
+        var rawUuid = map.GetValueOrDefault("rawUuid", string.Empty);
+        if (string.IsNullOrWhiteSpace(rawUuid))
+            throw new InvalidOperationException("未能从目标 Mac 读取到 IOPlatformUUID 硬件标识。");
+        var clientDeviceId = HardwareDeviceIdentity.DeriveStableUuid("macos", rawUuid);
+        var code = HardwareDeviceIdentity.FormatDeviceCode(clientDeviceId);
+        var hostName = map.GetValueOrDefault("hostName", string.Empty);
+        if (string.IsNullOrWhiteSpace(hostName)) hostName = fallbackHostName;
+        return new MacStreamDeviceIdentity(clientDeviceId, code, hostName);
+    }
+
+    internal static string BuildConfigureP2pScript(MacStreamP2pDeployConfig cfg)
+    {
+        var json = JsonSerializer.Serialize(new
+        {
+            enabled = true,
+            baseUrl = cfg.BaseUrl,
+            userId = cfg.UserId.ToString("D"),
+            appId = cfg.AppId,
+            keyVersion = cfg.KeyVersion,
+            clientDeviceId = cfg.ClientDeviceId,
+            refreshToken = cfg.RefreshToken,
+            vmkBase64 = cfg.VmkBase64,
+            allowMacStream = cfg.AllowMacStream,
+            allowVnc = cfg.AllowVnc,
+            allowSsh = cfg.AllowSsh,
+            customStunServers = cfg.CustomStunServers,
+        });
+
+        var sb = new StringBuilder();
+        sb.AppendLine("set -eu");
+        sb.AppendLine("umask 077");
+        sb.AppendLine("""
+            BASE_DIR="$HOME/Library/Application Support/RemoteFlow"
+            P2P_CFG="$BASE_DIR/mac-p2p.json"
+            PLIST_PATH="$HOME/Library/LaunchAgents/cn.remoteflow.mac-agent.plist"
+            UID_NUM="$(id -u)"
+            mkdir -p "$BASE_DIR"
+            cat > "$P2P_CFG.tmp" <<'EOF_RF_MAC_P2P_CFG'
+            """);
+        sb.AppendLine(json);
+        sb.AppendLine("EOF_RF_MAC_P2P_CFG");
+        sb.AppendLine("""
+            chmod 0600 "$P2P_CFG.tmp"
+            mv -f "$P2P_CFG.tmp" "$P2P_CFG"
+            if [ -f "$PLIST_PATH" ]; then
+              launchctl bootout "gui/$UID_NUM/cn.remoteflow.mac-agent" 2>/dev/null || true
+              sleep 0.5
+              launchctl bootstrap "gui/$UID_NUM" "$PLIST_PATH" 2>/dev/null || launchctl load -w "$PLIST_PATH" 2>/dev/null || true
+              launchctl kickstart -k "gui/$UID_NUM/cn.remoteflow.mac-agent" 2>/dev/null || true
+            fi
+            sleep 2
+            """);
+        return ToUnixLf(sb.ToString());
+    }
+
+    internal static string BuildDisableP2pScript() => ToUnixLf("""
+        set -eu
+        BASE_DIR="$HOME/Library/Application Support/RemoteFlow"
+        P2P_CFG="$BASE_DIR/mac-p2p.json"
+        PLIST_PATH="$HOME/Library/LaunchAgents/cn.remoteflow.mac-agent.plist"
+        UID_NUM="$(id -u)"
+        rm -f "$P2P_CFG" "$P2P_CFG.tmp"
+        if [ -f "$PLIST_PATH" ]; then
+          launchctl kickstart -k "gui/$UID_NUM/cn.remoteflow.mac-agent" 2>/dev/null \
+            || (launchctl bootout "gui/$UID_NUM/cn.remoteflow.mac-agent" 2>/dev/null || true; launchctl bootstrap "gui/$UID_NUM" "$PLIST_PATH" 2>/dev/null || launchctl load -w "$PLIST_PATH" 2>/dev/null || true)
+        fi
         """);
 
     internal static MacStreamProbeStatus ParseStatus(string output)

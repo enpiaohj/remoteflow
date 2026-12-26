@@ -74,6 +74,7 @@ public partial class ConnectionsPage : UserControl
         if (e.OldValue is ConnectionsPageViewModel oldVm)
         {
             oldVm.PropertyChanged -= OnVmPropertyChanged;
+            oldVm.OpenDirectDiagnosticsRequested -= OnOpenDirectDiagnosticsRequested;
         }
 
         if (e.NewValue is ConnectionsPageViewModel vm)
@@ -82,6 +83,7 @@ public partial class ConnectionsPage : UserControl
             ApplyGrouping();
             ConnectionList.ItemsSource = _connectionView;
             vm.PropertyChanged += OnVmPropertyChanged;
+            vm.OpenDirectDiagnosticsRequested += OnOpenDirectDiagnosticsRequested;
             vm.Items.CollectionChanged += (_, _) => ScheduleAutoWidths();
             LoadColumnWidths(vm);
             ScheduleAutoWidths();
@@ -105,7 +107,7 @@ public partial class ConnectionsPage : UserControl
         {
             ["Name"] = (230, 150, 640),
             ["Host"] = (200, 100, 560),
-            ["Proto"] = (108, 96, 300),
+            ["Proto"] = (120, 96, 300),
             ["Tags"] = (200, 80, 560),
             ["Group"] = (168, 80, 420),
             ["Presence"] = (104, 90, 300),
@@ -213,8 +215,8 @@ public partial class ConnectionsPage : UserControl
         double tags = 0;
         foreach (var item in vm.Items)
         {
-            // 名称列内：设备图标 28 + 间距 16 + 文字（+ 跳转标记）
-            names.Add(Measure(item.Name, body, 12) + 44 + (item.HasRoute ? 24 : 0));
+            // 名称列内：设备图标 28 + 间距 16 + 文字（+ 跳转标记 / 本机徽章）
+            names.Add(Measure(item.Name, body, 12) + 44 + (item.HasRoute ? 24 : 0) + (item.IsLocalSelfDevice ? 38 : 0));
             hosts.Add(Measure(item.HostDisplay, mono, 11));
             groups.Add(Measure(item.GroupName, body, 12));
 
@@ -419,6 +421,161 @@ public partial class ConnectionsPage : UserControl
 
     private void OnShowOnlineClick(object sender, RoutedEventArgs e) => ViewModel?.ShowOnline();
 
+    private void OnOpenDirectDiagnosticsRequested(object? sender, EventArgs e)
+        => OnDirectStatusClick(this, new RoutedEventArgs());
+
+    /// <summary>打开「点对点直连（P2P）状态与设备诊断」弹窗（排查另一台电脑不上线 / 设备 ID 冲突）。</summary>
+    private void OnDirectStatusClick(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel is not { } vm) return;
+        var diag = vm.GetP2pDiagnostics();
+        if (diag is null) return;
+
+        var win = new Window
+        {
+            Title = "本机托管状态与诊断",
+            Width = 540,
+            SizeToContent = SizeToContent.Height,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Owner = Window.GetWindow(this),
+            ResizeMode = ResizeMode.NoResize,
+            ShowInTaskbar = false,
+        };
+        win.SetResourceReference(BackgroundProperty, "Bg.Popup");
+        win.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "Text.Primary");
+
+        var root = new StackPanel { Margin = new Thickness(20) };
+        var contentHost = new StackPanel();
+        root.Children.Add(contentHost);
+
+        void RebuildDiagnosticsContent()
+        {
+            contentHost.Children.Clear();
+            var currentDiag = vm.GetP2pDiagnostics();
+            if (currentDiag is null) return;
+
+            var infoBorder = new Border
+            {
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(12, 9, 12, 9),
+                Margin = new Thickness(0, 0, 0, 12),
+                BorderThickness = new Thickness(1),
+            };
+            infoBorder.SetResourceReference(Border.BackgroundProperty, "Bg.Subtle");
+            infoBorder.SetResourceReference(Border.BorderBrushProperty, "Stroke.Default");
+            var infoText = new TextBlock
+            {
+                Text = $"本机：{currentDiag.DeviceName} · 识别码 {currentDiag.DeviceCode} · NAT {currentDiag.NatType}",
+                FontSize = 12,
+            };
+            infoText.SetResourceReference(TextBlock.ForegroundProperty, "Text.Primary");
+            infoBorder.Child = infoText;
+            contentHost.Children.Add(infoBorder);
+
+            void AddCheck(bool ok, string label, string detail, bool isWarn = false)
+            {
+                var row = new Grid { Margin = new Thickness(0, 5, 0, 5) };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(22) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(120) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+                var icon = new TextBlock { Text = ok ? "✓" : (isWarn ? "!" : "×"), FontWeight = FontWeights.Bold };
+                icon.SetResourceReference(TextBlock.ForegroundProperty, ok ? "Status.Success" : (isWarn ? "Status.Warning" : "Status.Danger"));
+                var lbl = new TextBlock { Text = label, FontWeight = FontWeights.SemiBold, FontSize = 12.5 };
+                lbl.SetResourceReference(TextBlock.ForegroundProperty, "Text.Primary");
+                var det = new TextBlock { Text = detail, TextWrapping = TextWrapping.Wrap, FontSize = 12 };
+                det.SetResourceReference(TextBlock.ForegroundProperty, "Text.Secondary");
+
+                Grid.SetColumn(icon, 0);
+                Grid.SetColumn(lbl, 1);
+                Grid.SetColumn(det, 2);
+                row.Children.Add(icon);
+                row.Children.Add(lbl);
+                row.Children.Add(det);
+                contentHost.Children.Add(row);
+            }
+
+            AddCheck(currentDiag.VaultReady, "云账号与保险库", currentDiag.VaultReady
+                ? "已登录并解锁保险库"
+                : "未解锁！另一台若未登录同一云账号并解锁保险库，不会上报在线");
+            AddCheck(currentDiag.HostModeEnabled, "本机被控开关", currentDiag.HostModeEnabled
+                ? $"已开启（{(currentDiag.AllowedServices.Count > 0 ? string.Join(" / ", currentDiag.AllowedServices).ToUpperInvariant() : "未勾选服务")}）"
+                : "未开启被控模式（仅作为主控端）", isWarn: !currentDiag.HostModeEnabled);
+            var (svcInstalled, svcRunning) = RemoteFlow.Infrastructure.Windows.WinStream.WinStreamServiceEntry.GetStatus();
+            AddCheck(svcRunning, "后台常驻服务",
+                svcRunning
+                    ? "运行中（关闭 RemoteFlow 主界面或系统锁屏时仍保持在线直连，支持锁屏解锁）"
+                    : svcInstalled
+                        ? "已安装但未运行（可在「设置 → P2P 直连」一键启动）"
+                        : "未安装（仅主界面运行时在线；可在「设置 → P2P 直连」一键安装）",
+                isWarn: !svcRunning);
+            var hbOk = currentDiag.LastHeartbeatUtc is not null && string.IsNullOrEmpty(currentDiag.LastError);
+            var hbText = hbOk
+                ? $"正常（最近心跳 {currentDiag.LastHeartbeatUtc!.Value.ToLocalTime():HH:mm:ss}）"
+                : (!string.IsNullOrEmpty(currentDiag.LastError) ? currentDiag.LastError : "尚未完成首次心跳上报");
+            AddCheck(hbOk, "协调服连通性", hbText, isWarn: !currentDiag.HostModeEnabled);
+            AddCheck(true, "本机设备识别码",
+                $"{currentDiag.DeviceCode}（本机唯一识别码，与其他设备「托管设备」列表显示一致）");
+            AddCheck(vm.OnlineP2pPeers.Count > 0, "同账号在线设备",
+                vm.OnlineP2pPeers.Count > 0
+                    ? string.Join("、", vm.OnlineP2pPeers.Select(p => $"{p.DeviceName} ({p.PlatformLabel} · {Core.P2p.HardwareDeviceIdentity.FormatDeviceCode(p.DeviceId)})"))
+                    : "当前无其他在线设备（对端上线后约 5 秒内自动同步并提示）",
+                isWarn: vm.OnlineP2pPeers.Count == 0);
+        }
+
+        RebuildDiagnosticsContent();
+
+        var actions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0, 16, 0, 0),
+        };
+        Button MakeBtn(string text, string styleKey)
+        {
+            var b = new Button { Content = text, MinHeight = 30, Padding = new Thickness(12, 0, 12, 0), Margin = new Thickness(8, 0, 0, 0) };
+            b.SetResourceReference(StyleProperty, styleKey);
+            return b;
+        }
+
+        var copyBtn = MakeBtn("复制诊断", "Button.Secondary");
+        copyBtn.Click += (_, _) =>
+        {
+            var latest = vm.GetP2pDiagnostics() ?? diag;
+            var report = $"Device={latest.DeviceName} Code={latest.DeviceCode} Id={latest.DeviceId} VaultReady={latest.VaultReady} HostEnabled={latest.HostModeEnabled} Running={latest.IsHostModeRunning} Nat={latest.NatType} Ipv6={latest.HasIpv6} LastHeartbeat={latest.LastHeartbeatUtc:O} LastError={latest.LastError} OnlinePeers={vm.OnlineP2pPeers.Count} Summary={latest.StatusSummary}";
+            try { Clipboard.SetText(report); } catch { }
+            copyBtn.Content = "已复制";
+        };
+        var refreshBtn = MakeBtn("立即刷新", "Button.Secondary");
+        refreshBtn.Click += async (_, _) =>
+        {
+            refreshBtn.IsEnabled = false;
+            refreshBtn.Content = "刷新中…";
+            try
+            {
+                await vm.RefreshOnlineP2pPeersAsync();
+                RebuildDiagnosticsContent();
+                refreshBtn.Content = "已刷新";
+                await Task.Delay(1200);
+            }
+            finally
+            {
+                refreshBtn.Content = "立即刷新";
+                refreshBtn.IsEnabled = true;
+            }
+        };
+        var closeBtn = MakeBtn("关闭", "Button.Primary");
+        closeBtn.Click += (_, _) => win.Close();
+
+        actions.Children.Add(copyBtn);
+        actions.Children.Add(refreshBtn);
+        actions.Children.Add(closeBtn);
+        root.Children.Add(actions);
+
+        win.Content = root;
+        win.ShowDialog();
+    }
+
     private ConnectionsPageViewModel? ViewModel => DataContext as ConnectionsPageViewModel;
 
     private async void OnListDoubleClick(object sender, MouseButtonEventArgs e)
@@ -434,6 +591,11 @@ public partial class ConnectionsPage : UserControl
             && FindAncestor<ListBoxItem>(source)?.DataContext is ConnectionItemViewModel item
             && ViewModel is { } viewModel)
         {
+            if (item.IsLocalSelfDevice)
+            {
+                OnDirectStatusClick(sender, e);
+                return;
+            }
             await viewModel.ConnectAsync(item);
         }
     }
@@ -586,18 +748,50 @@ public partial class ConnectionsPage : UserControl
             return;
         }
 
-        PopulateRowSubmenus(menu, row.DataContext as ConnectionItemViewModel);
+        var item = row.DataContext as ConnectionItemViewModel;
+        if (item is not null && ViewModel is { } vm)
+        {
+            vm.SelectedItem = item;
+        }
+
+        PopulateRowSubmenus(menu, item);
+        // 必须在 IsOpen=true 之前裁剪隐藏无关菜单项！
+        // 若等到 Opened 才裁掉 15 项，WPF 会按裁剪前 ~550px 高度把弹出窗翻转定位到屏幕上方/左侧，
+        // 随后菜单缩成 2~3 项就表现为「菜单悬空漂移」。
+        menu.DataContext = item;
+        ApplyConnectionRowMenuGuards(menu);
+        menu.ClearValue(ContextMenu.PlacementRectangleProperty);
         menu.PlacementTarget = button;
-        menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+        menu.HorizontalOffset = 0;
+        menu.VerticalOffset = 0;
+        menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Custom;
+        menu.CustomPopupPlacementCallback = static (popupSize, targetSize, _) =>
+        [
+            new System.Windows.Controls.Primitives.CustomPopupPlacement(
+                new Point(targetSize.Width - popupSize.Width, targetSize.Height + 2),
+                System.Windows.Controls.Primitives.PopupPrimaryAxis.Horizontal),
+            new System.Windows.Controls.Primitives.CustomPopupPlacement(
+                new Point(targetSize.Width - popupSize.Width, -popupSize.Height - 2),
+                System.Windows.Controls.Primitives.PopupPrimaryAxis.Horizontal),
+        ];
+        menu.InvalidateMeasure();
         menu.IsOpen = true;
     }
 
-    /// <summary>右击整行前，动态填充「移动到分组」子菜单。</summary>
+    /// <summary>右击整行前，动态填充「移动到分组」子菜单，并重置菜单定位模式防止此前点「···」后发生漂移。</summary>
     private void OnRowContextMenuOpening(object sender, ContextMenuEventArgs e)
     {
         if (sender is ListBoxItem { ContextMenu: { } menu } row
             && row.DataContext is ConnectionItemViewModel item)
         {
+            // 重置为跟随鼠标定位（若上次是通过行内「···」按钮用 PlacementMode.Custom 打开的，不重置会漂移回旧按钮位置）。
+            menu.CustomPopupPlacementCallback = null;
+            menu.ClearValue(ContextMenu.PlacementTargetProperty);
+            menu.ClearValue(ContextMenu.PlacementRectangleProperty);
+            menu.Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint;
+            menu.HorizontalOffset = 0;
+            menu.VerticalOffset = 0;
+
             // ContextMenu 不会自动改变 ListBox.SelectedItem；先同步页面选中态，
             // 让详情面板和后续键盘 Enter 都指向右键行。
             if (ViewModel is { } viewModel)
@@ -606,6 +800,8 @@ public partial class ConnectionsPage : UserControl
             }
 
             PopulateRowSubmenus(menu, item);
+            menu.DataContext = item;
+            ApplyConnectionRowMenuGuards(menu);
         }
     }
 
@@ -638,6 +834,31 @@ public partial class ConnectionsPage : UserControl
         var row = menu.DataContext as ConnectionItemViewModel
             ?? (menu.PlacementTarget as FrameworkElement)?.DataContext as ConnectionItemViewModel;
 
+        // 本机展示行（仅用于查看在线状态与设备码，不可自环连接）：右键菜单仅保留「查看本机诊断」与「复制设备识别码」。
+        if (row?.IsLocalSelfDevice == true)
+        {
+            foreach (var mi in menu.Items.OfType<MenuItem>())
+            {
+                switch (mi.Tag as string)
+                {
+                    case "connect":
+                        mi.Header = "查看本机托管诊断";
+                        mi.Visibility = Visibility.Visible;
+                        break;
+                    case "copyaddress":
+                        mi.Header = "复制本机设备识别码";
+                        mi.Visibility = Visibility.Visible;
+                        mi.IsEnabled = !string.IsNullOrEmpty(row.CopyableAddress);
+                        break;
+                    default:
+                        mi.Visibility = Visibility.Collapsed;
+                        break;
+                }
+            }
+            ContextMenuSeparators.Normalize(menu);
+            return;
+        }
+
         foreach (var item in menu.Items.OfType<MenuItem>())
         {
             switch (item.Tag as string)
@@ -647,20 +868,72 @@ public partial class ConnectionsPage : UserControl
                     // 无活动 → 连接（走统一漏斗新建 / 聚焦）。
                     item.Header = row?.HasActiveSession == true ? "切换到会话" : "连接";
                     break;
-                case "disconnect":
+                case "macstream_tunnel":
+                    item.Visibility = row?.CanConnectMacStreamTunnel == true
+                        ? Visibility.Visible : Visibility.Collapsed;
+                    break;
+                case "winstream_tunnel":
+                    item.Visibility = row?.CanConnectWinStreamTunnel == true
+                        ? Visibility.Visible : Visibility.Collapsed;
+                    item.Header = row?.UsesJump == true ? "以高速画面连接（SSH 隧道）" : "以高速画面连接";
+                    break;
+                case "jump":
+                    item.Visibility = row is not null
+                                      && !row.IsLocalSelfDevice
+                                      && !row.Profile.Vmware.Enabled
+                                      && !(row.Profile.Protocol == ProtocolType.Rdp && row.Profile.Rdp.UsesGateway)
+                        ? Visibility.Visible : Visibility.Collapsed;
+                    break;
+                case "fallback_rdp":
+                    item.Visibility = row?.CanFallbackStandardRdp == true && row.Profile.Rdp.PreferWinStream
+                        ? Visibility.Visible : Visibility.Collapsed;
+                    break;
+                case "fallback_vnc":
+                    item.Visibility = row?.CanFallbackStandardVnc == true
+                        ? Visibility.Visible : Visibility.Collapsed;
+                    break;
                 case "newsession":
+                    // Windows / Mac 高速画面均独占远端桌面采集管线，不允许对同一设备重复建第二个高速会话。
+                    item.Visibility = row?.HasActiveSession == true
+                                      && row?.IsWindowsDirectConnection != true
+                                      && row?.IsMacStreamEnabled != true
+                        ? Visibility.Visible : Visibility.Collapsed;
+                    break;
+                case "disconnect":
                 case "reconnect":
-                    // 断开连接 / 新建会话只在存在活动会话时出现（前者关闭该连接全部活动会话，后者强制再开一个）。
+                    // 断开连接 / 重新连接只在存在活动会话时出现。
                     item.Visibility = row?.HasActiveSession == true ? Visibility.Visible : Visibility.Collapsed;
                     break;
                 case "direct":
                     item.Visibility = row?.CanConnectDirect == true ? Visibility.Visible : Visibility.Collapsed;
                     break;
+                case "winstream":
+                    // Windows 点对点直连与标准 RDP 已彻底解耦，不再弹出混淆的「Windows 高速画面 / 标准 RDP」二级菜单。
+                    item.Visibility = Visibility.Collapsed;
+                    break;
+                case "savep2p":
+                    item.Visibility = row?.IsTransientP2pPeer == true ? Visibility.Visible : Visibility.Collapsed;
+                    break;
                 case "powershell":
-                    item.Visibility = vm.CanOpenPowerShell(row) ? Visibility.Visible : Visibility.Collapsed;
+                    item.Visibility = vm.CanOpenPowerShell(row) && row?.IsTransientP2pPeer != true ? Visibility.Visible : Visibility.Collapsed;
                     break;
                 case "copyaddress":
-                    item.IsEnabled = !string.IsNullOrEmpty(row?.Host);
+                    item.Visibility = Visibility.Visible;
+                    item.Header = row?.IsP2pConnection == true ? "复制设备识别码" : "复制地址";
+                    item.IsEnabled = !string.IsNullOrEmpty(row?.CopyableAddress);
+                    break;
+                case "test":
+                case "favorite":
+                    if (item.Tag as string == "test")
+                    {
+                        item.Visibility = row?.IsP2pConnection == true ? Visibility.Collapsed : Visibility.Visible;
+                        break;
+                    }
+                    // 收藏页（Filter=Favorites）展示的都是收藏，恒「取消收藏」；其它页按行当前状态。
+                    item.Visibility = row?.IsTransientP2pPeer == true ? Visibility.Collapsed : Visibility.Visible;
+                    var favorited = vm.Filter == ConnectionFilter.Favorites || row?.IsFavorite == true;
+                    item.Header = favorited ? "取消收藏" : "收藏";
+                    MenuItemAssist.SetIconKey(item, favorited ? "Ui.Favorite.Filled" : "Ui.Favorite");
                     break;
                 case "acceleration":
                     ConfigureAccelerationSubmenu(item, vm, row);
@@ -669,28 +942,29 @@ public partial class ConnectionsPage : UserControl
                     ConfigureMacStreamSubmenu(item, vm, row);
                     break;
                 case "wake":
-                    item.Visibility = vm.SupportsWake ? Visibility.Visible : Visibility.Collapsed;
+                    item.Visibility = vm.SupportsWake && row?.IsP2pConnection != true ? Visibility.Visible : Visibility.Collapsed;
                     item.Header = vm.IsWaitingForWake(row) ? "取消唤醒后连接" : "网络唤醒";
                     break;
+                case "edit":
                 case "duplicate":
                 case "move":
                 case "credential":
                 case "delete":
-                    item.Visibility = isAll ? Visibility.Visible : Visibility.Collapsed;
+                    var hideForWinDirect = row?.IsWindowsDirectConnection == true && item.Tag as string is "edit" or "duplicate" or "move" or "credential";
+                    item.Visibility = isAll && row?.IsTransientP2pPeer != true && !hideForWinDirect
+                        ? Visibility.Visible
+                        : (item.Tag as string == "delete" && row?.IsWindowsDirectConnection == true && !row.IsTransientP2pPeer
+                            ? Visibility.Visible
+                            : Visibility.Collapsed);
                     break;
                 case "locate":
-                    item.Visibility = isAll ? Visibility.Collapsed : Visibility.Visible;
+                    item.Visibility = isAll || row?.IsTransientP2pPeer == true || row?.IsWindowsDirectConnection == true ? Visibility.Collapsed : Visibility.Visible;
                     break;
                 case "filetransfer":
+                    item.Visibility = row?.IsTransientP2pPeer == true || row?.IsWindowsDirectConnection == true ? Visibility.Collapsed : Visibility.Visible;
                     // VNC 协议本身没有文件传输通道：菜单项置灰并在提示里说明，而不是悄悄隐藏让人找不到。
                     item.IsEnabled = row?.SupportsFileTransfer != false;
                     item.ToolTip = row?.FileTransferHint;
-                    break;
-                case "favorite":
-                    // 收藏页（Filter=Favorites）展示的都是收藏，恒「取消收藏」；其它页按行当前状态。
-                    var favorited = vm.Filter == ConnectionFilter.Favorites || row?.IsFavorite == true;
-                    item.Header = favorited ? "取消收藏" : "收藏";
-                    MenuItemAssist.SetIconKey(item, favorited ? "Ui.Favorite.Filled" : "Ui.Favorite");
                     break;
             }
         }
@@ -752,6 +1026,57 @@ public partial class ConnectionsPage : UserControl
             var connection = menu.DataContext as ConnectionItemViewModel
                 ?? (menu.PlacementTarget as FrameworkElement)?.DataContext as ConnectionItemViewModel;
             PopulateChangeCredential(menu, connection);
+        }
+    }
+
+    private void OnJumpHostSubmenuOpened(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuItem jumpMenu || !ReferenceEquals(e.OriginalSource, jumpMenu) || ViewModel is not { } vm) return;
+        e.Handled = true;
+        var menu = FindParentContextMenu(jumpMenu);
+        var row = menu?.DataContext as ConnectionItemViewModel
+            ?? (menu?.PlacementTarget as FrameworkElement)?.DataContext as ConnectionItemViewModel
+            ?? jumpMenu.DataContext as ConnectionItemViewModel;
+        if (row is null) return;
+
+        jumpMenu.Items.Clear();
+        var currentJumpId = row.Profile.Network.JumpConnectionId;
+
+        var noneItem = new MenuItem
+        {
+            Header = "无",
+            IsCheckable = true,
+            IsChecked = currentJumpId is null,
+        };
+        noneItem.Click += (_, _) => _ = vm.SetJumpConnectionForRowAsync(row, null);
+        jumpMenu.Items.Add(noneItem);
+
+        var candidates = vm.GetJumpHostCandidates(row);
+        if (candidates.Count > 0) jumpMenu.Items.Add(new Separator());
+        foreach (var ssh in candidates)
+        {
+            var targetId = ssh.Id;
+            var sItem = new MenuItem
+            {
+                Header = $"{ssh.Name}（{ssh.Host}）",
+                IsCheckable = true,
+                IsChecked = currentJumpId == targetId,
+            };
+            sItem.Click += (_, _) => _ = vm.SetJumpConnectionForRowAsync(row, targetId);
+            jumpMenu.Items.Add(sItem);
+        }
+
+        if (row.IsWindowsDirectConnection)
+        {
+            jumpMenu.Items.Add(new Separator());
+            var curHost = (row.Profile.Host ?? string.Empty).Trim();
+            var hostText = string.IsNullOrEmpty(curHost) || curHost.Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase)
+                ? "未设置"
+                : curHost;
+            var hostItem = new MenuItem { Header = $"设置内网地址（{hostText}）…" };
+            MenuItemAssist.SetIconKey(hostItem, "Ui.Edit");
+            hostItem.Click += (_, _) => _ = vm.EditWindowsDirectHostAsync(row);
+            jumpMenu.Items.Add(hostItem);
         }
     }
 
@@ -837,6 +1162,11 @@ public partial class ConnectionsPage : UserControl
     {
         if (ResolveItem(sender) is { } item && ViewModel is { } viewModel)
         {
+            if (item.IsLocalSelfDevice)
+            {
+                OnDirectStatusClick(sender, e);
+                return;
+            }
             await viewModel.ConnectAsync(item);
         }
     }
@@ -939,6 +1269,60 @@ public partial class ConnectionsPage : UserControl
         }
     }
 
+    private static void ConfigureWinStreamSubmenu(MenuItem winMenu, ConnectionsPageViewModel vm, ConnectionItemViewModel? row)
+    {
+        if (!vm.CanOpenWinStream(row))
+        {
+            winMenu.Visibility = Visibility.Collapsed;
+            return;
+        }
+        winMenu.Visibility = Visibility.Visible;
+        winMenu.Header = row!.Profile.Rdp.PreferWinStream ? "Windows 高速画面（默认）" : "Windows 高速画面";
+        winMenu.Tag = "winstream";
+        winMenu.DataContext = row;
+    }
+
+    private void OnWinStreamSubmenuOpened(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuItem winMenu || ViewModel is not { } vm) return;
+        var row = winMenu.DataContext as ConnectionItemViewModel ?? ResolveItem(winMenu);
+        if (row is null || !vm.CanOpenWinStream(row)) return;
+
+        winMenu.Items.Clear();
+
+        void Add(string header, string? iconKey, RoutedEventHandler onClick, bool isChecked = false)
+        {
+            var mi = new MenuItem
+            {
+                Header = header,
+                IsCheckable = isChecked,
+                IsChecked = isChecked,
+            };
+            if (!string.IsNullOrEmpty(iconKey))
+                MenuItemAssist.SetIconKey(mi, iconKey);
+            mi.Click += onClick;
+            winMenu.Items.Add(mi);
+        }
+
+        var statusLine = row.IsP2pOnline
+            ? (row.IsP2pWinStreamReady ? "直连在线 · 支持高速画面" : "直连在线")
+            : "等待对端上线";
+        winMenu.Items.Add(new MenuItem { Header = statusLine, IsEnabled = false });
+        winMenu.Items.Add(new Separator());
+
+        Add("高速画面连接", "Ui.Connect", (_, _) => vm.OpenWinStreamForItem(row));
+        Add("标准 RDP 连接", "Ui.Connect", (_, _) => vm.OpenStandardRdpForItem(row));
+        winMenu.Items.Add(new Separator());
+        var preferItem = new MenuItem
+        {
+            Header = "默认使用高速画面",
+            IsCheckable = true,
+            IsChecked = row.Profile.Rdp.PreferWinStream,
+        };
+        preferItem.Click += (_, _) => _ = vm.TogglePreferWinStreamAsync(row);
+        winMenu.Items.Add(preferItem);
+    }
+
     private static void ConfigureMacStreamSubmenu(MenuItem macMenu, ConnectionsPageViewModel vm, ConnectionItemViewModel? row)
     {
         if (!vm.CanConfigureMacStream(row))
@@ -980,7 +1364,7 @@ public partial class ConnectionsPage : UserControl
 
         void AppendMacSshAndQualitySubmenus()
         {
-            var qualityMenu = new MenuItem { Header = "画面画质" };
+            var qualityMenu = new MenuItem { Header = "画质" };
             MenuItemAssist.SetIconKey(qualityMenu, "Ui.Resolution");
             void AddQuality(string label, RemoteFlow.Core.MacStream.MacStreamQuality q)
             {
@@ -988,18 +1372,30 @@ public partial class ConnectionsPage : UserControl
                 qItem.Click += (_, _) => _ = vm.SetMacStreamQualityForRowAsync(row, q);
                 qualityMenu.Items.Add(qItem);
             }
-            AddQuality("标清流畅（标准分辨率 · 省流低延迟）", RemoteFlow.Core.MacStream.MacStreamQuality.Smooth);
-            AddQuality("高清均衡（1080p+ 清晰 · 推荐）", RemoteFlow.Core.MacStream.MacStreamQuality.Balanced);
-            AddQuality("超清原画（原生高分屏 · 精细锐利）", RemoteFlow.Core.MacStream.MacStreamQuality.Retina);
+            AddQuality("流畅", RemoteFlow.Core.MacStream.MacStreamQuality.Smooth);
+            AddQuality("均衡", RemoteFlow.Core.MacStream.MacStreamQuality.Balanced);
+            AddQuality("超清", RemoteFlow.Core.MacStream.MacStreamQuality.Retina);
             macMenu.Items.Add(qualityMenu);
 
             var linkedId = row.Profile.Vnc.MacStream.LinkedSshProfileId;
-            var sshMenu = new MenuItem { Header = "关联 Mac SSH 连接" };
+            var sshMenu = new MenuItem { Header = "关联 SSH" };
             MenuItemAssist.SetIconKey(sshMenu, "Ui.ProtocolSsh");
-            var autoItem = new MenuItem { Header = "自动匹配（按主机地址）", IsCheckable = true, IsChecked = linkedId is null };
+            var noneItem = new MenuItem
+            {
+                Header = "无",
+                IsCheckable = true,
+                IsChecked = linkedId == RemoteFlow.Core.MacStream.MacStreamOptions.UnlinkedSshId,
+            };
+            noneItem.Click += (_, _) => _ = vm.SetMacStreamLinkedSshForRowAsync(row, RemoteFlow.Core.MacStream.MacStreamOptions.UnlinkedSshId);
+            sshMenu.Items.Add(noneItem);
+
+            var autoItem = new MenuItem { Header = "自动匹配", IsCheckable = true, IsChecked = linkedId is null };
             autoItem.Click += (_, _) => _ = vm.SetMacStreamLinkedSshForRowAsync(row, null);
             sshMenu.Items.Add(autoItem);
-            foreach (var ssh in vm.GetMacSshCandidates())
+
+            var candidates = vm.GetMacSshCandidates();
+            if (candidates.Count > 0) sshMenu.Items.Add(new Separator());
+            foreach (var ssh in candidates)
             {
                 var targetId = ssh.Id;
                 var sItem = new MenuItem { Header = $"{ssh.Name}（{ssh.Host}:{ssh.Port}）", IsCheckable = true, IsChecked = linkedId == targetId };
@@ -1011,28 +1407,46 @@ public partial class ConnectionsPage : UserControl
 
         if (deployed)
         {
-            macMenu.Items.Add(new MenuItem { Header = row.MacStreamSummaryText, IsEnabled = false });
+            var statusLabel = enabled
+                ? (row.IsP2pConnection ? "已启用 · 对等直连 (P2P)" : "已启用 · 局域网或 SSH 隧道")
+                : "已停用";
+            macMenu.Items.Add(new MenuItem { Header = statusLabel, IsEnabled = false });
             macMenu.Items.Add(new Separator());
-            Add("默认启用高速画面", string.Empty,
+            Add("设为默认模式", string.Empty,
                 (_, _) => _ = vm.ToggleMacStreamEnabledForRowCommand.ExecuteAsync(row),
                 isCheckable: true, isChecked: enabled);
-            Add("以标准 VNC 连接（兼容锁屏）", "Ui.ProtocolVnc",
+            Add("以标准 VNC 连接", "Ui.ProtocolVnc",
                 (_, _) => vm.OpenStandardVncForRowCommand.Execute(row));
             macMenu.Items.Add(new Separator());
             AppendMacSshAndQualitySubmenus();
             macMenu.Items.Add(new Separator());
-            Add("重新接入并同步令牌", "Ui.Connect", (_, _) => _ = vm.AdoptMacStreamForRowCommand.ExecuteAsync(row));
-            Add("检查 Mac 环境与权限", "Ui.Pending", (_, _) => _ = vm.ProbeMacStreamForRowCommand.ExecuteAsync(row));
-            Add("重启轻代理", "Ui.Refresh", (_, _) => _ = vm.RestartMacStreamForRowCommand.ExecuteAsync(row));
-            Add("更新或重新部署轻代理…", "Ui.Download", (_, _) => _ = vm.DeployMacStreamForRowCommand.ExecuteAsync(row));
-            macMenu.Items.Add(new Separator());
-            Add("卸载 Mac 轻代理…", "Ui.Delete", (_, _) => _ = vm.UninstallMacStreamForRowCommand.ExecuteAsync(row), isDanger: true);
+            if (row.IsP2pConnection)
+                Add("停用对等直连 (P2P)", "Ui.Disconnected", (_, _) => _ = vm.DisableMacP2pForRowCommand.ExecuteAsync(row));
+            else
+                Add("启用对等直连 (P2P)…", "ResourceIcon.Direct", (_, _) => _ = vm.EnableMacP2pForRowCommand.ExecuteAsync(row));
+
+            var maintMenu = new MenuItem { Header = "维护" };
+            MenuItemAssist.SetIconKey(maintMenu, "Ui.Settings");
+            void AddMaint(string header, string? iconKey, RoutedEventHandler onClick, bool isDanger = false)
+            {
+                var mi = new MenuItem { Header = header };
+                if (!string.IsNullOrEmpty(iconKey)) MenuItemAssist.SetIconKey(mi, iconKey);
+                if (isDanger) MenuItemAssist.SetIsDanger(mi, true);
+                mi.Click += onClick;
+                maintMenu.Items.Add(mi);
+            }
+            AddMaint("检查状态与权限", "Ui.Pending", (_, _) => _ = vm.ProbeMacStreamForRowCommand.ExecuteAsync(row));
+            AddMaint("同步凭据", "Ui.Connect", (_, _) => _ = vm.AdoptMacStreamForRowCommand.ExecuteAsync(row));
+            AddMaint("重新启动代理", "Ui.Refresh", (_, _) => _ = vm.RestartMacStreamForRowCommand.ExecuteAsync(row));
+            AddMaint("更新代理…", "Ui.Download", (_, _) => _ = vm.DeployMacStreamForRowCommand.ExecuteAsync(row));
+            maintMenu.Items.Add(new Separator());
+            AddMaint("卸载代理…", "Ui.Delete", (_, _) => _ = vm.UninstallMacStreamForRowCommand.ExecuteAsync(row), isDanger: true);
+            macMenu.Items.Add(maintMenu);
         }
         else
         {
-            Add("接入现有轻代理", "Ui.Connect", (_, _) => _ = vm.AdoptMacStreamForRowCommand.ExecuteAsync(row));
-            Add("通过 SSH 一键部署轻代理…", "Ui.Add", (_, _) => _ = vm.DeployMacStreamForRowCommand.ExecuteAsync(row));
-            Add("检查 Mac 环境", "Ui.Pending", (_, _) => _ = vm.ProbeMacStreamForRowCommand.ExecuteAsync(row));
+            Add("启用高速画面…", "Ui.FastStream", (_, _) => _ = vm.EnableMacStreamWizardForRowCommand.ExecuteAsync(row));
+            Add("检查状态", "Ui.Pending", (_, _) => _ = vm.ProbeMacStreamForRowCommand.ExecuteAsync(row));
             macMenu.Items.Add(new Separator());
             AppendMacSshAndQualitySubmenus();
         }
@@ -1052,6 +1466,11 @@ public partial class ConnectionsPage : UserControl
         if ((sender as FrameworkElement)?.DataContext is ConnectionItemViewModel item
             && ViewModel is { IsMultiSelect: false } viewModel)
         {
+            if (item.IsLocalSelfDevice)
+            {
+                OnDirectStatusClick(sender, e);
+                return;
+            }
             await viewModel.ConnectAsync(item);
         }
     }
@@ -1133,13 +1552,61 @@ public partial class ConnectionsPage : UserControl
 
     private void OnCopyAddressMenuClick(object sender, RoutedEventArgs e)
     {
-        if (ResolveItem(sender) is { } item)
+        if (ResolveItem(sender) is { } item && !string.IsNullOrEmpty(item.CopyableAddress))
         {
-            ClipboardText.TryCopy(item.Host);
+            ClipboardText.TryCopy(item.CopyableAddress);
+        }
+    }
+
+    private void OnFallbackStandardRdpMenuClick(object sender, RoutedEventArgs e)
+    {
+        if (ResolveItem(sender) is { } item && ViewModel is { } viewModel)
+        {
+            viewModel.OpenStandardRdpForItem(item);
+        }
+    }
+
+    private void OnMacStreamTunnelMenuClick(object sender, RoutedEventArgs e)
+    {
+        if (ResolveItem(sender) is { } item && ViewModel is { } viewModel)
+        {
+            viewModel.OpenMacStreamTunnelForRowCommand.Execute(item);
+        }
+    }
+
+    private void OnWinStreamTunnelMenuClick(object sender, RoutedEventArgs e)
+    {
+        if (ResolveItem(sender) is { } item && ViewModel is { } viewModel)
+        {
+            viewModel.OpenWinStreamTunnelForRowCommand.Execute(item);
+        }
+    }
+
+    private void OnFallbackStandardVncMenuClick(object sender, RoutedEventArgs e)
+    {
+        if (ResolveItem(sender) is { } item && ViewModel is { } viewModel)
+        {
+            viewModel.OpenStandardVncForRowCommand.Execute(item);
         }
     }
 
     /// <summary>在工作区打开文件传输 Tab（不建立会话）。</summary>
+    private void OnWinStreamMenuClick(object sender, RoutedEventArgs e)
+    {
+        if (ResolveItem(sender) is { } item && ViewModel is { } viewModel)
+        {
+            viewModel.OpenWinStreamForItem(item);
+        }
+    }
+
+    private void OnSaveTransientP2pMenuClick(object sender, RoutedEventArgs e)
+    {
+        if (ResolveItem(sender) is { } item && ViewModel is { } viewModel)
+        {
+            _ = viewModel.SaveTransientP2pItemAsync(item);
+        }
+    }
+
     private void OnPowerShellMenuClick(object sender, RoutedEventArgs e)
     {
         if (ResolveItem(sender) is { } item && ViewModel is { } viewModel)

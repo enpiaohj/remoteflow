@@ -61,11 +61,31 @@ public sealed class P2pReliableMux : IAsyncDisposable
         // 控制端分配奇数流 Id，被控端分配偶数流 Id，彻底避免双端并发开流 Id 冲突。
         _nextStreamId = isController ? -1 : 0;
 
+        // 【紧急修复】增大 UDP 接收缓冲区到 2MB，避免高帧率视频 + 高频鼠标导致丢包
+        try
+        {
+            link.Socket.ReceiveBufferSize = 2 * 1024 * 1024;
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "无法设置 UDP 接收缓冲区大小（2MB），可能影响高速画面稳定性");
+        }
+
         _recvLoop = Task.Run(ReceiveLoopAsync);
         _retransmitLoop = Task.Run(RetransmitAndKeepAliveLoopAsync);
     }
 
     public P2pPunchedLink Link => _link;
+
+    /// <summary>收到非可靠流直通数据报（<c>0x50–0x53</c>：视频分片、音频帧、二进制极速输入与媒体控制）时触发。</summary>
+    public event Action<byte, ReadOnlyMemory<byte>>? RawDatagramReceived;
+
+    /// <summary>经已打通的 AES-256-GCM 加密 UDP 链路直发原始数据报（绕过有序流队头阻塞，供高速画面与游戏鼠标使用）。</summary>
+    public ValueTask SendRawDatagramAsync(ReadOnlyMemory<byte> plaintextPacket, CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return SendEncryptedTrackedAsync(plaintextPacket, ct);
+    }
 
     /// <summary>打开一条到对端指定白名单服务（如 "rdp" / "ssh" / "vnc"）的可靠字节流（带 StreamOpen 重传握手）。</summary>
     public async Task<P2pMuxStream> OpenStreamAsync(string serviceName, CancellationToken ct = default)
@@ -187,6 +207,16 @@ public sealed class P2pReliableMux : IAsyncDisposable
             Volatile.Write(ref _lastPeerRecvTicks, Stopwatch.GetTimestamp());
             var type = (P2pPacketType)plain[0];
 
+            // 通过完整 AES-256-GCM 认证与防重放校验后，仅在收到正式会话/媒体报文（排除生日打洞阶段遗留在途的
+            // PunchProbe/PunchAck 迟到探测包）时自动漫游回包地址，避免被已关闭的临时探测端口短暂拉偏。
+            if (!_link.UsesRelay
+                && type is not (P2pPacketType.PunchProbe or P2pPacketType.PunchAck)
+                && res.RemoteEndPoint is IPEndPoint fromEp
+                && _link.TryUpdateRemoteEndPoint(fromEp))
+            {
+                _logger?.LogInformation("P2P 对端地址已自动漫游至 {Endpoint}（经 AES-256-GCM 认证）", fromEp);
+            }
+
             switch (type)
             {
                 case P2pPacketType.KeepAlive:
@@ -257,6 +287,16 @@ public sealed class P2pReliableMux : IAsyncDisposable
                     {
                         stream.OnIncomingClose(finalSeq);
                     }
+                    break;
+                }
+
+                case P2pPacketType.MediaVideoChunk:
+                case P2pPacketType.MediaAudioChunk:
+                case P2pPacketType.InputFastControl:
+                case P2pPacketType.MediaControl:
+                {
+                    try { RawDatagramReceived?.Invoke(plain[0], plain); }
+                    catch (Exception ex) { _logger?.LogDebug(ex, "P2P 原始媒体数据报回调异常"); }
                     break;
                 }
             }

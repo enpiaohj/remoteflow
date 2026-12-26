@@ -129,6 +129,19 @@ public sealed class CloudSyncService(
             return null;
         }
 
+        // 若旧版使用的是随机生成的 CloudDeviceId，直接清理旧会话并切换为硬件锚定的全球唯一设备 ID，
+        // 避免历史随机设备或跨机复制配置导致重复设备/顶号。
+        if (HardwareDeviceIdentity.TryGetStableDeviceId(out var hwId)
+            && !string.Equals(settings.CloudDeviceId, hwId, StringComparison.OrdinalIgnoreCase))
+        {
+            logger.LogInformation("检测到旧随机设备 ID，已自动切换为硬件锚定全球唯一 ID（识别码 {Code}），请重新登录云同步绑定本机",
+                HardwareDeviceIdentity.FormatDeviceCode(hwId));
+            settings.CloudDeviceId = hwId;
+            await settingsStore.SaveAsync(settings, ct);
+            await tokenStore.ClearAsync(ct);
+            return null;
+        }
+
         if (await tokenStore.GetAsync(ct) is not { } session)
         {
             return null;
@@ -415,6 +428,13 @@ public sealed class CloudSyncService(
 
     private string EnsureDeviceId()
     {
+        // 优先使用操作系统硬件锚定的全球唯一设备 ID（重装/清配置/复制设置目录均不变且绝不撞车）。
+        if (HardwareDeviceIdentity.TryGetStableDeviceId(out var hwId))
+        {
+            settings.CloudDeviceId = hwId;
+            return hwId;
+        }
+
         if (string.IsNullOrWhiteSpace(settings.CloudDeviceId))
         {
             settings.CloudDeviceId = Guid.NewGuid().ToString("N");

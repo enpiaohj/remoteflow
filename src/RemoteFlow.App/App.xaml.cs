@@ -99,9 +99,13 @@ public partial class App : System.Windows.Application
         RegisterGlobalExceptionHandlers();
 
         // 随系统启动（开机启动项带 --startup）：直接驻留托盘，不弹主窗口；手动打开则正常显示。
-        var startHidden = e.Args.Contains(WpfLaunchOnStartupService.StartupArgument);
+        var startHidden = e.Args.Contains(WpfLaunchOnStartupService.StartupArgument)
+            || ConsumeElevatedHiddenFlag(e.Args);
 
-        // 更新后重启：旧进程还在退出途中，稍等它释放单实例互斥体，而不是把自己当成重复实例退掉。
+        // 更新后重启或一键提权重启：旧进程还在退出途中，稍等它释放单实例互斥体，而不是把自己当成重复实例退掉。
+        var waitPreviousExit = e.Args.Contains(WpfUpdateInstaller.AfterUpdateArgument)
+            || e.Args.Contains(WpfUpdateInstaller.UpdateFailedArgument)
+            || e.Args.Contains("--elevated-restart", StringComparer.OrdinalIgnoreCase);
         var afterUpdate = e.Args.Contains(WpfUpdateInstaller.AfterUpdateArgument)
             || e.Args.Contains(WpfUpdateInstaller.UpdateFailedArgument);
 
@@ -109,7 +113,7 @@ public partial class App : System.Windows.Application
         // 也不监听「显示主窗口」事件——否则它会把真实实例的激活请求抢走，或被真实实例吞掉。
         var isolated = IsIsolatedInstance();
 
-        if (!isolated && !TryAcquireSingleInstance(afterUpdate ? TimeSpan.FromSeconds(20) : TimeSpan.Zero))
+        if (!isolated && !TryAcquireSingleInstance(waitPreviousExit ? TimeSpan.FromSeconds(20) : TimeSpan.Zero))
         {
             // 随系统启动的重复实例不打扰；用户手动再次打开，则让已在运行的实例显示主窗口。
             if (!startHidden && !SignalExistingInstance())
@@ -139,6 +143,12 @@ public partial class App : System.Windows.Application
 
             LoggingSetup.SetDebug(_services.GetRequiredService<AppSettings>().LogLevel == AppLogLevel.Debug);
             _logger.LogInformation("RemoteFlow 启动，数据目录 {DataDirectory}", paths.DataDirectory);
+
+            // 已启用「被控端管理员自启」但当前是普通权限实例：经免 UAC 计划任务直接拉起管理员实例并退出本实例。
+            if (!isolated && TryRelaunchViaElevatedTask(e.Args, startHidden))
+            {
+                return;
+            }
 
             // 崩溃恢复标记：读上次退出状态 → 若异常退出写 recovery 日志 → 武装本次 cleanExit:false。
             InitializeSessionState(paths, loggerFactory);
@@ -176,6 +186,7 @@ public partial class App : System.Windows.Application
             _resourceMonitor = new ResourceMonitor(
                 _services.GetRequiredService<AppServices.SessionManager>(),
                 _services.GetRequiredService<ILogger<ResourceMonitor>>());
+            Microsoft.Win32.SystemEvents.PowerModeChanged += OnSystemPowerModeChanged;
             // 失败标记只读取一次；随系统启动（驻留托盘）时不弹窗打扰，留到下次手动打开再提示。
             var updateFailed = !startHidden && WpfUpdateInstaller.ConsumeFailureMarker();
             InitializeUpdates(afterUpdate, updateFailed);
@@ -304,6 +315,203 @@ public partial class App : System.Windows.Application
     /// 解析数据目录。设置文件本身也在数据目录里，因此先用默认位置读一次设置，
     /// 若用户指定了自定义目录再据此重建路径。
     /// </summary>
+    private const string ElevatedTaskName = "RemoteFlow Elevated Host";
+
+    private static string ElevatedHiddenFlagPath => System.IO.Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RemoteFlow", "elevated-hidden.flag");
+
+    /// <summary>管理员实例由计划任务拉起时，继承原实例「随系统启动驻留托盘」的隐藏启动意图。</summary>
+    private static bool ConsumeElevatedHiddenFlag(string[] args)
+    {
+        if (!args.Contains("--elevated-restart", StringComparer.OrdinalIgnoreCase)) return false;
+        try
+        {
+            var flag = ElevatedHiddenFlagPath;
+            if (!System.IO.File.Exists(flag)) return false;
+            System.IO.File.Delete(flag);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string? RunSchtasks(string arguments, out int exitCode)
+    {
+        exitCode = -1;
+        try
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo("schtasks.exe", arguments)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = System.Text.Encoding.Default,
+            };
+            using var proc = System.Diagnostics.Process.Start(psi);
+            if (proc is null) return null;
+            var output = proc.StandardOutput.ReadToEnd();
+            if (!proc.WaitForExit(10_000))
+            {
+                try { proc.Kill(); } catch { }
+                return null;
+            }
+            exitCode = proc.ExitCode;
+            return output;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private bool TryRelaunchViaElevatedTask(string[] args, bool startHidden)
+    {
+        try
+        {
+            var settings = _services!.GetRequiredService<AppSettings>();
+            if (!settings.P2p.RunElevated || IsCurrentProcessElevated()) return false;
+            if (args.Contains("--elevated-restart", StringComparer.OrdinalIgnoreCase)) return false;
+
+            var exe = Environment.ProcessPath;
+            if (string.IsNullOrWhiteSpace(exe)) return false;
+
+            // 计划任务必须存在且指向当前 exe：否则（如应用路径变化）不走自动提权，避免本实例退出后无人接手。
+            var xml = RunSchtasks($"/Query /TN \"{ElevatedTaskName}\" /XML", out var queryCode);
+            if (queryCode != 0 || xml is null || xml.IndexOf(exe, StringComparison.OrdinalIgnoreCase) < 0) return false;
+
+            if (startHidden)
+            {
+                try { System.IO.File.WriteAllText(ElevatedHiddenFlagPath, "1"); } catch { }
+            }
+
+            // 释放单实例互斥体，让管理员实例（--elevated-restart 会等待最多 20 秒）接手。
+            if (_ownsMutex)
+            {
+                SingleInstanceMutex.ReleaseMutex();
+                _ownsMutex = false;
+            }
+
+            RunSchtasks($"/Run /TN \"{ElevatedTaskName}\"", out var runCode);
+            if (runCode == 0)
+            {
+                _logger?.LogInformation("已通过免 UAC 计划任务以管理员权限重新启动 RemoteFlow");
+                Shutdown(0);
+                return true;
+            }
+
+            // 失败：重新拿回互斥体，继续以普通权限运行。
+            TryAcquireSingleInstance(TimeSpan.Zero);
+            try { System.IO.File.Delete(ElevatedHiddenFlagPath); } catch { }
+            return false;
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "经计划任务提权启动失败，继续以普通权限运行");
+            return false;
+        }
+    }
+
+    /// <summary>创建 / 删除「最高权限、无触发器、仅按需运行」的计划任务（仅用户授权一次 UAC）。</summary>
+    private static Task<bool> SetElevatedTaskAsync(bool enable)
+    {
+        return Task.Run(() =>
+        {
+            string? xmlPath = null;
+            try
+            {
+                var exe = Environment.ProcessPath;
+                string arguments;
+                if (enable)
+                {
+                    if (string.IsNullOrWhiteSpace(exe)) return false;
+                    xmlPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"rf-elevated-{Guid.NewGuid():N}.xml");
+                    var xml = "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n"
+                        + "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">"
+                        + "<Principals><Principal id=\"Author\"><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>"
+                        + "<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>"
+                        + "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"
+                        + "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit><AllowStartOnDemand>true</AllowStartOnDemand><Enabled>true</Enabled></Settings>"
+                        + $"<Actions Context=\"Author\"><Exec><Command>{System.Security.SecurityElement.Escape(exe)}</Command><Arguments>--elevated-restart</Arguments></Exec></Actions>"
+                        + "</Task>";
+                    System.IO.File.WriteAllText(xmlPath, xml, System.Text.Encoding.Unicode);
+                    arguments = $"/Create /TN \"{ElevatedTaskName}\" /XML \"{xmlPath}\" /F";
+                }
+                else
+                {
+                    arguments = $"/Delete /TN \"{ElevatedTaskName}\" /F";
+                }
+
+                var psi = new System.Diagnostics.ProcessStartInfo("schtasks.exe", arguments)
+                {
+                    UseShellExecute = true,
+                    Verb = "runas",
+                    WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden,
+                };
+                using var proc = System.Diagnostics.Process.Start(psi);
+                if (proc is null) return false;
+                proc.WaitForExit(30_000);
+                return proc.HasExited && proc.ExitCode == 0;
+            }
+            catch (System.ComponentModel.Win32Exception)
+            {
+                return false; // 用户取消 UAC
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                if (xmlPath is not null)
+                {
+                    try { System.IO.File.Delete(xmlPath); } catch { }
+                }
+            }
+        });
+    }
+
+    private static bool IsCurrentProcessElevated()
+    {
+        try
+        {
+            using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+            return new System.Security.Principal.WindowsPrincipal(identity)
+                .IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private Task RestartProcessElevatedAsync()
+    {
+        var exe = Environment.ProcessPath;
+        if (string.IsNullOrWhiteSpace(exe)) return Task.CompletedTask;
+        try
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = exe,
+                Arguments = "--elevated-restart",
+                UseShellExecute = true,
+                Verb = "runas",
+            };
+            if (System.Diagnostics.Process.Start(psi) is not null)
+            {
+                Shutdown();
+            }
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            // 用户在 UAC 对话框点取消，静默忽略。
+        }
+        return Task.CompletedTask;
+    }
+
     private static AppPaths ResolvePaths()
     {
         // 开发 / 测试用：REMOTEFLOW_DATA_DIR 指向某个目录时，数据库、保险库、设置与日志全部落在那里，
@@ -414,9 +622,22 @@ public partial class App : System.Windows.Application
             sp.GetRequiredService<ISshHostKeyPolicy>(),
             sp.GetRequiredService<ISshInteractiveAuthPrompt>(),
             sp.GetRequiredService<ILogger<AppServices.MacStreamService>>(),
-            sp.GetService<RemoteFlow.Core.Cloud.ISyncChangeTracker>()));
+            sp.GetService<RemoteFlow.Core.Cloud.ISyncChangeTracker>(),
+            sp.GetService<AppsCloudClient>(),
+            sp.GetService<RemoteFlow.Core.Cloud.IVaultKeyStore>(),
+            sp.GetService<RemoteFlow.Core.P2p.IP2pVaultContextProvider>(),
+            sp.GetService<AppSettings>(),
+            sp.GetService<RemoteFlow.Core.P2p.IP2pService>()));
 
-        // P2P 点对点直连（appscloud.cn 纯信令协调，绝不中继流量；支持用户自有中继 SSH 一键部署）。
+        // P2P 点对点直连（appscloud.cn 纯信令协调，绝不中继流量；支持用户自有中继 SSH 一键部署与 Windows 高速画面直通 / SSH 隧道）。
+        services.AddSingleton<RemoteFlow.Core.WinStream.IWinStreamHostSessionFactory, RemoteFlow.Infrastructure.Windows.WinStream.WinStreamHostSessionFactory>();
+        services.AddSingleton<ISessionKindProvider, WinStreamSessionProvider>();
+        services.AddSingleton<ISessionKindProvider, WinStreamTunnelSessionProvider>();
+        services.AddSingleton<RemoteFlow.Infrastructure.Windows.WinStream.WinStreamTcpListener>(sp =>
+            new RemoteFlow.Infrastructure.Windows.WinStream.WinStreamTcpListener(
+                sp.GetRequiredService<RemoteFlow.Core.P2p.IP2pVaultContextProvider>(),
+                sp.GetRequiredService<RemoteFlow.Core.WinStream.IWinStreamHostSessionFactory>(),
+                sp.GetRequiredService<ILogger<RemoteFlow.Infrastructure.Windows.WinStream.WinStreamTcpListener>>()));
         services.AddSingleton<RemoteFlow.Core.P2p.IP2pRelayDeployer>(sp => new AppServices.SshP2pRelayDeployer(
             sp.GetRequiredService<RemoteFlow.Core.Tunnels.IRemoteShellFactory>(),
             sp.GetRequiredService<ISshHostKeyPolicy>(),
@@ -434,9 +655,19 @@ public partial class App : System.Windows.Application
             sp.GetRequiredService<ISshHostKeyPolicy>(),
             sp.GetRequiredService<ISshInteractiveAuthPrompt>(),
             sp.GetService<RemoteFlow.Core.Cloud.ISyncChangeTracker>(),
-            sp.GetRequiredService<ILogger<AppServices.P2pCoordinatorService>>()));
+            sp.GetRequiredService<ILogger<AppServices.P2pCoordinatorService>>(),
+            sp.GetService<RemoteFlow.Core.WinStream.IWinStreamHostSessionFactory>()));
         services.AddSingleton<RemoteFlow.Core.P2p.IP2pService>(sp => sp.GetRequiredService<AppServices.P2pCoordinatorService>());
         services.AddSingleton<RemoteFlow.Core.P2p.IP2pRouteFactory>(sp => sp.GetRequiredService<AppServices.P2pCoordinatorService>());
+        services.AddSingleton<WindowsResidentP2pSyncBridge>(sp => new WindowsResidentP2pSyncBridge(
+            sp.GetRequiredService<AppSettings>(),
+            sp.GetRequiredService<RemoteFlow.Core.Cloud.ICloudTokenStore>(),
+            sp.GetRequiredService<RemoteFlow.Core.Cloud.IVaultKeyStore>(),
+            sp.GetRequiredService<RemoteFlow.Core.P2p.IP2pVaultContextProvider>(),
+            sp.GetRequiredService<RemoteFlow.Core.P2p.IP2pRelaySecretStore>(),
+            sp.GetRequiredService<AppServices.P2pCoordinatorService>(),
+            sp.GetRequiredService<ILogger<WindowsResidentP2pSyncBridge>>(),
+            IsIsolatedInstance()));
 
         // ── 协议 Provider：新增协议只需在此追加一行 ───────────────
         services.AddSingleton<IConnectionProvider, RdpConnectionProvider>();
@@ -691,13 +922,44 @@ public partial class App : System.Windows.Application
 
         // 托盘图标让「关闭即最小化」有一个明确的退出入口。
         // 菜单动作（新建连接 / 最近连接 / 切换会话 / 设置）统一收敛到 MainViewModel，托盘不重复实现。
+        var settingsVm = Services.GetRequiredService<SettingsPageViewModel>();
+        settingsVm.IsRunningAsAdmin = IsCurrentProcessElevated();
+        settingsVm.RestartAsAdminAsync = RestartProcessElevatedAsync;
+        settingsVm.SetElevatedAutoLaunchAsync = SetElevatedTaskAsync;
+        settingsVm.GetWinStreamServiceStatus = RemoteFlow.Infrastructure.Windows.WinStream.WinStreamServiceEntry.GetStatus;
+        settingsVm.SetWinStreamServiceEnabledAsync = async enable =>
+        {
+            if (!enable)
+            {
+                try
+                {
+                    await RemoteFlow.Infrastructure.Windows.WinStream.WindowsResidentP2pProtocol.SendRequestAsync(
+                        new RemoteFlow.Infrastructure.Windows.WinStream.ResidentP2pIpcRequest(
+                            RemoteFlow.Infrastructure.Windows.WinStream.WindowsResidentP2pProtocol.CmdClearBundle,
+                            GuiPid: Environment.ProcessId),
+                        timeoutMs: 1200).ConfigureAwait(false);
+                }
+                catch { }
+                return await RemoteFlow.Infrastructure.Windows.WinStream.WinStreamServiceEntry.UninstallAsync().ConfigureAwait(false);
+            }
+            var res = await RemoteFlow.Infrastructure.Windows.WinStream.WinStreamServiceEntry.InstallOrUpdateAsync().ConfigureAwait(false);
+            if (res.Ok)
+            {
+                var bridge = Services.GetRequiredService<WindowsResidentP2pSyncBridge>();
+                await bridge.AcquireFromResidentServiceOnStartupAsync().ConfigureAwait(false);
+                await bridge.SyncBundleToServiceAsync().ConfigureAwait(false);
+            }
+            return res;
+        };
+        settingsVm.RefreshWinStreamServiceStatus();
+
         _tray = new TrayService(
             window,
             Services.GetRequiredService<MainViewModel>(),
             Services.GetRequiredService<AppServices.SessionManager>(),
             Services.GetRequiredService<AppServices.ConnectionService>(),
             Services.GetRequiredService<IDialogService>(),
-            Services.GetRequiredService<SettingsPageViewModel>(),
+            settingsVm,
             Services.GetRequiredService<AppSettings>(),
             Services.GetRequiredService<ILogger<TrayService>>());
         _tray.Initialize();
@@ -728,8 +990,68 @@ public partial class App : System.Windows.Application
         _startupSeed?.GetAwaiter().GetResult();
         var seedWaited = watch.ElapsedMilliseconds - shown;
 
+        // 云同步之前先向后台常驻 P2P 服务申请接管信令租约并回收其期间可能轮换过的 RefreshToken，
+        // 避免主界面与后台服务并发刷新令牌导致 RefreshToken 家族被吊销。
+        var residentBridge = Services.GetRequiredService<WindowsResidentP2pSyncBridge>();
+        if (!IsIsolatedInstance())
+        {
+            try
+            {
+                Task.Run(() => residentBridge.AcquireFromResidentServiceOnStartupAsync()).Wait(TimeSpan.FromMilliseconds(1600));
+            }
+            catch { }
+        }
+
         // 云同步：恢复会话并按周期后台同步（未启用云同步时内部直接空转）。
         Services.GetRequiredService<CloudSyncAutoRunner>().Start(TimeSpan.FromMinutes(3));
+
+        // Windows 高速画面 TCP 隧道回退监听：未安装常驻服务时由主界面进程监听 TCP 15910（服务已占用时静默跳过）。
+        if (!IsIsolatedInstance())
+        {
+            var p2pCoord = Services.GetRequiredService<AppServices.P2pCoordinatorService>();
+            var tcpListener = Services.GetRequiredService<RemoteFlow.Infrastructure.Windows.WinStream.WinStreamTcpListener>();
+            var p2pSettings = Services.GetRequiredService<AppSettings>();
+            void SyncGuiWinStreamTcpListener()
+            {
+                if (p2pSettings.P2p.HostModeEnabled && p2pSettings.P2p.AllowWinStream && p2pCoord.GetDiagnostics().VaultReady)
+                    tcpListener.TryStart();
+                else
+                    _ = tcpListener.StopAsync();
+            }
+            p2pCoord.StatusChanged += (_, _) => SyncGuiWinStreamTcpListener();
+            SyncGuiWinStreamTcpListener();
+        }
+
+        // 首次启动或版本升级时无感安装/更新后台常驻被控与锁屏支持服务（仅弹一次 UAC，之后永久静默免弹窗；
+        // 隔离测试环境、随系统静默启动或用户主动卸载过服务的场景跳过，零打扰）。
+        var appSettings = Services.GetRequiredService<AppSettings>();
+        if (!IsIsolatedInstance() && !startHidden && !appSettings.P2p.SkipAutoInstallHostService
+            && RemoteFlow.Infrastructure.Windows.WinStream.WinStreamServiceEntry.NeedsInstallOrUpdate())
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var (ok, msg) = await RemoteFlow.Infrastructure.Windows.WinStream.WinStreamServiceEntry.InstallOrUpdateAsync().ConfigureAwait(false);
+                    if (ok)
+                    {
+                        _logger?.LogInformation("已自动安装/更新后台常驻被控与锁屏支持服务");
+                        await residentBridge.AcquireFromResidentServiceOnStartupAsync().ConfigureAwait(false);
+                        await residentBridge.SyncBundleToServiceAsync().ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        _logger?.LogInformation("跳过自动安装后台常驻被控与锁屏支持服务：{Reason}", msg);
+                    }
+                    _ = Dispatcher.BeginInvoke(settingsVm.RefreshWinStreamServiceStatus);
+                }
+                catch (Exception ex)
+                {
+                    _logger?.LogDebug(ex, "启动自动安装后台常驻被控与锁屏支持服务异常");
+                }
+            });
+        }
+
         return new MainWindowTiming(
             viewModelReady, windowConstructed - viewModelReady, trayReady - windowConstructed, shown - trayReady, seedWaited);
     }
@@ -778,7 +1100,36 @@ public partial class App : System.Windows.Application
             // 退出时的批量关闭不需要资源采样。
             _resourceMonitor?.Dispose();
 
-            // 0) 加速通道拥有独立引擎进程；优先停止并还原本机代理/TUN 设置。
+            // 0) 退出前优先把 P2P 被控在线无缝移交给 Windows 后台常驻服务（0ms 不断线，关闭主界面后仍保持 24/7 可被控）；
+            //    若未安装常驻服务或未开启被控模式，则正常通知协调服下线（1.8s 有界等待），不遗留假在线。
+            try { Microsoft.Win32.SystemEvents.PowerModeChanged -= OnSystemPowerModeChanged; } catch { }
+            try
+            {
+                var p2p = _services?.GetService<AppServices.P2pCoordinatorService>();
+                var residentBridge = _services?.GetService<WindowsResidentP2pSyncBridge>();
+                if (p2p is not null)
+                {
+                    var handedOff = false;
+                    if (residentBridge is not null)
+                    {
+                        try
+                        {
+                            var handoffTask = Task.Run(() => residentBridge.TryHandOffToServiceOnExitAsync());
+                            handedOff = handoffTask.Wait(TimeSpan.FromSeconds(2)) && handoffTask.Result;
+                        }
+                        catch { handedOff = false; }
+                    }
+                    p2p.SuppressOfflineOnDispose = handedOff;
+                    Task.Run(async () => await p2p.DisposeAsync()).Wait(TimeSpan.FromSeconds(2.5));
+                }
+                residentBridge?.Dispose();
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogDebug(ex, "退出时交接或注销直连在线态失败");
+            }
+
+            // 0.5) 加速通道拥有独立引擎进程；优先停止并还原本机代理/TUN 设置。
             try
             {
                 var accel = _services?.GetService<RemoteFlow.Core.Acceleration.IAccelerationService>();
@@ -861,6 +1212,20 @@ public partial class App : System.Windows.Application
         }
 
         base.OnExit(e);
+    }
+
+    private void OnSystemPowerModeChanged(object? sender, Microsoft.Win32.PowerModeChangedEventArgs e)
+    {
+        var p2p = _services?.GetService<AppServices.P2pCoordinatorService>();
+        if (p2p is null) return;
+        if (e.Mode == Microsoft.Win32.PowerModes.Suspend)
+        {
+            _ = p2p.NotifyPowerSuspendAsync();
+        }
+        else if (e.Mode == Microsoft.Win32.PowerModes.Resume)
+        {
+            _ = p2p.NotifyPowerResumeAsync();
+        }
     }
 
     // ── 全局异常处理 ──────────────────────────────────────────────

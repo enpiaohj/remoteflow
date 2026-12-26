@@ -33,6 +33,7 @@ public sealed class P2pSessionRoute : ISessionRoute
 
     public string Description { get; }
     public string JumpName => Description;
+    public P2pReliableMux Mux => _mux;
 
     public Task<RouteEndpoint> OpenAsync(string targetHost, int targetPort, CancellationToken cancellationToken)
     {

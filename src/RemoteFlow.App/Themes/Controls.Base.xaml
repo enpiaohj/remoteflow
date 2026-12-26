@@ -9,6 +9,7 @@
     <conv:ResourceKeyToImageSourceConverter x:Key="Controls.KeyToImageSource" />
     <conv:ResourceKeyToGeometryConverter x:Key="Controls.KeyToGeometry" />
     <conv:NullToVisibilityConverter x:Key="Controls.NullToVisibility" />
+    <conv:BoolToVisibilityConverter x:Key="Controls.BoolToVis" />
     <conv:IconSizeConverter x:Key="Controls.IconSize" />
     <conv:UiIconGeometryConverter x:Key="UiIconGeometry" />
 
@@ -153,23 +154,41 @@
         </Border>
     </DataTemplate>
 
-    <!-- 协议徽章：立体多色协议图标，右侧保留协议缩写。 -->
+    <!-- 协议徽章：标准协议色图标 + 等宽协议缩写；启用硬件高速画面时（WinStream / MacStream）
+         统一附带 Fluent 2 闪电高速徽标，Windows 与 macOS 视觉 100% 对称规范。 -->
     <DataTemplate x:Key="ProtocolBadge.Template">
-        <Border CornerRadius="8" BorderBrush="{DynamicResource Stroke.Subtle}" BorderThickness="1"
-                HorizontalAlignment="Left" VerticalAlignment="Center">
-            <Grid>
-                <Border CornerRadius="8"
-                        Background="{Binding ProtocolBrushKey, Converter={StaticResource Controls.KeyToBrush}}"
-                        Opacity="0.11" />
-                <StackPanel Orientation="Horizontal" Margin="4,2,7,2">
-                    <Image Style="{StaticResource DeviceIcon.Image}" Width="18" Height="18"
-                           Source="{Binding ProtocolIconKey, Converter={StaticResource Controls.KeyToImageSource}, ConverterParameter=ProtocolIcon.Rdp}" />
-                    <TextBlock Text="{Binding ProtocolName}" FontSize="10" FontWeight="SemiBold"
-                               Margin="5,0,0,0" VerticalAlignment="Center"
-                               Foreground="{Binding ProtocolBrushKey, Converter={StaticResource Controls.KeyToBrush}}" />
-                </StackPanel>
-            </Grid>
-        </Border>
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center">
+            <Border CornerRadius="6" BorderBrush="{DynamicResource Stroke.Subtle}" BorderThickness="1"
+                    HorizontalAlignment="Left" VerticalAlignment="Center">
+                <Grid>
+                    <Border CornerRadius="6"
+                            Background="{Binding ProtocolBrushKey, Converter={StaticResource Controls.KeyToBrush}}"
+                            Opacity="0.11" />
+                    <StackPanel Orientation="Horizontal" Margin="4,2,7,2">
+                        <Image Style="{StaticResource DeviceIcon.Image}" Width="16" Height="16"
+                               Source="{Binding ProtocolIconKey, Converter={StaticResource Controls.KeyToImageSource}, ConverterParameter=ProtocolIcon.Rdp}" />
+                        <TextBlock Text="{Binding ProtocolName}" FontSize="10.5" FontWeight="SemiBold"
+                                   Margin="5,0,0,0" VerticalAlignment="Center"
+                                   Foreground="{Binding ProtocolBrushKey, Converter={StaticResource Controls.KeyToBrush}}" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+            <!-- 统一高速画面徽标（WinStream / MacStream 共用：Fluent 2 语义柔色胶囊 + 闪电图标） -->
+            <Border CornerRadius="6" Margin="4,0,0,0" VerticalAlignment="Center"
+                    BorderBrush="{DynamicResource Stroke.Subtle}" BorderThickness="1"
+                    ToolTip="已启用硬件高速画面（60 FPS 低延迟）"
+                    Visibility="{Binding IsHighSpeedStream, Converter={StaticResource Controls.BoolToVis}}">
+                <Grid>
+                    <Border CornerRadius="6" Background="{DynamicResource Status.Success}" Opacity="0.14" />
+                    <StackPanel Orientation="Horizontal" Margin="5,2,6,2">
+                        <Path Data="{StaticResource Ui.FastStream}" Width="10" Height="10" Stretch="Uniform"
+                              VerticalAlignment="Center" Fill="{DynamicResource Status.Success}" />
+                        <TextBlock Text="高速" FontSize="10" FontWeight="SemiBold" Margin="3,0,0,0"
+                                   VerticalAlignment="Center" Foreground="{DynamicResource Status.Success}" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </StackPanel>
     </DataTemplate>
 
     <!-- 连接路径标记（经跳转主机 / RD 网关 / 跳转主机不可用）：立体小图标，只在非直接连接时显示，悬停看详情。 -->
@@ -235,16 +254,8 @@
         <Setter Property="Height" Value="9" />
         <Setter Property="HorizontalAlignment" Value="Center" />
         <Setter Property="VerticalAlignment" Value="Center" />
-        <!-- 默认琥珀 = 连接中；异常红；已连接蓝。后置触发器优先级更高。 -->
-        <Setter Property="Fill" Value="{DynamicResource Status.Warning}" />
-        <Style.Triggers>
-            <DataTrigger Binding="{Binding IsFailed}" Value="True">
-                <Setter Property="Fill" Value="{DynamicResource Status.Danger}" />
-            </DataTrigger>
-            <DataTrigger Binding="{Binding IsConnected}" Value="True">
-                <Setter Property="Fill" Value="{DynamicResource Status.Info}" />
-            </DataTrigger>
-        </Style.Triggers>
+        <!-- 直接绑定统一语义色键 AvatarPresenceBrushKey：已连接蓝 / 异常红 / 连接中琥珀 / 直连在线绿 / 本机在线或告警，绝不偏色 -->
+        <Setter Property="Fill" Value="{Binding AvatarPresenceBrushKey, Converter={StaticResource Controls.KeyToBrush}}" />
     </Style>
 
     <!-- 数量角标：排在图标右侧表达「不止一个」。

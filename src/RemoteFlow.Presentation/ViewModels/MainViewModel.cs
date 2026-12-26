@@ -218,6 +218,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         CommandPalette = new CommandPaletteViewModel(() => Tabs.OfType<SessionTabViewModel>());
         CommandPalette.ExecuteRequested += async (_, item) => await ExecutePaletteItemAsync(item);
         ConnectionsPage.OpenConnectionRequested += async (_, profile) => await OpenSessionAsync(profile);
+        ConnectionsPage.OpenWinStreamRequested += async (_, profile) => await OpenWinStreamSessionAsync(profile);
+        ConnectionsPage.OpenWinStreamTunnelRequested += async (_, profile) => await OpenWinStreamTunnelSessionAsync(profile);
+        ConnectionsPage.OpenStandardRdpRequested += async (_, profile) => await OpenStandardRdpSessionAsync(profile);
 
         // 批量连接：按顺序逐个打开，每个会话等到真正开始连接再开下一个（见 OpenSessionsSequentiallyAsync）。
         ConnectionsPage.OpenConnectionsRequested += async (_, profiles) => await OpenSessionsSequentiallyAsync(profiles);
@@ -229,6 +232,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         // 同一主机的 PowerShell 远程会话：与远程桌面会话相互独立。
         ConnectionsPage.OpenPowerShellRequested += async (_, profile) => await OpenPowerShellAsync(profile);
         ConnectionsPage.OpenStandardVncRequested += async (_, profile) => await OpenStandardVncSessionAsync(profile);
+        ConnectionsPage.OpenMacStreamTunnelRequested += async (_, profile) => await OpenMacStreamTunnelSessionAsync(profile);
 
         // 凭据页 → 新建主机连接（可带「引用此凭据」「连接名称」预填）；连接页 → 新建凭据。
         // 两页互相只发请求，由主视图模型切页并打开对应编辑器，页面 VM 之间不互相引用。
@@ -499,6 +503,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     /// <summary>当前激活的 Mac 高速画面会话（用于底部状态栏精简流遥测展示）。</summary>
     public SessionTabViewModel? ActiveMacStreamTab => SelectedTab is SessionTabViewModel { IsMacStream: true } t ? t : null;
+    public SessionTabViewModel? ActiveWinStreamTab => SelectedTab is SessionTabViewModel { IsWinStream: true } t ? t : null;
 
     /// <summary>
     /// 当前页面是否是连接列表（我的连接 / 收藏 / 最近连接）。
@@ -786,6 +791,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         OnPropertyChanged(nameof(IsSessionSelected));
         OnPropertyChanged(nameof(ActiveMacStreamTab));
+        OnPropertyChanged(nameof(ActiveWinStreamTab));
         OnPropertyChanged(nameof(IsNavRailHidden));
 
         // 离开会话去页面：记下来源，页面上给「返回」；回到任何会话 / 传输 Tab 则清除。
@@ -1452,6 +1458,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             // 会话工具条里的「全屏」由主窗口层处理（隐藏导航/详情、窗口去边框铺满）；
             // 协议专属动作（缩放、Ctrl+Alt+Del 等）由各协议视图自己订阅处理。
             tab.ActionRequested += OnSessionActionRequested;
+            tab.FullScreenHudExpanded = _settings.FullScreenHudExpanded;
+            tab.FullScreenHudExpandedChanged += OnFullScreenHudExpandedChanged;
+            tab.StreamQualityPersisted += OnStreamQualityPersisted;
+            tab.StreamDefaultQualityRequested += OnStreamDefaultQualityRequested;
 
             PlaceSessionTab(tab);
         }
@@ -1461,7 +1471,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             // 「已有会话」判断，却在工作区里看不到也关不掉；同时该连接的创建占位也不会释放，
             // 之后再点这台设备会被当成「正在创建」而静默忽略。
             _logger.LogError(ex, "为会话 {SessionId} 创建 Tab 失败，关闭该会话", session.SessionId);
-            _openingProfileIds.Remove((session.Profile.Id, session.Kind));
+            ReleaseOpeningGuard(session.Profile, session.Kind);
             _ = CloseOrphanSessionAsync(session.SessionId);
             return;
         }
@@ -1470,7 +1480,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         // 这里不再逐会话订阅 StateChanged；下方即时 OnPropertyChanged 可保留作立刻刷新（无害）。
 
         // 会话 Tab 已建出，放开该 Profile 的占位；此刻再点可再次触发（走“聚焦既有”分支）。
-        _openingProfileIds.Remove((session.Profile.Id, session.Kind));
+        ReleaseOpeningGuard(session.Profile, session.Kind);
 
         OnPropertyChanged(nameof(SessionStatusText));
         OnPropertyChanged(nameof(SessionStatusBrushKey));
@@ -1717,6 +1727,22 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public Task OpenStandardVncSessionAsync(ConnectionProfile profile)
         => OpenSessionCoreAsync(profile, forceNew: false, failures: null, SessionKind.StandardVnc);
 
+    /// <summary>强制经局域网 / SSH 跳转高速隧道（TLS 15900）打开 Mac 托管设备，绕过 P2P 打洞。</summary>
+    public Task OpenMacStreamTunnelSessionAsync(ConnectionProfile profile)
+        => OpenSessionCoreAsync(profile, forceNew: false, failures: null, SessionKind.MacStreamTunnel);
+
+    /// <summary>以 Windows 高速画面（DXGI 硬编 + 相对鼠标游戏模式 + P2P 原始加密 UDP）打开指定连接。</summary>
+    public Task OpenWinStreamSessionAsync(ConnectionProfile profile)
+        => OpenSessionCoreAsync(profile, forceNew: false, failures: null, SessionKind.WinStream);
+
+    /// <summary>强制经局域网或 SSH 跳转高速隧道（TCP 15910 + E2EE）打开 Windows 高速画面。</summary>
+    public Task OpenWinStreamTunnelSessionAsync(ConnectionProfile profile)
+        => OpenSessionCoreAsync(profile, forceNew: false, failures: null, SessionKind.WinStreamTunnel);
+
+    /// <summary>强制以标准 Windows RDP 打开指定连接（绕过「默认使用高速画面」开关）。</summary>
+    public Task OpenStandardRdpSessionAsync(ConnectionProfile profile)
+        => OpenSessionCoreAsync(profile, forceNew: false, failures: null, SessionKind.StandardRdp);
+
     /// <summary>在标准 VNC 会话中检测到远端 Mac 已运行轻代理时，无损接入并平滑切换当前标签为 Mac 高速画面。</summary>
     public async Task<bool> SwitchVncTabToMacStreamAsync(Guid vncSessionId, ConnectionProfile profile)
     {
@@ -1735,14 +1761,60 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     /// 非 null（批量连接）时，创建失败只记录到这里、不逐个弹框：模态框会卡住整批后面的连接，
     /// 失败几台就连弹几次。由批量流程在结束时统一汇总提示。null 时保持单个连接的原有弹框行为。
     /// </param>
+    /// <summary>按 P2P 目标设备 ID 同步防重入占位，防止瞬态条目/已保存条目或连点对同一台物理机并发拉起两路直连。</summary>
+    private readonly HashSet<(Guid TargetDeviceId, SessionKind Kind)> _openingP2pTargets = [];
+
+    private void ReleaseOpeningGuard(ConnectionProfile profile, SessionKind kind)
+    {
+        _openingProfileIds.Remove((profile.Id, kind));
+        if (profile.Network.P2pTargetDeviceId is { } tid)
+        {
+            _openingP2pTargets.Remove((tid, kind));
+        }
+        ConnectionsPage.SetProfileOpening(profile.Id, false);
+    }
+
     private async Task OpenSessionCoreAsync(
         ConnectionProfile profile, bool forceNew, List<BatchFailure>? failures, SessionKind kind)
     {
-        if (!forceNew)
+        // Windows 点对点直连设备始终走独立高速画面（WinStream），不依赖 RDP 也不弹 127.0.0.1 账密框。
+        if (kind == SessionKind.Default
+            && profile.Protocol == ProtocolType.Rdp
+            && profile.Network.P2pTargetDeviceId is not null
+            && !profile.Vmware.Enabled
+            && _sessions.SupportsSessionKind(profile, SessionKind.WinStream))
         {
+            kind = SessionKind.WinStream;
+        }
+
+        // WinStream 与 MacStream 均独占远端桌面采集与编码管线（Mac 轻代理单路会话，多开会踢掉前一路），
+        // 绝不允许对同一台物理设备重复开多个高速会话（无论是否 forceNew）。
+        var isSingleFastStream = kind is SessionKind.WinStream or SessionKind.WinStreamTunnel
+            || kind == SessionKind.MacStreamTunnel
+            || (kind == SessionKind.Default
+                && profile.Protocol == ProtocolType.Vnc
+                && !profile.Vmware.Enabled
+                && profile.Vnc.MacStream.Enabled
+                && (profile.Vnc.MacStream.IsDeployed || profile.Network.P2pTargetDeviceId is not null));
+        var allowMultiple = forceNew && !isSingleFastStream;
+        var p2pTargetId = profile.Network.P2pTargetDeviceId;
+        if (!allowMultiple)
+        {
+            static bool IsSameMacStreamKind(SessionKind a, SessionKind b) =>
+                a == b || (a is SessionKind.Default or SessionKind.MacStreamTunnel && b is SessionKind.Default or SessionKind.MacStreamTunnel);
+            static bool IsSameWinStreamKind(SessionKind a, SessionKind b) =>
+                a == b || (a is SessionKind.WinStream or SessionKind.WinStreamTunnel && b is SessionKind.WinStream or SessionKind.WinStreamTunnel);
+
             var existing = Tabs.OfType<SessionTabViewModel>()
-                .FirstOrDefault(t => t.Session.Profile.Id == profile.Id && t.Session.Kind == kind
-                                     && t.Session.Profile.Network.JumpConnectionId == profile.Network.JumpConnectionId);
+                .FirstOrDefault(t =>
+                    (isSingleFastStream && profile.Protocol == ProtocolType.Vnc
+                        ? IsSameMacStreamKind(t.Session.Kind, kind)
+                        : isSingleFastStream && profile.Protocol == ProtocolType.Rdp
+                            ? IsSameWinStreamKind(t.Session.Kind, kind)
+                            : t.Session.Kind == kind)
+                    && (t.Session.Profile.Id == profile.Id
+                        || (p2pTargetId is { } tid && t.Session.Profile.Network.P2pTargetDeviceId == tid))
+                    && t.Session.Profile.Network.JumpConnectionId == profile.Network.JumpConnectionId);
             if (existing is not null)
             {
                 SelectedTab = existing;
@@ -1750,10 +1822,25 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             }
         }
 
+        // 恢复该高速设备记住的默认画质（含自动发现 P2P 设备与已保存设备，Windows / Mac 统一生效）。
+        ApplyRememberedFastStreamQuality(profile, kind);
+
         var placeholder = (profile.Id, kind);
         if (!_openingProfileIds.Add(placeholder))
         {
             return; // 已有同设备的创建请求在跑，聚焦等它建完由 SessionCreated 切过去。
+        }
+        if (p2pTargetId is { } targetId && !_openingP2pTargets.Add((targetId, kind)))
+        {
+            _openingProfileIds.Remove(placeholder);
+            return;
+        }
+
+        var isP2pOpening = p2pTargetId is not null || kind is SessionKind.WinStream or SessionKind.WinStreamTunnel;
+        if (isP2pOpening)
+        {
+            // 0ms 即时视觉反馈：立即点亮状态列「连接中」胶囊，随后毫秒级打开会话标签页接管进度遮罩。
+            ConnectionsPage.SetProfileOpening(profile.Id, true);
         }
 
         ResolvedCredential? entered = null;
@@ -1762,7 +1849,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             // 先于密码输入与建 Tab 检测是否最终指向当前本机，命中直接提示并取消，避免桌面循环嵌套或锁定会话。
             if (await _sessions.CheckSelfConnectionAsync(profile, kind) is { } selfReason)
             {
-                _openingProfileIds.Remove(placeholder);
+                ReleaseOpeningGuard(profile, kind);
                 await ReportOpenFailureAsync(profile, selfReason, DialogKind.Warning, failures);
                 return;
             }
@@ -1770,14 +1857,21 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             var (proceed, credential) = await PromptCredentialIfNeededAsync(profile, kind);
             if (!proceed)
             {
-                _openingProfileIds.Remove(placeholder); // 用户取消输入：放弃本次连接，不算失败。
+                ReleaseOpeningGuard(profile, kind); // 用户取消输入：放弃本次连接，不算失败。
                 return;
             }
 
             entered = credential;
+            if (!isP2pOpening)
+            {
+                ConnectionsPage.SetProfileOpening(profile.Id, true);
+            }
 
-            // VNC 默认连接前：若该 Mac 已通过云同步或同主机绑定过轻代理，静默补齐本机安全令牌，避免另一台电脑降级回标准 VNC。
-            if (profile.Protocol == ProtocolType.Vnc && kind != SessionKind.StandardVnc && !profile.Vmware.Enabled)
+            // VNC 高速连接前：若该 Mac 已绑定轻代理（含混合托管设备或 SSH 隧道模式），静默补齐本机安全令牌，避免另一台电脑降级回标准 VNC。
+            if (profile.Protocol == ProtocolType.Vnc
+                && kind != SessionKind.StandardVnc
+                && !profile.Vmware.Enabled
+                && (profile.Network.P2pTargetDeviceId is null || profile.Vnc.MacStream.IsDeployed || kind == SessionKind.MacStreamTunnel))
             {
                 await ConnectionsPage.TryPrepareMacStreamBeforeConnectAsync(profile);
             }
@@ -1788,19 +1882,19 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         catch (ConnectionException ex)
         {
             entered?.Dispose();
-            _openingProfileIds.Remove(placeholder);
+            ReleaseOpeningGuard(profile, kind);
             await ReportOpenFailureAsync(profile, ex.Message, DialogKind.Error, failures);
         }
         catch (InvalidOperationException ex)
         {
             entered?.Dispose();
-            _openingProfileIds.Remove(placeholder);
+            ReleaseOpeningGuard(profile, kind);
             await ReportOpenFailureAsync(profile, ex.Message, DialogKind.Warning, failures);
         }
         catch (Exception ex)
         {
             entered?.Dispose();
-            _openingProfileIds.Remove(placeholder);
+            ReleaseOpeningGuard(profile, kind);
             _logger.LogError(ex, "创建会话失败：{ConnectionName}", profile.Name);
             await ReportOpenFailureAsync(profile, "创建会话时发生未知错误，详情请查看日志。", DialogKind.Error, failures);
         }
@@ -1813,7 +1907,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private async Task<(bool Proceed, ResolvedCredential? Credential)> PromptCredentialIfNeededAsync(
         ConnectionProfile profile, SessionKind kind)
     {
-        if (!_dialogs.SupportsConnectionCredentialPrompt)
+        // Windows / Mac 高速托管画面均走独立加密鉴权（云端 E2EE 或本机 DPAPI 轻代理令牌），无需额外输入 VNC/RDP 账密。
+        var isManagedMacStream = kind != SessionKind.StandardVnc
+            && profile.Protocol == ProtocolType.Vnc
+            && !profile.Vmware.Enabled
+            && profile.Vnc.MacStream.Enabled
+            && (profile.Network.P2pTargetDeviceId is not null || profile.Vnc.MacStream.IsDeployed);
+        if (kind is SessionKind.WinStream or SessionKind.WinStreamTunnel || isManagedMacStream || !_dialogs.SupportsConnectionCredentialPrompt)
         {
             return (true, null);
         }
@@ -2264,6 +2364,89 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
+    private static string ResolveFastStreamDeviceKey(ConnectionProfile profile)
+        => profile.Network.P2pTargetDeviceId is { } tid
+            ? $"p2p:{tid:N}"
+            : $"profile:{profile.Id:N}";
+
+    private void ApplyRememberedFastStreamQuality(ConnectionProfile profile, SessionKind kind)
+    {
+        var key = ResolveFastStreamDeviceKey(profile);
+        _settings.FastStreamDeviceQualities ??= new(StringComparer.OrdinalIgnoreCase);
+
+        var isWin = kind is SessionKind.WinStream or SessionKind.WinStreamTunnel
+            || (profile.Protocol == ProtocolType.Rdp && profile.Network.P2pTargetDeviceId is not null);
+        if (isWin)
+        {
+            if (_settings.FastStreamDeviceQualities.TryGetValue(key, out var saved)
+                && Enum.TryParse<Core.WinStream.WinStreamQuality>(saved, ignoreCase: true, out var parsed))
+            {
+                profile.Rdp.WinStreamQuality = parsed;
+            }
+            else if (profile.Rdp.WinStreamQuality == Core.WinStream.WinStreamQuality.Balanced)
+            {
+                profile.Rdp.WinStreamQuality = _settings.DefaultWinStreamQuality;
+            }
+            return;
+        }
+
+        var isMac = kind == SessionKind.MacStreamTunnel
+            || (profile.Protocol == ProtocolType.Vnc && profile.Vnc.MacStream.Enabled);
+        if (isMac)
+        {
+            if (_settings.FastStreamDeviceQualities.TryGetValue(key, out var saved)
+                && Enum.TryParse<Core.MacStream.MacStreamQuality>(saved, ignoreCase: true, out var parsed))
+            {
+                profile.Vnc.MacStream.Quality = parsed;
+            }
+            else if (profile.Vnc.MacStream.Quality == Core.MacStream.MacStreamQuality.Balanced)
+            {
+                profile.Vnc.MacStream.Quality = _settings.DefaultMacStreamQuality;
+            }
+        }
+    }
+
+    private void OnStreamQualityPersisted(ConnectionProfile profile, string qualityName)
+    {
+        _settings.FastStreamDeviceQualities ??= new(StringComparer.OrdinalIgnoreCase);
+        _settings.FastStreamDeviceQualities[ResolveFastStreamDeviceKey(profile)] = qualityName;
+        if (_settingsStore is not null)
+        {
+            _ = _settingsStore.SaveAsync(_settings);
+        }
+    }
+
+    private void OnStreamDefaultQualityRequested(bool isWinStream, string qualityName)
+    {
+        if (isWinStream && Enum.TryParse<Core.WinStream.WinStreamQuality>(qualityName, ignoreCase: true, out var wq))
+        {
+            _settings.DefaultWinStreamQuality = wq;
+        }
+        else if (!isWinStream && Enum.TryParse<Core.MacStream.MacStreamQuality>(qualityName, ignoreCase: true, out var mq))
+        {
+            _settings.DefaultMacStreamQuality = mq;
+        }
+
+        if (_settingsStore is not null)
+        {
+            _ = _settingsStore.SaveAsync(_settings);
+        }
+    }
+
+    private void OnFullScreenHudExpandedChanged(bool expanded)
+    {
+        _settings.FullScreenHudExpanded = expanded;
+        foreach (var tab in Tabs.OfType<SessionTabViewModel>())
+        {
+            if (tab.FullScreenHudExpanded != expanded)
+                tab.FullScreenHudExpanded = expanded;
+        }
+        if (_settingsStore is not null)
+        {
+            _ = _settingsStore.SaveAsync(_settings);
+        }
+    }
+
     [RelayCommand]
     private async Task CloseAllSessionsAsync() => await _sessions.CloseAllAsync();
 
@@ -2297,6 +2480,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         foreach (var tab in Tabs.OfType<SessionTabViewModel>())
         {
             tab.ActionRequested -= OnSessionActionRequested;
+            tab.FullScreenHudExpandedChanged -= OnFullScreenHudExpandedChanged;
+            tab.StreamQualityPersisted -= OnStreamQualityPersisted;
+            tab.StreamDefaultQualityRequested -= OnStreamDefaultQualityRequested;
             tab.Dispose();
         }
 

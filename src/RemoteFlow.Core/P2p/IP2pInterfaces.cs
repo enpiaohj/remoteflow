@@ -56,6 +56,13 @@ public static class P2pServiceWhitelist
     public const string Ssh = "ssh";
     public const string Vnc = "vnc";
     public const string MacStream = "macstream";
+    public const string WinStream = "winstream";
+
+    /// <summary>WinStream 专用可靠控制流服务名（承载 hello / 输入 / 配置 / 统计；不映射任何本地 TCP 端口）。</summary>
+    public const string WinStreamControl = "winstream-ctl";
+
+    /// <summary>MacStream P2P 专用可靠控制流服务名（承载 hello / 输入 / 配置 / 统计 / 无损补丁；视频与高频鼠标走原始加密 UDP + XOR FEC）。</summary>
+    public const string MacStreamControl = "macstream-ctl";
 
     /// <summary>解析允许的服务名到本机回环默认端口；未授权或未知服务返回 null。</summary>
     public static int? ResolveLocalPort(string service, IReadOnlyDictionary<string, int>? overrides = null)
@@ -71,6 +78,7 @@ public static class P2pServiceWhitelist
             Ssh => 22,
             Vnc => 5900,
             MacStream => 15900,
+            WinStream => 15921,
             _ => null,
         };
     }
@@ -106,6 +114,28 @@ public interface IP2pRelayDeployer
         CancellationToken ct = default);
 }
 
+/// <summary>P2P 本机在线状态与自检诊断快照（不含任何密钥或明文凭据）。</summary>
+public sealed record P2pDiagnosticSnapshot(
+    bool HostModeEnabled,
+    bool IsHostModeRunning,
+    bool VaultReady,
+    string DeviceId,
+    string DeviceName,
+    P2pNatType NatType,
+    bool HasIpv6,
+    IReadOnlyList<string> AllowedServices,
+    DateTimeOffset? LastHeartbeatUtc,
+    string? LastError,
+    string StatusSummary)
+{
+    public string DeviceIdTail => string.IsNullOrWhiteSpace(DeviceId)
+        ? "未生成"
+        : (DeviceId.Length <= 4 ? DeviceId : DeviceId[^4..]).ToUpperInvariant();
+
+    /// <summary>9 位固定数字设备识别码（格式 XXX XXX XXX，由硬件锚定唯一 ID 确定性派生）。</summary>
+    public string DeviceCode => HardwareDeviceIdentity.FormatDeviceCode(DeviceId);
+}
+
 /// <summary>P2P 被控端驻留、在线设备发现、NAT 探测与自有中继部署应用服务。</summary>
 public interface IP2pService : IP2pRouteFactory
 {
@@ -117,6 +147,23 @@ public interface IP2pService : IP2pRouteFactory
 
     /// <summary>按当前 <c>AppSettings.P2p.HostModeEnabled</c> 启动或停止本机被控端心跳与信令监听。</summary>
     Task SyncHostModeAsync(CancellationToken ct = default);
+
+    /// <summary>获取本机直连在线自检诊断快照。</summary>
+    P2pDiagnosticSnapshot GetDiagnostics() => new(
+        HostModeEnabled: false,
+        IsHostModeRunning: IsHostModeRunning,
+        VaultReady: false,
+        DeviceId: CurrentDeviceId == Guid.Empty ? string.Empty : CurrentDeviceId.ToString("N"),
+        DeviceName: Environment.MachineName,
+        NatType: LastDetectedNatType,
+        HasIpv6: LastDetectedIpv6,
+        AllowedServices: [],
+        LastHeartbeatUtc: null,
+        LastError: null,
+        StatusSummary: HostStatusSummary);
+
+    /// <summary>重置本机设备 ID 并立即重新上报上线（用于修复复制数据目录导致的设备 ID 冲突）。</summary>
+    Task ResetLocalDeviceIdAsync(CancellationToken ct = default) => Task.CompletedTask;
 
     /// <summary>拉取同一云账号下当前在线且已批准的其他 P2P 设备。</summary>
     Task<IReadOnlyList<P2pPeerInfo>> GetOnlinePeersAsync(CancellationToken ct = default);

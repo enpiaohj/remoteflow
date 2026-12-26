@@ -1458,6 +1458,8 @@
                             <TextBlock Text="允许直连的本机服务（仅限 127.0.0.1 回环，防内网渗透）"
                                        Style="{StaticResource Settings.SectionHeader}" Margin="0,16,0,8" />
                             <WrapPanel Orientation="Horizontal">
+                                <CheckBox Content="Windows 高速画面（60 FPS + 游戏鼠标）" IsChecked="{Binding P2pAllowWinStream, Mode=TwoWay}"
+                                          Foreground="{DynamicResource Text.Primary}" Margin="0,0,20,6" />
                                 <CheckBox Content="远程桌面 RDP（3389）" IsChecked="{Binding P2pAllowRdp, Mode=TwoWay}"
                                           Foreground="{DynamicResource Text.Primary}" Margin="0,0,20,6" />
                                 <CheckBox Content="SSH 终端（22）" IsChecked="{Binding P2pAllowSsh, Mode=TwoWay}"
@@ -1465,6 +1467,41 @@
                                 <CheckBox Content="标准 VNC（5900）" IsChecked="{Binding P2pAllowVnc, Mode=TwoWay}"
                                           Foreground="{DynamicResource Text.Primary}" Margin="0,0,20,6" />
                             </WrapPanel>
+                            <Border Background="{DynamicResource Bg.Subtle}" CornerRadius="{StaticResource Radius.Small}"
+                                    Padding="12,8" Margin="0,10,0,0"
+                                    Visibility="{Binding ShowWinStreamServiceRow, Converter={StaticResource BoolToVisibility}}">
+                                <DockPanel LastChildFill="True">
+                                    <Button DockPanel.Dock="Right" Style="{StaticResource Button.Primary}"
+                                            Content="{Binding WinStreamServiceButtonText}" MinHeight="28" Padding="12,0" Margin="12,0,0,0"
+                                            IsEnabled="{Binding IsP2pBusy, Converter={StaticResource InverseBool}}"
+                                            Command="{Binding ToggleWinStreamServiceCommand}"
+                                            ToolTip="注册 LocalSystem 系统服务（与 UU / 向日葵同款原理，仅限本机通信，无远程连接时零占用）" />
+                                    <TextBlock Text="{Binding WinStreamServiceStatusText}"
+                                               Style="{StaticResource Text.Caption}" TextWrapping="Wrap"
+                                               Foreground="{DynamicResource Text.Primary}" VerticalAlignment="Center" />
+                                </DockPanel>
+                            </Border>
+
+                            <Border Background="{DynamicResource Bg.Subtle}" CornerRadius="{StaticResource Radius.Small}"
+                                    Padding="12,8" Margin="0,10,0,0">
+                                <DockPanel LastChildFill="True">
+                                    <Button DockPanel.Dock="Right" Style="{StaticResource Button.Secondary}"
+                                            Content="{Binding ElevatedAutoLaunchButtonText}" MinHeight="28" Padding="12,0" Margin="8,0,0,0"
+                                            Foreground="{DynamicResource Text.Primary}"
+                                            Visibility="{Binding ShowElevatedAutoLaunch, Converter={StaticResource BoolToVisibility}}"
+                                            Command="{Binding ToggleElevatedAutoLaunchCommand}"
+                                            ToolTip="创建「最高权限」计划任务（仅授权一次 UAC），之后每次启动自动以管理员权限运行，远程控制管理员窗口 / 游戏不再被 Windows UIPI 拦截" />
+                                    <Button DockPanel.Dock="Right" Style="{StaticResource Button.Secondary}"
+                                            Content="以管理员身份重启" MinHeight="28" Padding="12,0" Margin="12,0,0,0"
+                                            Foreground="{DynamicResource Text.Primary}"
+                                            Visibility="{Binding ShowRestartAsAdmin, Converter={StaticResource BoolToVisibility}}"
+                                            Command="{Binding RestartAsAdminCommandExecuteCommand}"
+                                            ToolTip="以管理员权限重新启动本机 RemoteFlow，避免 Windows UIPI 拦截对管理员权限游戏/工具的键鼠输入" />
+                                    <TextBlock Text="{Binding ElevationStatusText}"
+                                               Style="{StaticResource Text.Caption}" TextWrapping="Wrap"
+                                               Foreground="{DynamicResource Text.Secondary}" VerticalAlignment="Center" />
+                                </DockPanel>
+                            </Border>
                         </StackPanel>
                     </Border>
 

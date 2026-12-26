@@ -14,7 +14,9 @@ public sealed partial class ConnectionItemViewModel(ConnectionProfile profile) :
 
     public Guid Id => Profile.Id;
 
-    public string Name => Profile.Name;
+    public string Name => Profile.Network.P2pTargetDeviceId is not null
+        ? Core.P2p.P2pPeerDeduplicator.NormalizeDeviceName(Profile.Name)
+        : Profile.Name;
 
     /// <summary>列表项的无障碍名称（读屏读出的就是它）。</summary>
     public override string ToString() => Name;
@@ -24,17 +26,250 @@ public sealed partial class ConnectionItemViewModel(ConnectionProfile profile) :
     /// <summary>端口（详情面板展示）。</summary>
     public string PortDisplay => Profile.Port.ToString();
 
-    /// <summary>端口为协议默认值时不显示，减少列表噪音。</summary>
-    public string HostDisplay => Profile.Port == ConnectionProfile.GetDefaultPort(Profile.Protocol)
-        ? Profile.Host
-        : $"{Profile.Host}:{Profile.Port}";
+    /// <summary>端口为协议默认值时不显示，减少列表噪音；直连设备展示纯净等宽 9 位识别码，不暴露无意义的 127.0.0.1。</summary>
+    public string HostDisplay => IsLocalSelfDevice
+        ? (Profile.Network.P2pTargetDeviceId is { } selfPid && selfPid != Guid.Empty
+            ? Core.P2p.HardwareDeviceIdentity.FormatDeviceCode(selfPid)
+            : "未生成")
+        : Profile.Network.P2pTargetDeviceId is { } pid
+            ? (HasP2pCapabilities
+                ? Core.P2p.HardwareDeviceIdentity.FormatDeviceCode(pid)
+                : $"{Core.P2p.HardwareDeviceIdentity.FormatDeviceCode(pid)} · 待授权")
+            : Profile.Port == ConnectionProfile.GetDefaultPort(Profile.Protocol)
+                ? Profile.Host
+                : $"{Profile.Host}:{Profile.Port}";
 
-    public string ProtocolName => Profile.Protocol switch
+    /// <summary>用于一键复制的地址：直连设备复制 9 位设备识别码，常规主机复制 IP/域名。</summary>
+    public string CopyableAddress => Profile.Network.P2pTargetDeviceId is { } pid && pid != Guid.Empty
+        ? Core.P2p.HardwareDeviceIdentity.FormatDeviceCode(pid)
+        : (IsLocalSelfDevice ? string.Empty : Profile.Host);
+
+    /// <summary>通知直连目标 ID / 名称变化（自动重绑旧设备 ID 时同步刷新 UI）。</summary>
+    public void NotifyP2pIdentityChanged()
     {
-        ProtocolType.Rdp => "RDP",
-        ProtocolType.Ssh => "SSH",
-        _ => "VNC"
-    };
+        OnPropertyChanged(nameof(Name));
+        OnPropertyChanged(nameof(HostDisplay));
+        OnPropertyChanged(nameof(CopyableAddress));
+        OnPropertyChanged(nameof(P2pOnlineToolTip));
+        OnPropertyChanged(nameof(P2pIconBrushKey));
+        OnPropertyChanged(nameof(ProtocolName));
+        OnPropertyChanged(nameof(ProtocolIconKey));
+        OnPropertyChanged(nameof(ProtocolBrushKey));
+        OnPropertyChanged(nameof(IsHighSpeedStream));
+        OnPropertyChanged(nameof(DirectStatusLabel));
+        OnPropertyChanged(nameof(DirectSummaryText));
+        OnPropertyChanged(nameof(IsDirectPreferHighSpeed));
+        OnPropertyChanged(nameof(CanToggleDirectHighSpeed));
+        OnPropertyChanged(nameof(CanFallbackStandardRdp));
+        OnPropertyChanged(nameof(CanFallbackStandardVnc));
+        OnPropertyChanged(nameof(CanConnectMacStreamTunnel));
+        OnPropertyChanged(nameof(CanConnectWinStreamTunnel));
+        OnPropertyChanged(nameof(HasWinStreamJumpFallback));
+        OnPropertyChanged(nameof(QuickActionText));
+        OnPropertyChanged(nameof(DetailPrimaryActionText));
+        RaisePresenceDisplays();
+    }
+
+    /// <summary>是否为本机直连展示行（置顶于「直连设备」，仅用于直观查看本机在线状态与 9 位识别码，不可自环连接）。</summary>
+    public bool IsLocalSelfDevice { get; init; }
+
+    [ObservableProperty]
+    private bool _isLocalSelfOnline;
+
+    [ObservableProperty]
+    private bool _isLocalSelfHighSpeedReady;
+
+    [ObservableProperty]
+    private string _localSelfStatusText = "离线";
+
+    [ObservableProperty]
+    private string _localSelfStatusBrushKey = "Status.Idle";
+
+    [ObservableProperty]
+    private string _localSelfSummaryText = string.Empty;
+
+    [ObservableProperty]
+    private string _localSelfToolTip = string.Empty;
+
+    /// <summary>将本机 P2P 诊断快照同步到本机展示行。</summary>
+    public void ApplyLocalSelfDiagnostics(Core.P2p.P2pDiagnosticSnapshot diag)
+    {
+        if (!string.IsNullOrWhiteSpace(diag.DeviceName))
+        {
+            Profile.Name = diag.DeviceName;
+            Profile.Network.P2pTargetDeviceName = diag.DeviceName;
+        }
+        if (Guid.TryParse(diag.DeviceId, out var parsedId) && parsedId != Guid.Empty)
+        {
+            Profile.Network.P2pTargetDeviceId = parsedId;
+        }
+
+        var hasFast = diag.AllowedServices.Contains(Core.P2p.P2pServiceWhitelist.WinStream, StringComparer.OrdinalIgnoreCase)
+            || diag.AllowedServices.Contains(Core.P2p.P2pServiceWhitelist.MacStream, StringComparer.OrdinalIgnoreCase);
+
+        if (!diag.VaultReady)
+        {
+            IsLocalSelfOnline = false;
+            IsLocalSelfHighSpeedReady = false;
+            LocalSelfStatusText = "待解锁";
+            LocalSelfStatusBrushKey = "Status.Warning";
+            LocalSelfToolTip = "本机尚未登录云账号或未解锁保险库，暂未上报托管在线状态（点击查看诊断）";
+        }
+        else if (!diag.HostModeEnabled)
+        {
+            IsLocalSelfOnline = false;
+            IsLocalSelfHighSpeedReady = false;
+            LocalSelfStatusText = "仅主控";
+            LocalSelfStatusBrushKey = "Status.Idle";
+            LocalSelfToolTip = "本机未开启被控模式：可连接其他托管设备，但不接受他人连入（点击查看诊断）";
+        }
+        else if (!string.IsNullOrEmpty(diag.LastError))
+        {
+            IsLocalSelfOnline = false;
+            IsLocalSelfHighSpeedReady = false;
+            LocalSelfStatusText = "异常";
+            LocalSelfStatusBrushKey = "Status.Danger";
+            LocalSelfToolTip = $"本机托管上报异常：{diag.LastError}（点击查看诊断）";
+        }
+        else if (diag.IsHostModeRunning)
+        {
+            IsLocalSelfOnline = true;
+            IsLocalSelfHighSpeedReady = hasFast;
+            LocalSelfStatusText = "在线";
+            LocalSelfStatusBrushKey = "Status.Success";
+            var hb = diag.LastHeartbeatUtc is { } at ? $" · 心跳 {at.ToLocalTime():HH:mm:ss}" : string.Empty;
+            LocalSelfToolTip = $"本机托管在线 · 识别码 {diag.DeviceCode} · NAT {diag.NatType}{hb}（本机不可连接自己，点击查看诊断）";
+        }
+        else
+        {
+            IsLocalSelfOnline = false;
+            IsLocalSelfHighSpeedReady = false;
+            LocalSelfStatusText = "离线";
+            LocalSelfStatusBrushKey = "Status.Idle";
+            LocalSelfToolTip = "本机托管服务正在初始化或离线（点击查看诊断）";
+        }
+
+        var servicesText = diag.AllowedServices.Count > 0
+            ? string.Join(" / ", diag.AllowedServices).ToUpperInvariant()
+            : "未开放服务";
+        LocalSelfSummaryText = diag.HostModeEnabled
+            ? $"识别码 {diag.DeviceCode} · NAT {diag.NatType} · 已开启被控（{servicesText}）· 本机不可自环连接"
+            : $"识别码 {diag.DeviceCode} · NAT {diag.NatType} · 仅主控模式（未开启被控）";
+
+        NotifyP2pIdentityChanged();
+    }
+
+    /// <summary>是否为 Windows 点对点高速直连设备（纯 WinStream，不走标准 RDP、无需 RDP 凭据）。</summary>
+    public bool IsWindowsDirectConnection =>
+        !IsLocalSelfDevice && IsP2pConnection && Profile.Protocol == ProtocolType.Rdp && !Profile.Vmware.Enabled;
+
+    /// <summary>隐藏常规主机的编辑 / 传输 / 凭据区块（Windows 直连设备与本机展示行均无常规 IP/凭据编辑语义）。</summary>
+    public bool HideRegularConnectionActions => IsWindowsDirectConnection || IsLocalSelfDevice;
+
+    /// <summary>是否允许收藏（本机展示行与未保存的临时发现设备不显示收藏星标）。</summary>
+    public bool CanFavorite => !IsLocalSelfDevice && !IsTransientP2pPeer;
+
+    /// <summary>是否允许从自动发现保存为持久连接（本机展示行不可保存）。</summary>
+    public bool CanSaveTransientP2p => IsTransientP2pPeer && !IsLocalSelfDevice;
+
+    /// <summary>是否为已部署并启用高速画面的 Mac 托管设备（涵盖 P2P、局域网与 SSH 跳转隧道）。</summary>
+    public bool IsMacManagedConnection =>
+        !IsLocalSelfDevice
+        && Profile.Protocol == ProtocolType.Vnc
+        && !Profile.Vmware.Enabled
+        && Profile.Vnc.MacStream is { Enabled: true, IsDeployed: true };
+
+    /// <summary>是否为 Mac 点对点托管设备（归属「托管设备」，保留自动优选与随时回退标准 VNC 的能力）。</summary>
+    public bool IsMacDirectConnection =>
+        !IsLocalSelfDevice && IsP2pConnection && Profile.Protocol == ProtocolType.Vnc && !Profile.Vmware.Enabled;
+
+    /// <summary>是否同时具备 P2P 与局域网/SSH 隧道能力（右键及详情提供「以 SSH 隧道连接」显式入口）。</summary>
+    public bool CanConnectMacStreamTunnel =>
+        IsMacManagedConnection
+        && IsP2pConnection
+        && !string.IsNullOrWhiteSpace(Profile.Host)
+        && !Profile.Host.Trim().Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase)
+        && !Profile.Host.Trim().Equals("localhost", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 是否支持以 Windows 高速画面（TCP 15910 + E2EE，经局域网或 SSH 跳转主机）连接：
+    /// 涵盖已填内网 IP 的 Windows 托管设备以及「所有设备」里的常规 Windows RDP 主机。
+    /// </summary>
+    public bool CanConnectWinStreamTunnel =>
+        !IsLocalSelfDevice
+        && Profile.Protocol == ProtocolType.Rdp
+        && !Profile.Vmware.Enabled
+        && !string.IsNullOrWhiteSpace(Profile.Host)
+        && !Profile.Host.Trim().Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase)
+        && !Profile.Host.Trim().Equals("localhost", StringComparison.OrdinalIgnoreCase)
+        && !Profile.Host.Trim().Equals("::1", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Windows 托管设备是否已配置 SSH 跳转高速隧道回退（P2P 离线或受限时自动切入）。</summary>
+    public bool HasWinStreamJumpFallback =>
+        IsWindowsDirectConnection
+        && CanConnectWinStreamTunnel
+        && Profile.Network.JumpConnectionId is not null;
+
+    /// <summary>规范化协议简称：托管设备（Windows / Mac / 本机）统一展示为「托管」，常规主机展示 RDP / SSH / VNC。</summary>
+    public string ProtocolName => (IsLocalSelfDevice || IsWindowsDirectConnection || IsMacDirectConnection || IsMacManagedConnection)
+        ? "托管"
+        : Profile.Protocol switch
+        {
+            ProtocolType.Rdp => "RDP",
+            ProtocolType.Ssh => "SSH",
+            _ => "VNC"
+        };
+
+    /// <summary>当前连接是否启用了硬件高速画面直连（Windows WinStream 或 Mac MacStream 统一标志）。</summary>
+    public bool IsHighSpeedStream => IsLocalSelfDevice
+        ? IsLocalSelfHighSpeedReady
+        : (IsWindowsDirectConnection || IsMacStreamEnabled);
+
+    /// <summary>Windows 托管设备独立于标准 RDP，不再提供 127.0.0.1 RDP 回退（用户常规 RDP 独立管理）。</summary>
+    public bool CanFallbackStandardRdp => false;
+
+    /// <summary>是否支持一键回退标准 VNC（Mac 托管设备或已启用 MacStream 的 VNC 设备）。</summary>
+    public bool CanFallbackStandardVnc =>
+        !IsLocalSelfDevice && Profile.Protocol == ProtocolType.Vnc && !Profile.Vmware.Enabled && (IsMacStreamEnabled || IsP2pConnection);
+
+    /// <summary>详情面板「托管通道」卡片高速开关：Windows 托管设备恒为高速串流，无需切换回 RDP。</summary>
+    public bool CanToggleDirectHighSpeed => false;
+
+    /// <summary>详情面板「托管通道」卡片默认高速画面开关状态。</summary>
+    public bool IsDirectPreferHighSpeed => IsWindowsDirectConnection;
+
+    /// <summary>详情面板「托管通道」卡片状态简短文案。</summary>
+    public string DirectStatusLabel => IsLocalSelfDevice
+        ? LocalSelfStatusText
+        : IsP2pOnline
+            ? (HasP2pCapabilities ? "在线" : "待授权")
+            : (CanConnectMacStreamTunnel || HasWinStreamJumpFallback ? "SSH 隧道可用" : "离线");
+
+    /// <summary>详情面板「托管通道」卡片摘要说明。</summary>
+    public string DirectSummaryText
+    {
+        get
+        {
+            if (IsLocalSelfDevice) return LocalSelfSummaryText;
+            if (!IsP2pConnection) return string.Empty;
+            var code = Core.P2p.HardwareDeviceIdentity.FormatDeviceCode(Profile.Network.P2pTargetDeviceId!.Value);
+            if (IsWindowsDirectConnection)
+            {
+                return HasWinStreamJumpFallback
+                    ? $"识别码 {code} · 自动优选 P2P 直连，离线或受限时自动切入 SSH 高速隧道（{Profile.Host}）"
+                    : $"识别码 {code} · 端到端加密托管串流（60 FPS / 游戏鼠标），免账密直进桌面";
+            }
+            if (CanConnectMacStreamTunnel)
+            {
+                return $"识别码 {code} · 自动优选 P2P 直连，离线或未登录时无感回落至 SSH 隧道 / 内网高速通道";
+            }
+            if (Profile.Protocol == ProtocolType.Vnc)
+            {
+                return $"识别码 {code} · Mac 跨网托管串流，支持随时回退标准 VNC";
+            }
+            return $"识别码 {code} · 端到端加密 P2P 跨网托管连接";
+        }
+    }
 
     // Segoe Fluent Icons：与 Icons.xaml 的 Icon.Rdp/Ssh/Vnc 一致。
     public string ProtocolIcon => Profile.Protocol switch
@@ -45,29 +280,36 @@ public sealed partial class ConnectionItemViewModel(ConnectionProfile profile) :
     };
 
     /// <summary>
-    /// 该连接能否做文件传输（不建立会话）：VNC 协议本身没有文件传输通道。
-    /// 只按协议判断，不含平台可用性（SMB 仅 Windows 版可用由通道工厂在打开时判定）。
+    /// 该连接能否做文件传输（不建立会话）：VNC、Windows 点对点直连与本机展示行均无独立文件传输通道。
     /// </summary>
-    public bool SupportsFileTransfer => Profile.FileTransfer.ResolveChannel(Profile.Protocol) is not null;
+    public bool SupportsFileTransfer => !IsLocalSelfDevice && !IsWindowsDirectConnection && Profile.FileTransfer.ResolveChannel(Profile.Protocol) is not null;
 
     /// <summary>「文件传输」菜单项 / 按钮的悬停说明。</summary>
-    public string FileTransferHint => SupportsFileTransfer
-        ? "打开文件传输窗口（不建立远程会话）"
-        : "VNC 协议本身不支持文件传输";
+    public string FileTransferHint => IsWindowsDirectConnection || IsLocalSelfDevice
+        ? "点对点高速直连暂不支持独立文件传输"
+        : SupportsFileTransfer
+            ? "打开文件传输窗口（不建立远程会话）"
+            : "VNC 协议本身不支持文件传输";
 
-    public string ProtocolIconKey => Profile.Protocol switch
-    {
-        ProtocolType.Rdp => "ProtocolIcon.Rdp",
-        ProtocolType.Ssh => "ProtocolIcon.Ssh",
-        _ => "ProtocolIcon.Vnc"
-    };
+    public string ProtocolIconKey => (IsLocalSelfDevice || IsWindowsDirectConnection || IsMacDirectConnection || IsMacManagedConnection)
+        ? "ResourceIcon.Direct"
+        : Profile.Protocol switch
+        {
+            ProtocolType.Rdp => "ProtocolIcon.Rdp",
+            ProtocolType.Ssh => "ProtocolIcon.Ssh",
+            _ => "ProtocolIcon.Vnc"
+        };
 
-    public string ProtocolBrushKey => Profile.Protocol switch
-    {
-        ProtocolType.Rdp => "Protocol.Rdp",
-        ProtocolType.Ssh => "Protocol.Ssh",
-        _ => "Protocol.Vnc"
-    };
+    public string ProtocolBrushKey => IsLocalSelfDevice
+        ? LocalSelfStatusBrushKey
+        : (IsWindowsDirectConnection || IsMacDirectConnection || IsMacManagedConnection)
+            ? "Status.Success"
+            : Profile.Protocol switch
+            {
+                ProtocolType.Rdp => "Protocol.Rdp",
+                ProtocolType.Ssh => "Protocol.Ssh",
+                _ => "Protocol.Vnc"
+            };
 
     // ── 设备主图标（正式多色矢量套系）：显式指定设备类型时用对应资源键，
     //    未指定（Unknown）按协议推断——与升级前行为兼容。 ──
@@ -107,6 +349,89 @@ public sealed partial class ConnectionItemViewModel(ConnectionProfile profile) :
 
     [ObservableProperty]
     private bool _isFavorite = profile.Favorite;
+
+    /// <summary>是否为同账号在线发现、尚未持久化到数据库的 P2P 临时主机行。</summary>
+    public bool IsTransientP2pPeer { get; init; }
+
+    /// <summary>绑定的 P2P 目标设备当前是否在线（由工作台 P2P 在线列表同步刷新）。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(P2pOnlineToolTip))]
+    [NotifyPropertyChangedFor(nameof(P2pIconBrushKey))]
+    [NotifyPropertyChangedFor(nameof(DirectStatusLabel))]
+    private bool _isP2pOnline;
+
+    partial void OnIsP2pOnlineChanged(bool value) => RaisePresenceDisplays();
+
+    /// <summary>绑定的 P2P 目标设备是否已开放 Windows 高速画面能力。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(P2pOnlineToolTip))]
+    [NotifyPropertyChangedFor(nameof(HostDisplay))]
+    private bool _isP2pWinStreamReady;
+
+    /// <summary>自动发现的直连设备是否至少开放了一项远程服务（用于阻止盲连未开放服务的设备）。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HostDisplay))]
+    [NotifyPropertyChangedFor(nameof(P2pOnlineToolTip))]
+    [NotifyPropertyChangedFor(nameof(P2pIconBrushKey))]
+    [NotifyPropertyChangedFor(nameof(DirectStatusLabel))]
+    private bool _hasP2pCapabilities = true;
+
+    partial void OnHasP2pCapabilitiesChanged(bool value) => RaisePresenceDisplays();
+
+    public bool IsP2pConnection => IsLocalSelfDevice || Profile.Network.P2pTargetDeviceId is not null;
+
+    /// <summary>
+    /// 双击/点击连接后、会话 Tab 正式建出前的过渡期（如 P2P 打洞 / STUN / 信令协商 1.5~4s），
+    /// 0ms 立即点亮「连接中」胶囊与「正在连接…」按钮，避免用户误以为点击无响应。
+    /// </summary>
+    [ObservableProperty]
+    private bool _isOpeningConnection;
+
+    partial void OnIsOpeningConnectionChanged(bool value)
+    {
+        OnPropertyChanged(nameof(QuickActionText));
+        OnPropertyChanged(nameof(DetailPrimaryActionText));
+        RaisePresenceDisplays();
+    }
+
+    /// <summary>设备图标右下角 Fluent 2 状态角标是否可见（活动会话 / 正在建立连接 / 直连在线 / 本机在线或告警）。</summary>
+    public bool ShowAvatarPresenceDot => IsLocalSelfDevice
+        ? (IsLocalSelfOnline || LocalSelfStatusBrushKey is "Status.Warning" or "Status.Danger")
+        : (HasActiveSession || IsOpeningConnection || (IsP2pConnection && IsP2pOnline));
+
+    /// <summary>设备图标右下角 Fluent 2 状态角标颜色（已连接蓝 / 异常红 / 连接中琥珀 / 直连在线绿 / 待授权琥珀）。</summary>
+    public string AvatarPresenceBrushKey => IsLocalSelfDevice
+        ? LocalSelfStatusBrushKey
+        : IsConnected
+            ? "Status.Info"
+            : IsFailed
+                ? "Status.Danger"
+                : (IsConnecting || IsOpeningConnection)
+                    ? "Status.Warning"
+                    : (IsP2pConnection && IsP2pOnline)
+                        ? (HasP2pCapabilities ? "Status.Success" : "Status.Warning")
+                        : "Status.Warning";
+
+    /// <summary>P2P 状态图标配色：在线为绿色，待开放服务为琥珀色，离线为次级灰。</summary>
+    public string P2pIconBrushKey => IsLocalSelfDevice
+        ? LocalSelfStatusBrushKey
+        : IsP2pOnline
+            ? (HasP2pCapabilities ? "Status.Success" : "Status.Warning")
+            : "Text.Tertiary";
+
+    public string P2pOnlineToolTip => IsLocalSelfDevice
+        ? LocalSelfToolTip
+        : IsP2pOnline
+            ? (!HasP2pCapabilities
+                ? "直连已上线，但对端尚未勾选可被控服务（请在对方「设置 → P2P 直连」中勾选后重试）"
+                : IsP2pWinStreamReady
+                    ? (Profile.Rdp.PreferWinStream
+                        ? "直连已上线 · 双击默认高速画面直连（60 FPS + 游戏鼠标）"
+                        : "直连已上线 · 支持 Windows 高速画面直连")
+                    : "直连已上线（可跨网直连）")
+            : (CanConnectMacStreamTunnel || HasWinStreamJumpFallback)
+            ? "P2P 暂未在线（连接时将自动切换至 SSH 高速隧道）"
+            : "已绑定托管设备（对端暂未上线）";
 
     /// <summary>
     /// 该连接是否存在任意活动会话（含 Connecting / Failed 尚未移除）。
@@ -183,9 +508,15 @@ public sealed partial class ConnectionItemViewModel(ConnectionProfile profile) :
     public bool HasMacStreamDeployed =>
         Profile.Protocol == ProtocolType.Vnc && !Profile.Vmware.Enabled && Profile.Vnc.MacStream.IsDeployed;
 
-    public bool IsMacStreamEnabled => HasMacStreamDeployed && Profile.Vnc.MacStream.Enabled;
+    public bool IsMacStreamEnabled =>
+        Profile.Protocol == ProtocolType.Vnc
+        && !Profile.Vmware.Enabled
+        && Profile.Vnc.MacStream.Enabled
+        && (HasMacStreamDeployed || IsP2pConnection);
 
-    public string MacStreamStatusTitle => IsMacStreamEnabled ? "已启用 (H.264)" : "已暂停";
+    public string MacStreamStatusTitle => !IsMacStreamEnabled
+        ? "已停用"
+        : (IsP2pConnection ? "已启用 · P2P" : "已启用 · 隧道");
 
     public string MacStreamBrushKey => IsMacStreamEnabled ? "Status.Success" : "Status.Idle";
 
@@ -197,13 +528,13 @@ public sealed partial class ConnectionItemViewModel(ConnectionProfile profile) :
             var ms = Profile.Vnc.MacStream;
             var q = ms.Quality switch
             {
-                Core.MacStream.MacStreamQuality.Smooth => "标清流畅",
-                Core.MacStream.MacStreamQuality.Retina => "超清原画",
-                _ => "高清均衡",
+                Core.MacStream.MacStreamQuality.Smooth => "流畅",
+                Core.MacStream.MacStreamQuality.Retina => "超清",
+                _ => "均衡",
             };
             return IsMacStreamEnabled
-                ? $"硬件 H.264 · {q} · TCP {ms.StreamPort}"
-                : $"当前走标准 VNC · 轻代理端口 TCP {ms.StreamPort}";
+                ? $"H.264 · {q} · TCP {ms.StreamPort}"
+                : $"标准 VNC · 端口 TCP {ms.StreamPort}";
         }
     }
 
@@ -211,6 +542,8 @@ public sealed partial class ConnectionItemViewModel(ConnectionProfile profile) :
     {
         OnPropertyChanged(nameof(HasMacStreamDeployed));
         OnPropertyChanged(nameof(IsMacStreamEnabled));
+        OnPropertyChanged(nameof(IsHighSpeedStream));
+        OnPropertyChanged(nameof(CanFallbackStandardVnc));
         OnPropertyChanged(nameof(MacStreamStatusTitle));
         OnPropertyChanged(nameof(MacStreamBrushKey));
         OnPropertyChanged(nameof(MacStreamSummaryText));
@@ -246,13 +579,25 @@ public sealed partial class ConnectionItemViewModel(ConnectionProfile profile) :
     partial void OnIsFailedChanged(bool value) => RaisePresenceDisplays();
 
     partial void OnHasActiveSessionChanged(bool value)
-        => OnPropertyChanged(nameof(QuickActionText));
+    {
+        OnPropertyChanged(nameof(QuickActionText));
+        OnPropertyChanged(nameof(DetailPrimaryActionText));
+        OnPropertyChanged(nameof(ShowAvatarPresenceDot));
+        OnPropertyChanged(nameof(AvatarPresenceBrushKey));
+    }
 
     /// <summary>
-    /// 行 / 详情主按钮文案：无活动会话 = 「连接」；有活动会话（含连接中）= 「打开会话」
-    /// （点击走统一漏斗聚焦既有 Tab，不再二次发起连接）。
+    /// 行快捷按钮文案：本机 = 「诊断」；有活动会话 = 「切换到会话」；其余 = 「连接」。
+    /// （建连过渡态已由状态列「连接中」胶囊清晰表达，按钮不再重复显示「正在连接…」。）
     /// </summary>
-    public string QuickActionText => HasActiveSession ? "切换到会话" : "连接";
+    public string QuickActionText => IsLocalSelfDevice
+        ? "诊断"
+        : HasActiveSession
+            ? "切换到会话"
+            : "连接";
+
+    /// <summary>右侧详情面板主按钮文案（本机行清晰提示为「查看本机托管诊断」）。</summary>
+    public string DetailPrimaryActionText => IsLocalSelfDevice ? "查看本机托管诊断" : QuickActionText;
 
     /// <summary>
     /// 原始在线探测文字。列表统一展示使用 <see cref="ConnectionStatusDisplay"/>，
@@ -275,38 +620,52 @@ public sealed partial class ConnectionItemViewModel(ConnectionProfile profile) :
     };
 
     /// <summary>
-    /// 列表统一状态：会话实时状态优先，未启动会话时回退到主机在线探测。
-    /// 已连接使用蓝色，与绿色「在线」明确区分。
+    /// 列表统一状态：本机展示本机在线态；其他设备会话实时状态优先（含 0ms 连接中反馈），
+    /// 未启动会话时直连设备按 P2P 实时在线态展示，常规主机回退到在线探测。
     /// </summary>
-    public string ConnectionStatusDisplay => IsConnected
-        ? "已连接"
-        : IsConnecting
-            ? "连接中"
-            : IsFailed
-                ? "异常"
-                : PresenceDisplay;
+    public string ConnectionStatusDisplay => IsLocalSelfDevice
+        ? LocalSelfStatusText
+        : IsConnected
+            ? "已连接"
+            : (IsConnecting || IsOpeningConnection)
+                ? "连接中"
+                : IsFailed
+                    ? "异常"
+                    : IsP2pConnection
+                        ? DirectStatusLabel
+                        : PresenceDisplay;
 
     /// <summary>
-    /// 状态是否需要胶囊强调：只有会话相关状态（已连接 / 连接中 / 异常）用带底色胶囊，
-    /// 在线 / 离线这类探测结果只画小圆点 + 文字，让需要注意的行一眼可见。
+    /// 状态是否需要胶囊强调：会话相关状态（已连接 / 连接中 / 异常）或本机告警态用带底色胶囊，
+    /// 在线 / 离线这类常态只画小圆点 + 文字，让需要注意的行一眼可见。
     /// </summary>
-    public bool IsStatusEmphasized => IsConnected || IsConnecting || IsFailed;
+    public bool IsStatusEmphasized => IsLocalSelfDevice
+        ? LocalSelfStatusBrushKey is "Status.Warning" or "Status.Danger"
+        : (IsConnected || IsConnecting || IsOpeningConnection || IsFailed);
 
-    public string ConnectionStatusBrushKey => IsConnected
-        ? "Status.Info"
-        : IsConnecting
-            ? "Status.Warning"
-            : IsFailed
-                ? "Status.Danger"
-                : PresenceBrushKey;
+    public string ConnectionStatusBrushKey => IsLocalSelfDevice
+        ? LocalSelfStatusBrushKey
+        : IsConnected
+            ? "Status.Info"
+            : (IsConnecting || IsOpeningConnection)
+                ? "Status.Warning"
+                : IsFailed
+                    ? "Status.Danger"
+                    : IsP2pConnection
+                        ? (IsP2pOnline ? (HasP2pCapabilities ? "Status.Success" : "Status.Warning") : "Status.Idle")
+                        : PresenceBrushKey;
 
-    public string ConnectionStatusTooltip => IsConnected
-        ? "存在已连接会话，双击或“切换到会话”可聚焦"
-        : IsConnecting
-            ? "会话正在建立连接"
-            : IsFailed
-                ? "最近的活动会话连接异常"
-                : PresenceTooltip;
+    public string ConnectionStatusTooltip => IsLocalSelfDevice
+        ? LocalSelfToolTip
+        : IsConnected
+            ? "存在已连接会话，双击或“切换到会话”可聚焦"
+            : (IsConnecting || IsOpeningConnection)
+                ? "正在建立连接，请稍候…"
+                : IsFailed
+                    ? "最近的活动会话连接异常"
+                    : IsP2pConnection
+                        ? P2pOnlineToolTip
+                        : PresenceTooltip;
 
     /// <summary>状态列 tooltip：说明数据来自什么时候，避免把陈旧结果当实时。</summary>
     public string PresenceTooltip => Presence switch
@@ -329,6 +688,8 @@ public sealed partial class ConnectionItemViewModel(ConnectionProfile profile) :
         OnPropertyChanged(nameof(IsStatusEmphasized));
         OnPropertyChanged(nameof(ConnectionStatusBrushKey));
         OnPropertyChanged(nameof(ConnectionStatusTooltip));
+        OnPropertyChanged(nameof(ShowAvatarPresenceDot));
+        OnPropertyChanged(nameof(AvatarPresenceBrushKey));
     }
 
     /// <summary>标记进入探测中（发起批量探测前统一置位）。</summary>

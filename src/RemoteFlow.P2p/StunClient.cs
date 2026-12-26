@@ -18,12 +18,15 @@ public static class StunClient
     private const ushort AttrMappedAddress = 0x0001;
     private const ushort AttrXorMappedAddress = 0x0020;
 
-    /// <summary>默认内置的多路公共 STUN 服务器（零自建成本，支持用户在设置中覆盖）。</summary>
+    /// <summary>默认内置的多路公共 STUN 服务器（国内低延迟节点优先，零自建成本，支持用户在设置中覆盖）。</summary>
     public static readonly IReadOnlyList<(string Host, int Port)> DefaultServers =
     [
-        ("stun.cloudflare.com", 3478),
         ("stun.miwifi.com", 3478),
         ("stun.qq.com", 3478),
+        ("stun.chat.bilibili.com", 3478),
+        ("stun.cloudflare.com", 3478),
+        ("stun.syncthing.net", 3478),
+        ("stun.hot-chilli.net", 3478),
         ("stun.l.google.com", 19302),
     ];
 
@@ -191,25 +194,111 @@ public static class StunClient
         TimeSpan? perServerTimeout = null,
         CancellationToken ct = default)
     {
+        // 单次并发发包给全部 STUN 节点（各自独立 TransactionId），同一 Socket 收齐 2 个不同服务器回包即刻返回，
+        // 将 STUN 探测耗时从串行 ~1200ms 压缩到 ~100ms，并避免单个失效节点拖慢打洞。
         var timeout = perServerTimeout ?? TimeSpan.FromMilliseconds(900);
+        var distinct = stunEndpoints.Take(5).ToList();
+        if (distinct.Count == 0)
+            return new P2pStunResult(P2pNatType.UdpBlocked, null, 0, null, null, null);
+
+        var pending = new List<(byte[] TxId, IPEndPoint Server, IPAddress NormIp)>(distinct.Count);
+        foreach (var ep in distinct)
+        {
+            var req = BuildBindingRequest(out var txId);
+            var target = udpSocket.AddressFamily == AddressFamily.InterNetworkV6
+                && ep.AddressFamily == AddressFamily.InterNetwork
+                ? new IPEndPoint(ep.Address.MapToIPv6(), ep.Port)
+                : ep;
+            var normIp = ep.Address.IsIPv4MappedToIPv6 ? ep.Address.MapToIPv4() : ep.Address;
+            pending.Add((txId, target, normIp));
+            try { await udpSocket.SendToAsync(req, SocketFlags.None, target, ct).ConfigureAwait(false); }
+            catch { }
+        }
+
+        var responses = new IPEndPoint?[pending.Count];
+        var receivedCount = 0;
+
+        bool HasTwoEnough()
+        {
+            if (receivedCount < 2) return false;
+            IPAddress? firstIp = null;
+            for (int i = 0; i < responses.Length; i++)
+            {
+                if (responses[i] is null) continue;
+                if (firstIp is null) firstIp = pending[i].NormIp;
+                else if (!pending[i].NormIp.Equals(firstIp)) return true;
+            }
+            // 所有候选来自同一 IP（如单机回环测试双端口模拟）时，收到 2 个不同索引响应即满足条件
+            return pending.Select(p => p.NormIp).Distinct().Count() <= 1;
+        }
+
+        var recvBuf = new byte[512];
+        var anyRemote = udpSocket.AddressFamily == AddressFamily.InterNetworkV6
+            ? new IPEndPoint(IPAddress.IPv6Any, 0)
+            : new IPEndPoint(IPAddress.Any, 0);
+
+        using var totalCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        totalCts.CancelAfter(timeout);
+        var retried = false;
+        var retryAt = DateTimeOffset.UtcNow + TimeSpan.FromMilliseconds(Math.Max(180, timeout.TotalMilliseconds / 2));
+
+        while (!totalCts.IsCancellationRequested && !HasTwoEnough())
+        {
+            if (!retried && DateTimeOffset.UtcNow >= retryAt)
+            {
+                retried = true;
+                for (int i = 0; i < pending.Count; i++)
+                {
+                    if (responses[i] is not null) continue;
+                    var (txId, server, _) = pending[i];
+                    var req = new byte[20];
+                    BinaryPrimitives.WriteUInt16BigEndian(req.AsSpan(0, 2), BindingRequestType);
+                    BinaryPrimitives.WriteUInt16BigEndian(req.AsSpan(2, 2), 0);
+                    BinaryPrimitives.WriteUInt32BigEndian(req.AsSpan(4, 4), MagicCookie);
+                    txId.CopyTo(req.AsSpan(8, 12));
+                    try { await udpSocket.SendToAsync(req, SocketFlags.None, server, totalCts.Token).ConfigureAwait(false); }
+                    catch { }
+                }
+            }
+
+            SocketReceiveFromResult res;
+            try
+            {
+                using var sliceCts = CancellationTokenSource.CreateLinkedTokenSource(totalCts.Token);
+                sliceCts.CancelAfter(TimeSpan.FromMilliseconds(220));
+                res = await udpSocket.ReceiveFromAsync(recvBuf, SocketFlags.None, anyRemote, sliceCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!totalCts.IsCancellationRequested) { continue; }
+            catch (OperationCanceledException) { break; }
+            catch (SocketException) { break; }
+
+            var span = recvBuf.AsSpan(0, res.ReceivedBytes);
+            for (int i = 0; i < pending.Count; i++)
+            {
+                if (responses[i] is not null) continue;
+                if (!TryParseBindingResponse(span, pending[i].TxId, out var mapped) || mapped is null) continue;
+                responses[i] = mapped;
+                receivedCount++;
+                break;
+            }
+        }
+
+        // 按输入服务器列表顺序提取前两个响应，保证并发加速的同时端口步长符号与基准端口完全确定。
         IPEndPoint? first = null;
         IPAddress? firstServerAddress = null;
         string? firstServer = null;
         IPEndPoint? second = null;
-
-        foreach (var ep in stunEndpoints)
+        for (int i = 0; i < responses.Length; i++)
         {
-            var mapped = await QueryEndpointAsync(udpSocket, ep, timeout, ct).ConfigureAwait(false);
+            var mapped = responses[i];
             if (mapped is null) continue;
-
-            var normalizedServerIp = ep.Address.IsIPv4MappedToIPv6 ? ep.Address.MapToIPv4() : ep.Address;
             if (first is null)
             {
                 first = mapped;
-                firstServerAddress = normalizedServerIp;
-                firstServer = new IPEndPoint(normalizedServerIp, ep.Port).ToString();
+                firstServerAddress = pending[i].NormIp;
+                firstServer = new IPEndPoint(pending[i].NormIp, pending[i].Server.Port).ToString();
             }
-            else if (!normalizedServerIp.Equals(firstServerAddress))
+            else if (!pending[i].NormIp.Equals(firstServerAddress))
             {
                 second = mapped;
                 break;
@@ -217,7 +306,6 @@ public static class StunClient
             else if (second is null)
             {
                 second = mapped;
-                break;
             }
         }
 
@@ -248,30 +336,34 @@ public static class StunClient
         return new P2pStunResult(P2pNatType.PortRestrictedCone, normalizedFirstIp.ToString(), first.Port, null, null, firstServer);
     }
 
-    /// <summary>将主机名+端口列表并发解析为 IPv4 STUN 端点。</summary>
+    /// <summary>将主机名+端口列表并发解析为 IPv4 STUN 端点（按原始优先级保序，避免单个不可达域名拖慢 1~2 秒）。</summary>
     public static async Task<IReadOnlyList<IPEndPoint>> ResolveServersAsync(
         IEnumerable<(string Host, int Port)> servers,
         CancellationToken ct = default)
     {
-        var results = new List<IPEndPoint>();
-        foreach (var (host, port) in servers)
+        var list = servers.ToList();
+        if (list.Count == 0) return [];
+
+        var tasks = list.Select(async item =>
         {
+            var (host, port) = item;
             try
             {
                 if (IPAddress.TryParse(host, out var direct))
-                {
-                    results.Add(new IPEndPoint(direct, port));
-                    continue;
-                }
+                    return new IPEndPoint(direct, port);
                 using var dnsCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 dnsCts.CancelAfter(TimeSpan.FromMilliseconds(800));
                 var addrs = await Dns.GetHostAddressesAsync(host, AddressFamily.InterNetwork, dnsCts.Token)
                     .ConfigureAwait(false);
-                if (addrs.Length > 0)
-                    results.Add(new IPEndPoint(addrs[0], port));
+                return addrs.Length > 0 ? new IPEndPoint(addrs[0], port) : null;
             }
-            catch { /* 跳过不可解析的公共 STUN */ }
-        }
-        return results;
+            catch
+            {
+                return null;
+            }
+        }).ToArray();
+
+        var resolved = await Task.WhenAll(tasks).ConfigureAwait(false);
+        return resolved.Where(ep => ep is not null).Select(ep => ep!).ToList();
     }
 }

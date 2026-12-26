@@ -107,21 +107,25 @@ public sealed partial class ConnectionEditorViewModel
         JumpOptions = options;
         SelectedJump = selected;
 
-        // Mac 高速画面关联 SSH：必须包含所有 SSH 连接（含经跳转主机连回 Mac 的 SSH）。
-        var macSshList = new List<JumpOption> { new(null, "自动匹配（按主机地址）", true, "按当前 VNC 主机地址自动匹配同主机 SSH 连接") };
+        // Mac 高速画面关联 SSH：提供「无（不关联）」「自动匹配」与所有 SSH 连接（含经跳转主机连回 Mac 的 SSH）。
+        var macSshList = new List<JumpOption>
+        {
+            new(Core.MacStream.MacStreamOptions.UnlinkedSshId, "无", true, "不长期关联 SSH 连接（仅部署/更新轻代理时按需选择）"),
+            new(null, "自动匹配", true, "按当前 VNC 主机地址自动匹配同主机 SSH 连接"),
+        };
         macSshList.AddRange((jumpCandidates ?? [])
             .Where(c => c.Protocol == ProtocolType.Ssh && c.Id != _profile.Id && !c.Vmware.Enabled)
             .OrderBy(c => c.Name, StringComparer.CurrentCultureIgnoreCase)
             .Select(c => new JumpOption(c.Id, $"{c.Name}（{c.Host}:{c.Port}）", true, c.Host)));
         var currentMacSsh = _profile.Vnc.MacStream.LinkedSshProfileId;
         var selectedMacSsh = macSshList.FirstOrDefault(o => o.Id == currentMacSsh);
-        if (selectedMacSsh is null && currentMacSsh is not null)
+        if (selectedMacSsh is null && currentMacSsh is not null && currentMacSsh != Core.MacStream.MacStreamOptions.UnlinkedSshId)
         {
             selectedMacSsh = new JumpOption(currentMacSsh, "原关联 SSH 已删除（请重新选择）", false, "原关联的 SSH 连接已不存在");
             macSshList.Add(selectedMacSsh);
         }
         MacSshOptions = macSshList;
-        SelectedMacSsh = selectedMacSsh ?? macSshList[0];
+        SelectedMacSsh = selectedMacSsh ?? macSshList[1];
         SelectedMacStreamQuality = MacStreamQualityOptions.FirstOrDefault(o => o.Value == _profile.Vnc.MacStream.Quality)
                                    ?? MacStreamQualityOptions[1];
         MacStreamPort = (_profile.Vnc.MacStream.StreamPort is >= 1024 and <= 65535 ? _profile.Vnc.MacStream.StreamPort : 15900)

@@ -43,7 +43,7 @@ public sealed class SessionManagerLifecycleTests : IDisposable
             NullLogger<SessionManager>.Instance);
 
         _manager.SessionCreated += (_, _) => _created++;
-        _manager.SessionClosed += (_, _) => _closed++;
+        _manager.SessionClosed += (_, _) => Interlocked.Increment(ref _closed);
     }
 
     public void Dispose()

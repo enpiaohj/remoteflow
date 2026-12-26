@@ -18,6 +18,9 @@ public interface IMacStreamSessionControl
 
     Task SetQualityAsync(MacStreamQuality quality);
     Task RestartRemoteAgentAsync();
+    Task RequestKeyframeAsync(bool force = false) => Task.CompletedTask;
+    bool IsAudioMuted => false;
+    Task SetAudioMutedAsync(bool muted, CancellationToken ct = default) => Task.CompletedTask;
 }
 
 /// <summary>Mac 轻代理认证令牌的平台安全存储（Windows DPAPI）。</summary>
@@ -62,6 +65,23 @@ public interface IMacStreamDeployer
         ResolvedCredential credential,
         ISessionRoute? route = null,
         CancellationToken ct = default);
+
+    /// <summary>通过 SSH 读取远端 Mac 的硬件唯一设备标识（IOPlatformUUID 派生 UUID 与 9 位设备识别码）。</summary>
+    Task<MacStreamDeviceIdentity> ReadDeviceIdentityAsync(
+        ConnectionProfile sshProfile,
+        ResolvedCredential credential,
+        ISessionRoute? route = null,
+        CancellationToken ct = default)
+        => throw new NotSupportedException("当前部署器不支持读取 Mac 硬件设备标识。");
+
+    /// <summary>通过 SSH 为远端 Mac 轻代理下发或关闭 P2P 跨网直连配置（传 null 表示关闭并清理配置）。</summary>
+    Task ConfigureP2pAsync(
+        ConnectionProfile sshProfile,
+        ResolvedCredential credential,
+        MacStreamP2pDeployConfig? config,
+        ISessionRoute? route = null,
+        CancellationToken ct = default)
+        => throw new NotSupportedException("当前部署器不支持配置 Mac P2P 跨网直连。");
 }
 
 /// <summary>Mac 高速画面（H.264 轻代理）应用服务：协调 SSH 部署（支持经跳转主机）与 DPAPI 凭据保存。</summary>
@@ -103,4 +123,23 @@ public interface IMacStreamService
 
     /// <summary>在本机安全存储内部复制令牌（用于同主机第二条 VNC 连接免密复用，明文不离开应用层）。</summary>
     Task<bool> TryCopyLocalSecretAsync(Guid sourceConnectionId, Guid targetConnectionId, CancellationToken ct = default);
+
+    /// <summary>通过现有 SSH（含跳转主机）为远程 Mac 轻代理一键开启 P2P 跨网打洞直连，保留原有 SSH 跳转连接不变。</summary>
+    Task<MacStreamDeviceIdentity> EnableP2pForVncAsync(
+        ConnectionProfile vncProfile,
+        ConnectionProfile sshProfile,
+        string cloudPassword,
+        bool allowVnc = true,
+        bool allowSsh = true,
+        ResolvedCredential? enteredSshCredential = null,
+        CancellationToken ct = default)
+        => throw new NotSupportedException("当前环境不支持一键配置 Mac P2P 跨网直连。");
+
+    /// <summary>通过现有 SSH 关闭并清理远程 Mac 轻代理的 P2P 直连配置（保留 SSH 跳转与局域网轻代理）。</summary>
+    Task DisableP2pForVncAsync(
+        ConnectionProfile vncProfile,
+        ConnectionProfile sshProfile,
+        ResolvedCredential? enteredSshCredential = null,
+        CancellationToken ct = default)
+        => throw new NotSupportedException("当前环境不支持关闭 Mac P2P 跨网直连。");
 }

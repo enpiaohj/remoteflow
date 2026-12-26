@@ -239,8 +239,146 @@ public sealed class DialogService(
     public Task<string?> PromptTextAsync(string title, string label, string initialText = "")
         => InvokeOnUiAsync(() => TextPromptDialog.Prompt(Owner, title, label, initialText));
 
+    public async Task<T> RunWithProgressAsync<T>(
+        string title,
+        string initialMessage,
+        Func<Action<string>, CancellationToken, Task<T>> work)
+    {
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher is null)
+        {
+            return await work(_ => { }, CancellationToken.None).ConfigureAwait(false);
+        }
+
+        using var cts = new CancellationTokenSource();
+        Window? win = null;
+        System.Windows.Controls.TextBlock? msgText = null;
+        System.Windows.Controls.TextBlock? elapsedText = null;
+        System.Windows.Controls.Button? cancelBtn = null;
+        System.Windows.Threading.DispatcherTimer? timer = null;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+
+        await dispatcher.InvokeAsync(() =>
+        {
+            win = new Window
+            {
+                Title = title,
+                Width = 420,
+                SizeToContent = SizeToContent.Height,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                Owner = Owner,
+                ResizeMode = ResizeMode.NoResize,
+                ShowInTaskbar = false,
+            };
+            win.SetResourceReference(Window.BackgroundProperty, "Bg.Popup");
+            win.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "Text.Primary");
+
+            var root = new System.Windows.Controls.StackPanel { Margin = new Thickness(20) };
+            msgText = new System.Windows.Controls.TextBlock
+            {
+                Text = initialMessage,
+                TextWrapping = TextWrapping.Wrap,
+                FontSize = 13,
+                Margin = new Thickness(0, 0, 0, 12),
+            };
+            msgText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "Text.Primary");
+            root.Children.Add(msgText);
+
+            var bar = new System.Windows.Controls.ProgressBar
+            {
+                IsIndeterminate = true,
+                Height = 4,
+                Margin = new Thickness(0, 0, 0, 12),
+            };
+            root.Children.Add(bar);
+
+            var footer = new System.Windows.Controls.Grid();
+            footer.ColumnDefinitions.Add(new System.Windows.Controls.ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            footer.ColumnDefinitions.Add(new System.Windows.Controls.ColumnDefinition { Width = GridLength.Auto });
+
+            elapsedText = new System.Windows.Controls.TextBlock
+            {
+                Text = "正在连接并执行，请稍候…",
+                FontSize = 11.5,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            elapsedText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "Text.Secondary");
+            System.Windows.Controls.Grid.SetColumn(elapsedText, 0);
+            footer.Children.Add(elapsedText);
+
+            cancelBtn = new System.Windows.Controls.Button
+            {
+                Content = "取消",
+                MinWidth = 68,
+                MinHeight = 28,
+                Padding = new Thickness(12, 0, 12, 0),
+            };
+            cancelBtn.SetResourceReference(FrameworkElement.StyleProperty, "Button.Secondary");
+            cancelBtn.Click += (_, _) =>
+            {
+                cancelBtn.IsEnabled = false;
+                cancelBtn.Content = "正在取消…";
+                try { cts.Cancel(); } catch { }
+            };
+            System.Windows.Controls.Grid.SetColumn(cancelBtn, 1);
+            footer.Children.Add(cancelBtn);
+            root.Children.Add(footer);
+
+            win.Closing += (_, e) =>
+            {
+                if (!cts.IsCancellationRequested && win.Tag is null)
+                {
+                    e.Cancel = true;
+                    cancelBtn.IsEnabled = false;
+                    cancelBtn.Content = "正在取消…";
+                    try { cts.Cancel(); } catch { }
+                }
+            };
+
+            timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+            timer.Tick += (_, _) =>
+            {
+                if (elapsedText is not null)
+                    elapsedText.Text = $"正在执行中… 已用时 {(int)sw.Elapsed.TotalSeconds} 秒";
+            };
+            timer.Start();
+
+            win.Content = root;
+            win.Show();
+        });
+
+        void Report(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return;
+            _ = dispatcher.InvokeAsync(() =>
+            {
+                if (msgText is not null) msgText.Text = text;
+            });
+        }
+
+        try
+        {
+            return await work(Report, cts.Token).ConfigureAwait(false);
+        }
+        finally
+        {
+            await dispatcher.InvokeAsync(() =>
+            {
+                try { timer?.Stop(); } catch { }
+                if (win is not null)
+                {
+                    win.Tag = "done";
+                    try { win.Close(); } catch { }
+                }
+            });
+        }
+    }
+
     public Task<int?> ConfirmDeployAccelerationAsync(string title, string message, int defaultPort, string confirmText = "部署并启动")
         => InvokeOnUiAsync(() => AccelerationDeployDialog.Confirm(Owner, title, message, defaultPort, confirmText));
+
+    public Task<MacStreamSetupResult?> PromptMacStreamSetupAsync(MacStreamSetupPrompt prompt)
+        => InvokeOnUiAsync(() => EnableMacStreamDialog.Prompt(Owner, prompt));
 
     public Task<ImportProxyNodeResult?> PromptImportProxyNodeAsync()
         => InvokeOnUiAsync(() => ImportProxyNodeDialog.Prompt(Owner));

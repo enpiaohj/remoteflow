@@ -97,20 +97,27 @@
                                Width="30" Height="30"
                                Source="{Binding DeviceIconKey, Converter={StaticResource KeyToImageSource}}" />
 
-                        <TextBlock Grid.Column="1"
-                                   Text="{Binding Name}"
-                                   Style="{StaticResource Text.SectionTitle}"
-                                   VerticalAlignment="Center"
-                                   TextWrapping="Wrap"
-                                   TextTrimming="CharacterEllipsis"
-                                   MaxHeight="48"
-                                   ToolTip="{Binding Name}"
-                                   Margin="12,0,8,0" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,8,0">
+                            <TextBlock Text="{Binding Name}"
+                                       Style="{StaticResource Text.SectionTitle}"
+                                       VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis"
+                                       MaxWidth="175"
+                                       ToolTip="{Binding Name}" />
+                            <Border CornerRadius="4" Margin="6,0,0,0" Padding="5,1" VerticalAlignment="Center"
+                                    Background="{DynamicResource Bg.Selected}"
+                                    BorderBrush="{DynamicResource Brand.Default}" BorderThickness="1"
+                                    Visibility="{Binding IsLocalSelfDevice, Converter={StaticResource BoolToVisibility}}">
+                                <TextBlock Text="本机" FontSize="10" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Brand.Default}" VerticalAlignment="Center" />
+                            </Border>
+                        </StackPanel>
 
                         <Button Grid.Column="2"
                                 Width="30" Height="30"
                                 FontSize="14"
                                 ToolTip="收藏 / 取消收藏"
+                                Visibility="{Binding CanFavorite, Converter={StaticResource BoolToVisibility}}"
                                 Command="{Binding DataContext.ToggleFavoriteCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                 CommandParameter="{Binding}">
                             <Button.Style>
@@ -134,6 +141,7 @@
                                 FontSize="14"
                                 Content="{StaticResource Ui.More}"
                                 ToolTip="更多操作"
+                                Visibility="{Binding CanFavorite, Converter={StaticResource BoolToVisibility}}"
                                 Click="OnActionsMoreClick" />
                     </Grid>
 
@@ -143,7 +151,7 @@
                                FontFamily="{StaticResource MonoFont}"
                                Margin="0,4,0,0" />
 
-                    <!-- 统一状态指示：会话状态优先，空闲时回退到在线探测。 -->
+                    <!-- 统一状态指示：会话状态优先，直连设备展示 P2P 实时在线态，常规主机回退到在线探测。 -->
                     <ContentControl Content="{Binding}"
                                     ContentTemplate="{StaticResource ConnectionStatus.Template}"
                                     HorizontalAlignment="Left" Margin="0,8,0,0">
@@ -154,6 +162,7 @@
                                         <MultiDataTrigger.Conditions>
                                             <Condition Binding="{Binding DataContext.ConnectionsPage.PresenceProbeEnabled, RelativeSource={RelativeSource AncestorType=Window}}" Value="False" />
                                             <Condition Binding="{Binding HasActiveSession}" Value="False" />
+                                            <Condition Binding="{Binding IsP2pConnection}" Value="False" />
                                         </MultiDataTrigger.Conditions>
                                         <Setter Property="Visibility" Value="Collapsed" />
                                     </MultiDataTrigger>
@@ -177,7 +186,7 @@
                                 <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.Connect}" Width="14" Height="14"
                                       Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                                       VerticalAlignment="Center" />
-                                <TextBlock Text="{Binding QuickActionText}" Margin="7,0,0,0" VerticalAlignment="Center" />
+                                <TextBlock Text="{Binding DetailPrimaryActionText}" Margin="7,0,0,0" VerticalAlignment="Center" />
                             </StackPanel>
                         </Button>
                         <Button Grid.Column="1"
@@ -188,13 +197,13 @@
                                 FontSize="12"
                                 Content="{StaticResource Ui.ChevronDown}"
                                 ToolTip="更多操作"
+                                Visibility="{Binding IsLocalSelfDevice, Converter={StaticResource InverseBoolToVisibility}}"
                                 Click="OnConnectMoreClick" />
                     </Grid>
 
-                    <!-- 高频动作行：编辑 / 测试 / 传输，一行三个等宽的扁平按钮（图标在左、文字在右，高 30）。
-                         栏宽约 250，每个按钮约 80：图标 13 + 文字两个汉字刚好放下，完整名称放在悬停提示里。
-                         低频动作（复制地址、收藏、创建副本）收进名称行右侧的「更多」 -->
-                    <Grid Margin="0,8,0,0">
+                    <!-- 高频动作行：编辑 / 测试 / 传输；Windows 点对点高速直连与本机展示行无需编辑 127.0.0.1 / DNS测试 / 文件传输，自动隐藏保持清爽 -->
+                    <Grid Margin="0,8,0,0"
+                          Visibility="{Binding HideRegularConnectionActions, Converter={StaticResource InverseBoolToVisibility}}">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="*" />
@@ -333,6 +342,78 @@
                         </StackPanel>
                     </Border>
 
+                    <!-- 点对点直连精简卡片（与 Mac 高速画面卡片统一 Fluent 视觉规范）：仅 P2P 直连设备显示 -->
+                    <Border Background="{DynamicResource Bg.Subtle}"
+                            BorderBrush="{DynamicResource Stroke.Subtle}"
+                            BorderThickness="1"
+                            CornerRadius="{StaticResource Radius.Medium}"
+                            Padding="12,10"
+                            Margin="0,0,0,16"
+                            Visibility="{Binding IsP2pConnection, Converter={StaticResource BoolToVisibility}}">
+                        <StackPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
+                                    <Ellipse Width="8" Height="8" VerticalAlignment="Center" Margin="0,0,7,0"
+                                             Fill="{Binding P2pIconBrushKey, Converter={StaticResource KeyToBrush}}" />
+                                    <TextBlock Text="托管通道" Style="{StaticResource Text.Body}" FontSize="12.5" FontWeight="SemiBold"
+                                               VerticalAlignment="Center" />
+                                    <TextBlock Text="{Binding DirectStatusLabel}" Style="{StaticResource Text.Caption}"
+                                               Foreground="{Binding P2pIconBrushKey, Converter={StaticResource KeyToBrush}}"
+                                               Margin="6,0,0,0" VerticalAlignment="Center" />
+                                </StackPanel>
+                                <CheckBox Grid.Column="1" Style="{StaticResource Toggle.Switch}" VerticalAlignment="Center"
+                                          IsChecked="{Binding IsDirectPreferHighSpeed, Mode=OneWay}"
+                                          Visibility="{Binding CanToggleDirectHighSpeed, Converter={StaticResource BoolToVisibility}}"
+                                          ToolTip="开启或关闭默认硬件高速画面（关闭后双击改走标准 RDP）"
+                                          AutomationProperties.Name="默认启用高速画面"
+                                          PreviewMouseLeftButtonDown="OnDirectHighSpeedSwitchPreviewClick"
+                                          PreviewKeyDown="OnDirectHighSpeedSwitchPreviewKeyDown" />
+                            </Grid>
+
+                            <TextBlock Text="{Binding DirectSummaryText}"
+                                       Style="{StaticResource Text.Caption}"
+                                       TextWrapping="Wrap"
+                                       Margin="0,6,0,0" />
+
+                            <WrapPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                <Button Style="{StaticResource Text.StatLink}" Content="标准 RDP 连接" FontSize="11.5" Margin="0,0,12,2"
+                                        ToolTip="通过 P2P 隧道临时以标准 RDP 连接（适用于系统排障或经典模式）"
+                                        Visibility="{Binding CanFallbackStandardRdp, Converter={StaticResource BoolToVisibility}}"
+                                        Click="OnDirectFallbackRdpClick" />
+                                <Button Style="{StaticResource Text.StatLink}" Content="SSH 高速隧道" FontSize="11.5" Margin="0,0,12,2"
+                                        ToolTip="绕过 P2P 打洞，直接经局域网或 SSH 跳转高速隧道连接 Mac"
+                                        Visibility="{Binding CanConnectMacStreamTunnel, Converter={StaticResource BoolToVisibility}}"
+                                        Command="{Binding DataContext.OpenMacStreamTunnelForRowCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                        CommandParameter="{Binding}" />
+                                <Button Style="{StaticResource Text.StatLink}" Content="SSH 高速隧道" FontSize="11.5" Margin="0,0,12,2"
+                                        ToolTip="绕过 P2P 打洞，直接经局域网或 SSH 跳转主机连接 Windows 高速画面"
+                                        Visibility="{Binding CanConnectWinStreamTunnel, Converter={StaticResource BoolToVisibility}}"
+                                        Command="{Binding DataContext.OpenWinStreamTunnelForRowCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                        CommandParameter="{Binding}" />
+                                <Button Style="{StaticResource Text.StatLink}" Content="标准 VNC 连接" FontSize="11.5" Margin="0,0,12,2"
+                                        ToolTip="临时以标准 VNC 连接（兼容锁屏与系统权限提示）"
+                                        Visibility="{Binding CanFallbackStandardVnc, Converter={StaticResource BoolToVisibility}}"
+                                        Command="{Binding DataContext.OpenStandardVncForRowCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                        CommandParameter="{Binding}" />
+                                <Button Style="{StaticResource Text.StatLink}" Content="复制识别码" FontSize="11.5" Margin="0,0,12,2"
+                                        ToolTip="复制该设备的 9 位固定识别码"
+                                        Click="OnCopyHostClick" />
+                                <Button Style="{StaticResource Text.StatLink}" Content="查看本机诊断" FontSize="11.5" Margin="0,0,12,2"
+                                        ToolTip="查看本机托管服务在线状态、NAT 类型、心跳与排查指南"
+                                        Visibility="{Binding IsLocalSelfDevice, Converter={StaticResource BoolToVisibility}}"
+                                        Click="OnDirectDiagnosticsClick" />
+                                <Button Style="{StaticResource Text.StatLink}" Content="保存到我的连接" FontSize="11.5" Margin="0,0,0,2"
+                                        ToolTip="将此自动发现设备保存到工作台以便记住凭据与偏好"
+                                        Visibility="{Binding CanSaveTransientP2p, Converter={StaticResource BoolToVisibility}}"
+                                        Click="OnDirectSaveTransientClick" />
+                            </WrapPanel>
+                        </StackPanel>
+                    </Border>
+
                     <!-- Mac 高速画面（H.264 轻代理）精简卡片：仅已部署 Mac 轻代理的 VNC 连接显示 -->
                     <Border Background="{DynamicResource Bg.Subtle}"
                             BorderBrush="{DynamicResource Stroke.Subtle}"
@@ -370,20 +451,20 @@
                                        Margin="0,6,0,0" />
 
                             <WrapPanel Orientation="Horizontal" Margin="0,8,0,0">
-                                <Button Style="{StaticResource Text.StatLink}" Content="标准 VNC 连接" FontSize="11.5" Margin="0,0,12,2"
-                                        ToolTip="临时使用系统原生 VNC 连接（适用于登录界面或首次授权）"
+                                <Button Style="{StaticResource Text.StatLink}" Content="标准 VNC" FontSize="11.5" Margin="0,0,12,2"
+                                        ToolTip="临时使用标准 VNC 连接"
                                         Command="{Binding DataContext.OpenStandardVncForRowCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                         CommandParameter="{Binding}" />
-                                <Button Style="{StaticResource Text.StatLink}" Content="检查环境" FontSize="11.5" Margin="0,0,12,2"
-                                        ToolTip="通过 SSH 检查 Mac 轻代理运行状态与屏幕录制/辅助功能权限"
+                                <Button Style="{StaticResource Text.StatLink}" Content="检查状态" FontSize="11.5" Margin="0,0,12,2"
+                                        ToolTip="检查远端代理状态与系统权限"
                                         Command="{Binding DataContext.ProbeMacStreamForRowCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                         CommandParameter="{Binding}" />
-                                <Button Style="{StaticResource Text.StatLink}" Content="重启代理" FontSize="11.5" Margin="0,0,12,2"
-                                        ToolTip="通过 SSH 重启 Mac 端轻代理（修改系统权限后可一键生效）"
+                                <Button Style="{StaticResource Text.StatLink}" Content="重新启动" FontSize="11.5" Margin="0,0,12,2"
+                                        ToolTip="重新启动远端轻代理"
                                         Command="{Binding DataContext.RestartMacStreamForRowCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                         CommandParameter="{Binding}" />
-                                <Button Style="{StaticResource Text.StatLink}" Content="重新部署…" FontSize="11.5" Margin="0,0,0,2"
-                                        ToolTip="重新编译更新 Mac 轻代理（保留现有证书与令牌，不影响其他设备）"
+                                <Button Style="{StaticResource Text.StatLink}" Content="更新…" FontSize="11.5" Margin="0,0,0,2"
+                                        ToolTip="更新或重新部署远端轻代理（保留已有凭据）"
                                         Command="{Binding DataContext.DeployMacStreamForRowCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                         CommandParameter="{Binding}" />
                             </WrapPanel>
@@ -402,7 +483,18 @@
                             <ColumnDefinition Width="76" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock Grid.Column="0" Text="主机" Style="{StaticResource Text.Label}" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="0" VerticalAlignment="Center">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Label}">
+                                    <Setter Property="Text" Value="主机" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsP2pConnection}" Value="True">
+                                            <Setter Property="Text" Value="识别码" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
                         <StackPanel Grid.Column="1" Orientation="Horizontal">
                             <TextBlock Text="{Binding HostDisplay}"
                                        Style="{StaticResource Text.Body}"
@@ -413,12 +505,13 @@
                             <Button Width="26" Height="26" Margin="8,0,0,0"
                                     Style="{StaticResource Button.Icon}" FontSize="12"
                                     Content="{StaticResource Ui.Copy}"
-                                    ToolTip="复制主机 / IP"
+                                    ToolTip="复制主机 / 识别码"
                                     Click="OnCopyHostClick" />
                         </StackPanel>
                     </Grid>
 
-                    <Grid Style="{StaticResource FieldRow}">
+                    <Grid Style="{StaticResource FieldRow}"
+                          Visibility="{Binding IsP2pConnection, Converter={StaticResource InverseBoolToVisibility}}">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="76" />
                             <ColumnDefinition Width="*" />
@@ -492,8 +585,9 @@
                         </ItemsControl>
                     </Grid>
 
-                    <!-- 凭据只显示名称。界面在任何情况下都不呈现密码或私钥。 -->
-                    <Grid Style="{StaticResource FieldRow}">
+                    <!-- 凭据只显示名称（Windows 点对点高速直连与本机展示行由云账号端到端加密通道鉴权，无需 RDP 凭据，自动隐藏）。 -->
+                    <Grid Style="{StaticResource FieldRow}"
+                          Visibility="{Binding HideRegularConnectionActions, Converter={StaticResource InverseBoolToVisibility}}">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="76" />
                             <ColumnDefinition Width="*" />
@@ -524,6 +618,7 @@
                     </StackPanel>
                     </Expander>
 
+                    <StackPanel Visibility="{Binding IsLocalSelfDevice, Converter={StaticResource InverseBoolToVisibility}}">
                     <Border Style="{StaticResource Surface.Divider}" Margin="0,4,0,18" />
 
                     <!-- 使用信息（可折叠，默认展开） -->
@@ -671,6 +766,7 @@
                             Command="{Binding DataContext.ViewAllHistoryCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" />
                         </StackPanel>
                     </Expander>
+                    </StackPanel>
                 </StackPanel>
             </ScrollViewer>
         </Grid>

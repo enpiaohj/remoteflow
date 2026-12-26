@@ -16,6 +16,7 @@ using RemoteFlow.Infrastructure.Settings;
 using RemoteFlow.Infrastructure.Sync;
 using RemoteFlow.Infrastructure.Sync.Sources;
 using RemoteFlow.P2p;
+using RemoteFlow.Presentation.ViewModels;
 using Xunit;
 
 namespace RemoteFlow.IntegrationTests;
@@ -515,6 +516,714 @@ public sealed class P2pTests
         }
     }
 
+    [Fact]
+    public void PeerDeduplicator_collapses_duplicate_device_names_and_excludes_self()
+    {
+        var selfId = Guid.NewGuid();
+        var oldId = Guid.NewGuid();
+        var newId = Guid.NewGuid();
+        var macId = Guid.NewGuid();
+        var baseTime = DateTimeOffset.UtcNow;
+
+        var raw = new List<P2pPeerInfo>
+        {
+            new(selfId, "MY-PC", "windows", "0.51.0", "app", ["winstream"], P2pNatType.FullCone, false, 1, baseTime),
+            new(oldId, "OFFICE-PC (P2P)", "windows", "0.51.0", "app", ["rdp"], P2pNatType.FullCone, false, 1, baseTime.AddSeconds(-30)),
+            new(newId, "OFFICE-PC", "windows", "0.51.0", "app", ["winstream", "rdp"], P2pNatType.FullCone, false, 1, baseTime),
+            new(macId, "MacBookAir", "macos", "0.51.0", "app", ["macstream"], P2pNatType.FullCone, false, 1, baseTime.AddSeconds(-5)),
+        };
+
+        var dedup = P2pPeerDeduplicator.Deduplicate(raw, selfId);
+
+        Assert.Equal(2, dedup.Count);
+        Assert.DoesNotContain(dedup, p => p.DeviceId == selfId);
+        var winPeer = Assert.Single(dedup, p => p.Platform == "windows");
+        Assert.Equal(newId, winPeer.DeviceId);
+        Assert.Contains("winstream", winPeer.Capabilities);
+
+        // 模拟本机崩溃/重置 ID 后协调服仍残留旧 ID（同设备名+同平台）：按 excludeDeviceName 彻底过滤幽灵残影
+        var ghostId = Guid.NewGuid();
+        var withGhost = new List<P2pPeerInfo>(raw)
+        {
+            new(ghostId, "MY-PC", "windows", "0.51.0", "app", ["winstream"], P2pNatType.FullCone, false, 1, baseTime.AddSeconds(-10)),
+        };
+        var dedupNoGhost = P2pPeerDeduplicator.Deduplicate(withGhost, selfId, excludeDeviceName: "MY-PC", excludePlatform: "windows");
+        Assert.Equal(2, dedupNoGhost.Count);
+        Assert.DoesNotContain(dedupNoGhost, p => p.DeviceId == ghostId);
+        Assert.True(P2pPeerDeduplicator.IsSameDevice("OFFICE-PC (P2P)", "", "office-pc", "windows"));
+        Assert.False(P2pPeerDeduplicator.IsSameDevice("OFFICE-PC", "macos", "OFFICE-PC", "windows"));
+
+        // 新鲜度过滤：超过 55 秒未续期的失联设备自动摘除，新鲜设备保留
+        var staleId = Guid.NewGuid();
+        var freshId = Guid.NewGuid();
+        var staleList = new List<P2pPeerInfo>
+        {
+            new(staleId, "CRASHED-PC", "windows", "0.51.0", "app", ["winstream"], P2pNatType.FullCone, false, 1, baseTime.AddSeconds(-65)),
+            new(freshId, "ALIVE-PC", "windows", "0.51.0", "app", ["winstream"], P2pNatType.FullCone, false, 1, baseTime.AddSeconds(-15)),
+        };
+        var freshOnly = P2pPeerDeduplicator.Deduplicate(
+            staleList,
+            maxStaleAge: TimeSpan.FromSeconds(55),
+            referenceUtc: baseTime);
+        var alive = Assert.Single(freshOnly);
+        Assert.Equal(freshId, alive.DeviceId);
+    }
+
+    [Fact]
+    public void HardwareDeviceIdentity_is_deterministic_globally_unique_and_formats_9_digit_code()
+    {
+        var idA1 = HardwareDeviceIdentity.DeriveStableUuid("windows", "11111111-2222-3333-4444-555555555555");
+        var idA2 = HardwareDeviceIdentity.DeriveStableUuid("windows", "  11111111-2222-3333-4444-555555555555  ");
+        var idB = HardwareDeviceIdentity.DeriveStableUuid("windows", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+        var idMac = HardwareDeviceIdentity.DeriveStableUuid("macos", "11111111-2222-3333-4444-555555555555");
+
+        Assert.Equal(idA1, idA2);
+        Assert.True(Guid.TryParseExact(idA1, "N", out var gA));
+        Assert.NotEqual(idA1, idB);
+        Assert.NotEqual(idA1, idMac);
+
+        var codeA = HardwareDeviceIdentity.FormatDeviceCode(gA);
+        var codeB = HardwareDeviceIdentity.FormatDeviceCode(idB);
+        Assert.Matches(@"^[1-9]\d{2} \d{3} \d{3}$", codeA);
+        Assert.Equal(codeA, HardwareDeviceIdentity.FormatDeviceCode(idA1));
+        Assert.NotEqual(codeA, codeB);
+
+        // 本机真实硬件 ID 应可读取且两次调用完全一致
+        Assert.True(HardwareDeviceIdentity.TryGetStableDeviceId(out var local1));
+        Assert.True(HardwareDeviceIdentity.TryGetStableDeviceId(out var local2));
+        Assert.Equal(local1, local2);
+        Assert.True(Guid.TryParseExact(local1, "N", out _));
+    }
+
+    [Fact]
+    public void BuildBirthdaySprayPorts_prioritizes_stride_predictions_and_fills_unique_ports()
+    {
+        var ports = P2pHolePuncher.BuildBirthdaySprayPorts(basePort: 40000, count: 768, portStride: 4);
+        Assert.Equal(768, ports.Count);
+        Assert.Equal(768, ports.Distinct().Count());
+        // 步长预测端口（40004, 40008, 40012）必须优先排在最前面
+        Assert.Equal(40004, ports[0]);
+        Assert.Contains(40008, ports.Take(12));
+        Assert.Contains(40012, ports.Take(16));
+        Assert.All(ports, p => Assert.InRange(p, 1024, 65535));
+    }
+
+    [Fact]
+    public async Task HolePuncher_two_sided_birthday_paradox_punches_symmetric_to_cone()
+    {
+        var key = RandomNumberGenerator.GetBytes(32);
+        const uint sid = 0x55AA1234u;
+        var coneSocket = P2pCandidateGatherer.CreateDualStackUdpSocket();
+        var symSocket = P2pCandidateGatherer.CreateDualStackUdpSocket();
+        var conePort = ((IPEndPoint)coneSocket.LocalEndPoint!).Port;
+        var symPort = ((IPEndPoint)symSocket.LocalEndPoint!).Port;
+
+        using var coneCipher = new P2pPacketCipher(sid, key, isController: false);
+        using var symCipher = new P2pPacketCipher(sid, key, isController: true);
+
+        // 验证：Cone 端初始候选端口完全不可达（dummyPort），强制触发 260ms 步长+邻域+随机喷射；
+        // Symmetric 端延迟 320ms 启动并并发打开 256 临时套接字，随后双向打通并完成真实 AES-GCM 密文通信。
+        var dummyPort = symPort < 55000 ? symPort + 6000 : symPort - 6000;
+        var coneTask = P2pHolePuncher.PunchAsync(
+            coneSocket, coneCipher,
+            localNatType: P2pNatType.PortRestrictedCone,
+            remoteNatType: P2pNatType.Symmetric,
+            remoteCandidates: [new P2pCandidate(P2pCandidateType.ServerReflexive, "127.0.0.1", dummyPort, P2pCandidateGatherer.PrioritySrflx)],
+            totalTimeout: TimeSpan.FromSeconds(6),
+            remoteBasePort: symPort,
+            remotePortStride: 1);
+
+        await Task.Delay(320);
+        var symTask = P2pHolePuncher.PunchAsync(
+            symSocket, symCipher,
+            localNatType: P2pNatType.Symmetric,
+            remoteNatType: P2pNatType.PortRestrictedCone,
+            remoteCandidates: [new P2pCandidate(P2pCandidateType.ServerReflexive, "127.0.0.1", conePort, P2pCandidateGatherer.PrioritySrflx)],
+            totalTimeout: TimeSpan.FromSeconds(6));
+
+        var results = await Task.WhenAll(coneTask, symTask);
+        using var coneLink = results[0];
+        using var symLink = results[1];
+
+        Assert.True(coneLink.Diagnostics.UsedBirthdayAttack);
+        Assert.False(symLink.UsesRelay);
+        Assert.False(coneLink.UsesRelay);
+
+        // 验证打通后的链路可双向加密通信
+        await symLink.SendEncryptedAsync("hello-p2p"u8.ToArray());
+        var recvBuf = new byte[256];
+        var any = coneLink.Socket.AddressFamily == AddressFamily.InterNetworkV6
+            ? new IPEndPoint(IPAddress.IPv6Any, 0)
+            : new IPEndPoint(IPAddress.Any, 0);
+        var received = await coneLink.Socket.ReceiveFromAsync(recvBuf, SocketFlags.None, any);
+        Assert.True(coneLink.TryDecodeIncoming(recvBuf.AsSpan(0, received.ReceivedBytes), out var plain));
+        Assert.Equal("hello-p2p", System.Text.Encoding.UTF8.GetString(plain));
+    }
+
+    [Fact]
+    public async Task ReliableMux_roams_remote_endpoint_on_authenticated_packet_from_new_port()
+    {
+        var key = RandomNumberGenerator.GetBytes(32);
+        const uint sid = 0x77BB4321u;
+        var hostSock = P2pCandidateGatherer.CreateDualStackUdpSocket();
+        var ctrlSock = P2pCandidateGatherer.CreateDualStackUdpSocket();
+        var hostPort = ((IPEndPoint)hostSock.LocalEndPoint!).Port;
+        var ctrlPort = ((IPEndPoint)ctrlSock.LocalEndPoint!).Port;
+        var staleDeadPort = ctrlPort < 55000 ? ctrlPort + 333 : ctrlPort - 333;
+
+        var hostCipher = new P2pPacketCipher(sid, key, isController: false);
+        var ctrlCipher = new P2pPacketCipher(sid, key, isController: true);
+        var diag = new P2pConnectionDiagnostics(P2pTransportMode.P2pUdp, P2pNatType.PortRestrictedCone, P2pNatType.Symmetric, "127.0.0.1", 10, true, 10);
+
+        // 模拟双边生日打洞多端口同时碰撞：被控端初始 RemoteEndPoint 指向了一个已被控制端释放的旧端口（staleDeadPort）。
+        var hostLink = new P2pPunchedLink(hostSock, hostCipher, P2pHolePuncher.NormalizeForSocket(hostSock, IPAddress.Loopback, staleDeadPort), diag, null);
+        var ctrlLink = new P2pPunchedLink(ctrlSock, ctrlCipher, P2pHolePuncher.NormalizeForSocket(ctrlSock, IPAddress.Loopback, hostPort), diag, null);
+
+        var echoTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var hostMux = new P2pReliableMux(hostLink, isController: false, onIncomingStream: async (_, service, stream) =>
+        {
+            if (service != P2pServiceWhitelist.WinStreamControl) return;
+            var buf = new byte[64];
+            var n = await stream.ReadAsync(buf);
+            var text = System.Text.Encoding.UTF8.GetString(buf, 0, n);
+            echoTcs.TrySetResult(text);
+            await stream.WriteAsync("{\"t\":\"hello_ack\",\"ready\":true}\n"u8.ToArray());
+        });
+        await using var ctrlMux = new P2pReliableMux(ctrlLink, isController: true);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var stream = await ctrlMux.OpenStreamAsync(P2pServiceWhitelist.WinStreamControl, cts.Token);
+        await stream.WriteAsync("{\"t\":\"hello\"}\n"u8.ToArray(), cts.Token);
+
+        var buf = new byte[128];
+        var read = await stream.ReadAsync(buf, cts.Token);
+        var reply = System.Text.Encoding.UTF8.GetString(buf, 0, read);
+
+        Assert.Equal("{\"t\":\"hello\"}\n", await echoTcs.Task.WaitAsync(cts.Token));
+        Assert.Contains("hello_ack", reply);
+        Assert.Equal(ctrlPort, hostLink.RemoteEndPoint.Port);
+
+        // 模拟生日打洞遗留的迟到 PunchProbe（使用合法递增序号通过 AES-GCM 与防重放校验）从已废弃临时端口到达：不得把回包端口拉偏！
+        using var stragglerSock = P2pCandidateGatherer.CreateDualStackUdpSocket();
+        var probeFrame = ctrlCipher.Encrypt([(byte)P2pPacketType.PunchProbe, 1, 2, 3, 4, 5, 6, 7, 8]);
+        await stragglerSock.SendToAsync(
+            probeFrame,
+            SocketFlags.None,
+            P2pHolePuncher.NormalizeForSocket(stragglerSock, IPAddress.Loopback, hostPort),
+            cts.Token);
+        await Task.Delay(80, cts.Token);
+        Assert.Equal(ctrlPort, hostLink.RemoteEndPoint.Port);
+    }
+
+    [Fact]
+    public async Task ResetLocalDeviceIdAsync_removes_presence_and_locks_to_hardware_id()
+    {
+        var removeCount = 0;
+        var sig = new CountingPresenceSignalingClient(() => removeCount++);
+        var settings = new AppSettings { CloudDeviceId = Guid.NewGuid().ToString("N") };
+        var settingsDir = Path.Combine(Path.GetTempPath(), $"rf-p2p-reset-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(settingsDir);
+        try
+        {
+            var store = new JsonSettingsStore(
+                Path.Combine(settingsDir, "settings.json"),
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<JsonSettingsStore>.Instance);
+            await using var svc = new P2pCoordinatorService(
+                sig,
+                new StubVaultContextProvider(),
+                new InMemoryRelaySecretStore(),
+                settings,
+                store);
+
+            await svc.ResetLocalDeviceIdAsync();
+
+            Assert.Equal(1, removeCount);
+            Assert.True(HardwareDeviceIdentity.TryGetStableDeviceId(out var expectedHwId));
+            Assert.Equal(expectedHwId, settings.CloudDeviceId);
+        }
+        finally
+        {
+            try { Directory.Delete(settingsDir, true); } catch { }
+        }
+    }
+
+    private sealed class CountingPresenceSignalingClient(Action onRemove) : IP2pSignalingClient
+    {
+        public Task<P2pPresenceAck> UpdatePresenceAsync(P2pPresenceUpdate update, CancellationToken ct = default)
+            => Task.FromResult(new P2pPresenceAck(Guid.NewGuid(), DateTimeOffset.UtcNow, 90, null));
+        public Task RemovePresenceAsync(CancellationToken ct = default)
+        {
+            onRemove();
+            return Task.CompletedTask;
+        }
+        public Task<IReadOnlyList<P2pPeerInfo>> GetPeersAsync(CancellationToken ct = default)
+            => Task.FromResult<IReadOnlyList<P2pPeerInfo>>([]);
+        public Task<string> SendSignalAsync(Guid targetDeviceId, Guid sessionId, P2pSignalKind kind, int keyVersion,
+            string nonceBase64, string ciphertextBase64, CancellationToken ct = default)
+            => Task.FromResult("sig");
+        public async IAsyncEnumerable<P2pEncryptedSignal> StreamSignalsAsync([EnumeratorCancellation] CancellationToken ct = default)
+        {
+            await Task.CompletedTask;
+            yield break;
+        }
+    }
+
+    private sealed class StubVaultContextProvider : IP2pVaultContextProvider
+    {
+        public bool TryGetVaultContext(out P2pVaultContext context)
+        {
+            context = default!;
+            return false;
+        }
+    }
+
+    [Fact]
+    public void PresenceDelta_detects_online_offline_and_ignores_same_device_id_rebind()
+    {
+        var idA = Guid.NewGuid();
+        var idB = Guid.NewGuid();
+        var idARebound = Guid.NewGuid();
+        var peerA = new P2pOnlinePeerItem(idA, "HPC", "windows", ["winstream", "rdp"], P2pNatType.PortRestrictedCone, false);
+        var peerB = new P2pOnlinePeerItem(idB, "MacBook", "macos", ["macstream"], P2pNatType.FullCone, true);
+        var peerARebound = new P2pOnlinePeerItem(idARebound, "HPC (P2P)", "windows", ["winstream", "rdp"], P2pNatType.PortRestrictedCone, false);
+
+        // 上线检测
+        var (on1, off1) = ConnectionsPageViewModel.ComputePresenceDelta([peerA], [peerA, peerB]);
+        Assert.Single(on1);
+        Assert.Empty(off1);
+        var n1 = ConnectionsPageViewModel.BuildPresenceNotice(on1, off1);
+        Assert.NotNull(n1);
+        Assert.True(n1!.IsOnline);
+        Assert.Contains("MacBook", n1.Message);
+
+        // 下线检测
+        var (on2, off2) = ConnectionsPageViewModel.ComputePresenceDelta([peerA, peerB], [peerA]);
+        Assert.Empty(on2);
+        Assert.Single(off2);
+        var n2 = ConnectionsPageViewModel.BuildPresenceNotice(on2, off2);
+        Assert.NotNull(n2);
+        Assert.False(n2!.IsOnline);
+        Assert.Contains("MacBook", n2.Message);
+
+        // 同设备 ID 重绑不误报上下线
+        var (on3, off3) = ConnectionsPageViewModel.ComputePresenceDelta([peerA], [peerARebound]);
+        Assert.Empty(on3);
+        Assert.Empty(off3);
+        Assert.Null(ConnectionsPageViewModel.BuildPresenceNotice(on3, off3));
+    }
+
+    [Fact]
+    public void DirectDevice_domain_boundary_badges_and_unified_status_follow_spec()
+    {
+        // 1. P2P Windows 直连设备：归属「直连设备」、协议独立显示为「直连」（不再误标 RDP）、无标准 RDP 回退、状态列直出 P2P 在线态
+        var winDirect = new ConnectionProfile
+        {
+            Name = "HPC (P2P)",
+            Host = "127.0.0.1",
+            Port = 3389,
+            Protocol = RemoteFlow.Core.Models.ProtocolType.Rdp,
+            DeviceType = DeviceType.WindowsPc,
+        };
+        var targetId = Guid.NewGuid();
+        winDirect.Network.P2pTargetDeviceId = targetId;
+        winDirect.Rdp.PreferWinStream = false; // 即使历史保存项为 false，也必须归属纯高速直连，永不回退 RDP
+        var winVm = new ConnectionItemViewModel(winDirect) { IsP2pOnline = true, IsP2pWinStreamReady = true };
+
+        Assert.True(ConnectionsPageViewModel.IsDirectFastItem(winVm));
+        Assert.True(winVm.IsWindowsDirectConnection);
+        Assert.Equal("HPC", winVm.Name);
+        Assert.Equal("托管", winVm.ProtocolName);
+        Assert.True(winVm.IsHighSpeedStream);
+        Assert.False(winVm.CanFallbackStandardRdp);
+        Assert.False(winVm.SupportsFileTransfer);
+        Assert.Equal("在线", winVm.ConnectionStatusDisplay);
+        Assert.Equal("Status.Success", winVm.ConnectionStatusBrushKey);
+        Assert.True(winVm.ShowAvatarPresenceDot);
+        Assert.Equal(HardwareDeviceIdentity.FormatDeviceCode(targetId), winVm.HostDisplay);
+        Assert.Equal(HardwareDeviceIdentity.FormatDeviceCode(targetId), winVm.CopyableAddress);
+
+        winVm.IsP2pOnline = false;
+        Assert.Equal("离线", winVm.ConnectionStatusDisplay);
+        Assert.Equal("Status.Idle", winVm.ConnectionStatusBrushKey);
+        Assert.False(winVm.ShowAvatarPresenceDot);
+
+        // 2. 局域网/跳转 IP 的 Mac VNC（部署并启用 MacStream）：统一归入「托管设备」，保留高速标志、标准 VNC 回退与原始地址
+        var lanMac = new ConnectionProfile
+        {
+            Name = "MacStudio",
+            Host = "198.51.100.50",
+            Port = 5900,
+            Protocol = RemoteFlow.Core.Models.ProtocolType.Vnc,
+            DeviceType = DeviceType.Mac,
+        };
+        lanMac.Vnc.MacStream.TlsFingerprintSha256 = "deadbeef";
+        lanMac.Vnc.MacStream.Enabled = true;
+        var macVm = new ConnectionItemViewModel(lanMac);
+
+        Assert.True(ConnectionsPageViewModel.IsDirectFastItem(macVm));
+        Assert.True(macVm.IsMacManagedConnection);
+        Assert.Equal("托管", macVm.ProtocolName);
+        Assert.True(macVm.IsHighSpeedStream);
+        Assert.True(macVm.CanFallbackStandardVnc);
+        Assert.Equal("198.51.100.50", macVm.CopyableAddress);
+
+        // 2b. 同时绑定 P2P 与局域网/SSH 隧道的混合 Mac 托管设备：P2P 离线时仍提示 SSH 隧道可用，并提供显式隧道入口
+        var macP2pId = Guid.NewGuid();
+        lanMac.Network.P2pTargetDeviceId = macP2pId;
+        var hybridMacVm = new ConnectionItemViewModel(lanMac) { IsP2pOnline = false };
+        Assert.True(ConnectionsPageViewModel.IsDirectFastItem(hybridMacVm));
+        Assert.True(hybridMacVm.CanConnectMacStreamTunnel);
+        Assert.Equal("SSH 隧道可用", hybridMacVm.DirectStatusLabel);
+        Assert.Contains("SSH 隧道", hybridMacVm.DirectSummaryText);
+
+        // 2c. 未启用 Mac 高速画面的普通 VNC 连接继续留在「所有设备」，不进入「托管设备」
+        var plainVnc = new ConnectionProfile
+        {
+            Name = "PlainVnc",
+            Host = "198.51.100.51",
+            Port = 5900,
+            Protocol = RemoteFlow.Core.Models.ProtocolType.Vnc,
+            DeviceType = DeviceType.Mac,
+        };
+        var plainVncVm = new ConnectionItemViewModel(plainVnc);
+        Assert.False(ConnectionsPageViewModel.IsDirectFastItem(plainVncVm));
+        Assert.Equal("VNC", plainVncVm.ProtocolName);
+    }
+
+    [Fact]
+    public void LocalSelfDirectDevice_maps_status_and_blocks_regular_actions_while_opening_gives_0ms_feedback()
+    {
+        var selfId = Guid.NewGuid();
+        var selfProfile = new ConnectionProfile
+        {
+            Name = "MY-WORKSTATION",
+            Host = "127.0.0.1",
+            Port = 3389,
+            Protocol = RemoteFlow.Core.Models.ProtocolType.Rdp,
+            DeviceType = DeviceType.WindowsPc,
+        };
+        var selfVm = new ConnectionItemViewModel(selfProfile) { IsLocalSelfDevice = true };
+
+        // 1. 在线且开启高速画面
+        selfVm.ApplyLocalSelfDiagnostics(new P2pDiagnosticSnapshot(
+            HostModeEnabled: true,
+            IsHostModeRunning: true,
+            VaultReady: true,
+            DeviceId: selfId.ToString("N"),
+            DeviceName: "MY-WORKSTATION",
+            NatType: P2pNatType.PortRestrictedCone,
+            HasIpv6: false,
+            AllowedServices: ["winstream"],
+            LastHeartbeatUtc: DateTimeOffset.UtcNow,
+            LastError: null,
+            StatusSummary: "在线"));
+
+        Assert.True(ConnectionsPageViewModel.IsDirectFastItem(selfVm));
+        Assert.True(selfVm.IsLocalSelfDevice);
+        Assert.False(selfVm.IsWindowsDirectConnection);
+        Assert.True(selfVm.HideRegularConnectionActions);
+        Assert.False(selfVm.CanFavorite);
+        Assert.False(selfVm.CanSaveTransientP2p);
+        Assert.Equal("在线", selfVm.ConnectionStatusDisplay);
+        Assert.Equal("Status.Success", selfVm.ConnectionStatusBrushKey);
+        Assert.Equal("诊断", selfVm.QuickActionText);
+        Assert.Equal("查看本机托管诊断", selfVm.DetailPrimaryActionText);
+        Assert.True(selfVm.IsHighSpeedStream);
+        Assert.True(selfVm.ShowAvatarPresenceDot);
+        Assert.Equal(HardwareDeviceIdentity.FormatDeviceCode(selfId), selfVm.HostDisplay);
+
+        // 2. 仅主控模式
+        selfVm.ApplyLocalSelfDiagnostics(new P2pDiagnosticSnapshot(
+            HostModeEnabled: false, IsHostModeRunning: false, VaultReady: true,
+            DeviceId: selfId.ToString("N"), DeviceName: "MY-WORKSTATION",
+            NatType: P2pNatType.FullCone, HasIpv6: false, AllowedServices: [],
+            LastHeartbeatUtc: null, LastError: null, StatusSummary: "仅主控"));
+        Assert.Equal("仅主控", selfVm.ConnectionStatusDisplay);
+        Assert.Equal("Status.Idle", selfVm.ConnectionStatusBrushKey);
+        Assert.False(selfVm.IsHighSpeedStream);
+
+        // 3. 上报异常 → 醒目红色强调胶囊
+        selfVm.ApplyLocalSelfDiagnostics(new P2pDiagnosticSnapshot(
+            HostModeEnabled: true, IsHostModeRunning: false, VaultReady: true,
+            DeviceId: selfId.ToString("N"), DeviceName: "MY-WORKSTATION",
+            NatType: P2pNatType.Unknown, HasIpv6: false, AllowedServices: ["winstream"],
+            LastHeartbeatUtc: null, LastError: "协调服不可达", StatusSummary: "异常"));
+        Assert.Equal("异常", selfVm.ConnectionStatusDisplay);
+        Assert.Equal("Status.Danger", selfVm.ConnectionStatusBrushKey);
+        Assert.True(selfVm.IsStatusEmphasized);
+
+        // 4. 远端直连设备双击发起建连（0ms 过渡反馈）：状态列立即进入「连接中」胶囊，快捷按钮保持简洁不重复「正在连接…」
+        var remoteProfile = new ConnectionProfile
+        {
+            Name = "HPC",
+            Host = "127.0.0.1",
+            Port = 3389,
+            Protocol = RemoteFlow.Core.Models.ProtocolType.Rdp,
+            DeviceType = DeviceType.WindowsPc,
+        };
+        remoteProfile.Network.P2pTargetDeviceId = Guid.NewGuid();
+        var remoteVm = new ConnectionItemViewModel(remoteProfile) { IsP2pOnline = true, IsP2pWinStreamReady = true };
+
+        Assert.Equal("在线", remoteVm.ConnectionStatusDisplay);
+        Assert.Equal("连接", remoteVm.QuickActionText);
+
+        remoteVm.IsOpeningConnection = true;
+        Assert.Equal("连接中", remoteVm.ConnectionStatusDisplay);
+        Assert.Equal("Status.Warning", remoteVm.ConnectionStatusBrushKey);
+        Assert.True(remoteVm.IsStatusEmphasized);
+        Assert.Equal("连接", remoteVm.QuickActionText);
+        Assert.Equal("Status.Warning", remoteVm.AvatarPresenceBrushKey);
+
+        remoteVm.IsOpeningConnection = false;
+        Assert.Equal("在线", remoteVm.ConnectionStatusDisplay);
+        Assert.Equal("连接", remoteVm.QuickActionText);
+    }
+
+    [Fact]
+    public async Task LazyP2pSessionRoute_defers_hole_punch_until_connect_and_disposes_cleanly()
+    {
+        var calls = 0;
+        var disposed = false;
+        var fakeInner = new FakeInnerRoute(() => disposed = true);
+        var fakeFactory = new FakeP2pRouteFactory((_, _, _, _) =>
+        {
+            Interlocked.Increment(ref calls);
+            return Task.FromResult<RemoteFlow.Core.Sessions.ISessionRoute>(fakeInner);
+        });
+
+        var lazy = new LazyP2pSessionRoute(fakeFactory, Guid.NewGuid(), "HPC", P2pServiceWhitelist.WinStream);
+        // 构造路由不触发打洞（0ms 秒开会话标签页）
+        Assert.Equal(0, calls);
+        Assert.Contains("HPC", lazy.JumpName);
+
+        // 首次 OpenAsync / ResolveAsync 才执行一次打洞，后续复用同一路由
+        var ep = await lazy.OpenAsync("127.0.0.1", 3389, CancellationToken.None);
+        var resolved2 = await lazy.ResolveAsync(CancellationToken.None);
+        Assert.Equal(1, calls);
+        Assert.Equal("127.0.0.1", ep.Host);
+        Assert.Same(fakeInner, resolved2);
+
+        await lazy.DisposeAsync();
+        Assert.True(disposed);
+    }
+
+    [Fact]
+    public void WinStreamSessionTab_hides_rdp_and_loopback_in_quality_flyout_and_tooltip()
+    {
+        var devId = Guid.NewGuid();
+        var profile = new ConnectionProfile
+        {
+            Name = "HPC (P2P)",
+            Host = "127.0.0.1",
+            Port = 3389,
+            Protocol = RemoteFlow.Core.Models.ProtocolType.Rdp,
+            DeviceType = DeviceType.WindowsPc,
+        };
+        profile.Network.P2pTargetDeviceId = devId;
+        var expectedCode = HardwareDeviceIdentity.FormatDeviceCode(devId);
+
+        var session = new FakeWinStreamSession(profile);
+        using var tab = new SessionTabViewModel(
+            session,
+            _ => Task.CompletedTask,
+            _ => Task.CompletedTask,
+            new InlineUiDispatcher(),
+            new NoopUiTimerFactory());
+
+        Assert.True(tab.IsWinStream);
+        Assert.Equal("HPC", tab.Title);
+        Assert.Equal("点对点高速直连", tab.ProtocolName);
+        Assert.Equal("设备识别码", tab.HostLabelText);
+        Assert.Equal(expectedCode, tab.HostPortLine);
+        Assert.Equal(expectedCode, tab.TargetAddressDisplay);
+        Assert.Equal("ResourceIcon.Direct", tab.KindIconKey);
+        Assert.DoesNotContain("RDP", tab.ProtocolName, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("127.0.0.1", tab.HostPortLine, StringComparison.Ordinal);
+        Assert.DoesNotContain("127.0.0.1", tab.TabToolTip, StringComparison.Ordinal);
+        Assert.DoesNotContain("RDP", tab.TabToolTip, StringComparison.OrdinalIgnoreCase);
+
+        tab.UpdateWinStreamTelemetry(new RemoteFlow.Core.WinStream.WinStreamStats(
+            1920, 1080, 60, 12000, RttMs: 18, EncodeMs: 4.2, IsHevc: true, IsHardwareEncode: true,
+            EncoderName: "NVENC", TransportMode: "P2P UDP", FecRecovered: 2, LostFrames: 0, CursorHiddenHint: false));
+
+        Assert.Equal("18 ms", tab.Quality.LatencyText);
+        Assert.Equal("优秀", tab.Quality.GradeText);
+        Assert.Contains("P2P UDP", tab.Quality.NoteText);
+        Assert.DoesNotContain("127.0.0.1", tab.WinStreamTitleToolTip, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MacStreamSessionTab_aligns_with_WinStream_for_p2p_and_lan_telemetry_and_scale()
+    {
+        // 1. P2P Mac 直连：协议名「点对点高速直连」、9 位识别码、默认等比适应、保留标准 VNC 回退、质量走真实遥测
+        var macDevId = Guid.NewGuid();
+        var p2pMac = new ConnectionProfile
+        {
+            Name = "MacBookPro (P2P)",
+            Host = "127.0.0.1",
+            Port = 5900,
+            Protocol = RemoteFlow.Core.Models.ProtocolType.Vnc,
+            DeviceType = DeviceType.Mac,
+        };
+        p2pMac.Network.P2pTargetDeviceId = macDevId;
+        p2pMac.Vnc.MacStream.TlsFingerprintSha256 = "abcd1234";
+        p2pMac.Vnc.MacStream.Enabled = true;
+
+        var macRowVm = new ConnectionItemViewModel(p2pMac) { IsP2pOnline = true };
+        Assert.True(macRowVm.IsMacDirectConnection);
+        Assert.Equal("托管", macRowVm.ProtocolName);
+        Assert.True(macRowVm.IsHighSpeedStream);
+        Assert.True(macRowVm.CanFallbackStandardVnc);
+
+        var expectedCode = HardwareDeviceIdentity.FormatDeviceCode(macDevId);
+        var macSession = new FakeMacStreamSession(p2pMac);
+        using var macTab = new SessionTabViewModel(
+            macSession,
+            _ => Task.CompletedTask,
+            _ => Task.CompletedTask,
+            new InlineUiDispatcher(),
+            new NoopUiTimerFactory());
+
+        Assert.True(macTab.IsMacStream);
+        Assert.Equal("MacBookPro", macTab.Title);
+        Assert.Equal("点对点高速直连", macTab.ProtocolName);
+        Assert.Equal("ResourceIcon.Direct", macTab.KindIconKey);
+        Assert.Equal("设备识别码", macTab.HostLabelText);
+        Assert.Equal(expectedCode, macTab.HostPortLine);
+        Assert.Equal(VncScaleMode.FitToWindow, macTab.VncScale);
+        Assert.DoesNotContain("127.0.0.1", macTab.TabToolTip, StringComparison.Ordinal);
+        Assert.DoesNotContain("未提供账号", macTab.TabToolTip, StringComparison.Ordinal);
+
+        macTab.UpdateMacTelemetry(
+            transportMode: "P2P 加密",
+            isHevc: true,
+            isHardwareDecode: true,
+            rendererName: "WebGL2",
+            width: 2560,
+            height: 1600,
+            fps: 60,
+            encodeMs: 4.5,
+            decodeMs: 2.1,
+            rttMs: 22,
+            bitrateKbps: 14000,
+            droppedFrames: 0,
+            udpFecRecovered: 0,
+            udpLostFrames: 0,
+            agentVersion: "1.6",
+            agentBuild: "1.6.0");
+
+        Assert.Equal("Status.Success", macTab.MacTransportBrushKey);
+        Assert.Equal("22 ms", macTab.Quality.LatencyText);
+        Assert.Equal("优秀", macTab.Quality.GradeText);
+        Assert.Contains("P2P 加密", macTab.Quality.NoteText);
+        Assert.DoesNotContain("127.0.0.1", macTab.MacTitleToolTip, StringComparison.Ordinal);
+    }
+
+    private sealed class FakeMacStreamSession(ConnectionProfile profile)
+        : RemoteFlow.Core.Sessions.IRemoteSession, RemoteFlow.Core.MacStream.IMacStreamSessionControl
+    {
+        public Guid SessionId { get; } = Guid.NewGuid();
+        public RemoteFlow.Core.Models.ProtocolType Protocol => RemoteFlow.Core.Models.ProtocolType.Vnc;
+        public ConnectionProfile Profile => profile;
+        public RemoteFlow.Core.Sessions.SessionKind Kind => RemoteFlow.Core.Sessions.SessionKind.Default;
+        public RemoteFlow.Core.Models.ConnectionState State => RemoteFlow.Core.Models.ConnectionState.Connected;
+        public RemoteFlow.Core.Models.ConnectionErrorCode ErrorCode => RemoteFlow.Core.Models.ConnectionErrorCode.None;
+        public string? ErrorMessage => null;
+        public event EventHandler<RemoteFlow.Core.Sessions.SessionStateChangedEventArgs>? StateChanged { add { } remove { } }
+        public Task ConnectAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task DisconnectAsync() => Task.CompletedTask;
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        public RemoteFlow.Core.MacStream.MacStreamQuality CurrentQuality => RemoteFlow.Core.MacStream.MacStreamQuality.Balanced;
+        public string TransportMode => "P2P 加密";
+        public string ActiveCodec => "hevc";
+        public string AgentVersion => "1.6";
+        public string AgentBuild => "1.6.0";
+        public bool ScreenRecordingGranted => true;
+        public bool AccessibilityGranted => true;
+        public long UdpFecRecovered => 0;
+        public long UdpLostFrames => 0;
+        public Task SetQualityAsync(RemoteFlow.Core.MacStream.MacStreamQuality quality) => Task.CompletedTask;
+        public Task RestartRemoteAgentAsync() => Task.CompletedTask;
+        public Task RequestKeyframeAsync(bool force = false) => Task.CompletedTask;
+    }
+
+    private sealed class FakeWinStreamSession(ConnectionProfile profile)
+        : RemoteFlow.Core.Sessions.IRemoteSession, RemoteFlow.Core.WinStream.IWinStreamSessionControl
+    {
+        public Guid SessionId { get; } = Guid.NewGuid();
+        public RemoteFlow.Core.Models.ProtocolType Protocol => profile.Protocol;
+        public ConnectionProfile Profile => profile;
+        public RemoteFlow.Core.Sessions.SessionKind Kind => RemoteFlow.Core.Sessions.SessionKind.WinStream;
+        public RemoteFlow.Core.Models.ConnectionState State => RemoteFlow.Core.Models.ConnectionState.Connected;
+        public RemoteFlow.Core.Models.ConnectionErrorCode ErrorCode => RemoteFlow.Core.Models.ConnectionErrorCode.None;
+        public string? ErrorMessage => null;
+        public event EventHandler<RemoteFlow.Core.Sessions.SessionStateChangedEventArgs>? StateChanged { add { } remove { } }
+        public Task ConnectAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task DisconnectAsync() => Task.CompletedTask;
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        public RemoteFlow.Core.WinStream.WinStreamQuality CurrentQuality => RemoteFlow.Core.WinStream.WinStreamQuality.Balanced;
+        public RemoteFlow.Core.WinStream.WinStreamMouseMode MouseMode => RemoteFlow.Core.WinStream.WinStreamMouseMode.DesktopAbsolute;
+        public string TransportMode => "P2P UDP";
+        public string ActiveCodec => "hevc";
+        public string EncoderName => "NVENC";
+        public bool IsHardwareEncode => true;
+        public int RemoteWidth => 1920;
+        public int RemoteHeight => 1080;
+        public int DisplayCount => 1;
+        public int ActiveDisplay => 0;
+        public long UdpFecRecovered => 0;
+        public long UdpLostFrames => 0;
+        public event Action<RemoteFlow.Core.WinStream.WinStreamStats>? StatsUpdated { add { } remove { } }
+        public event Action<RemoteFlow.Core.WinStream.WinStreamMouseMode>? MouseModeChanged { add { } remove { } }
+        public event Action<bool>? RemoteCursorHiddenHintChanged { add { } remove { } }
+        public event Action<string>? NoticeRaised { add { } remove { } }
+        public event Action<int, int>? VideoSizeChanged { add { } remove { } }
+        public Task SetQualityAsync(RemoteFlow.Core.WinStream.WinStreamQuality quality, CancellationToken ct = default) => Task.CompletedTask;
+        public Task SetViewportLimitAsync(int maxWidth, int maxHeight, CancellationToken ct = default) => Task.CompletedTask;
+        public void SetMouseMode(RemoteFlow.Core.WinStream.WinStreamMouseMode mode) { }
+        public Task RequestKeyFrameAsync(CancellationToken ct = default) => Task.CompletedTask;
+        public Task SwitchDisplayAsync(int displayIndex, CancellationToken ct = default) => Task.CompletedTask;
+        public void SendRelativeMouseDelta(short dx, short dy, byte buttonMask = 0, byte buttonEdge = 0, short wheelDelta = 0) { }
+        public void SendAbsoluteMouse(double normX, double normY, byte buttonMask, byte buttonEdge, short wheelDelta = 0) { }
+        public void SendKeyboardEvent(ushort scanCode, bool isExtended, bool isKeyUp) { }
+        public void ReleaseAllInputs() { }
+        public Task SendCtrlAltDelAsync(CancellationToken ct = default) => Task.CompletedTask;
+    }
+
+    private sealed class InlineUiDispatcher : RemoteFlow.Presentation.Host.IUiDispatcher
+    {
+        public bool IsOnUiThread => true;
+        public void Post(Action action) => action();
+    }
+
+    private sealed class NoopUiTimerFactory : RemoteFlow.Presentation.Host.IUiTimerFactory
+    {
+        public RemoteFlow.Presentation.Host.IUiTimer Create(TimeSpan interval) => new NoopTimer { Interval = interval };
+        private sealed class NoopTimer : RemoteFlow.Presentation.Host.IUiTimer
+        {
+            public TimeSpan Interval { get; set; }
+            public event EventHandler? Tick { add { } remove { } }
+            public void Start() { }
+            public void Stop() { }
+            public void Dispose() { }
+        }
+    }
+
+    private sealed class FakeP2pRouteFactory(Func<Guid, string, string, CancellationToken, Task<RemoteFlow.Core.Sessions.ISessionRoute>> create) : IP2pRouteFactory
+    {
+        public Guid CurrentDeviceId => Guid.Empty;
+        public Task<RemoteFlow.Core.Sessions.ISessionRoute> CreateP2pRouteAsync(Guid targetDeviceId, string targetDeviceName, string serviceName, CancellationToken ct = default)
+            => create(targetDeviceId, targetDeviceName, serviceName, ct);
+    }
+
+    private sealed class FakeInnerRoute(Action onDispose) : RemoteFlow.Core.Sessions.ISessionRoute
+    {
+        public string JumpName => "Fake";
+        public Task<RemoteFlow.Core.Sessions.RouteEndpoint> OpenAsync(string targetHost, int targetPort, CancellationToken cancellationToken)
+            => Task.FromResult(new RemoteFlow.Core.Sessions.RouteEndpoint("127.0.0.1", 12345));
+        public ValueTask DisposeAsync() { onDispose(); return ValueTask.CompletedTask; }
+    }
+
     private static byte[] BuildMockStunXorResponse(byte[] txId, IPAddress address, int port)
     {
         const uint cookie = 0x2112A442;
@@ -547,5 +1256,414 @@ public sealed class P2pTests
             for (int i = 0; i < 16; i++) resp[28 + i] = (byte)(rawIp[i] ^ mask[i]);
         }
         return resp;
+    }
+
+    [Fact]
+    public void SshMacStreamDeployer_embeds_p2p_swift_module_parses_hw_identity_and_builds_secure_p2p_script()
+    {
+        var mainSwift = SshMacStreamDeployer.LoadEmbeddedSwiftSource();
+        var p2pSwift = SshMacStreamDeployer.LoadEmbeddedP2pSwiftSource();
+        Assert.Contains("import ApplicationServices", p2pSwift, StringComparison.Ordinal);
+        Assert.Contains("import Security", p2pSwift, StringComparison.Ordinal);
+        Assert.Contains("import IOKit.pwr_mgt", p2pSwift, StringComparison.Ordinal);
+        Assert.Contains("MacP2pHostCoordinator", p2pSwift, StringComparison.Ordinal);
+        Assert.Contains("MacLosslessPatchEncoder", p2pSwift, StringComparison.Ordinal);
+        Assert.Contains("MacWinStreamWireCodec", p2pSwift, StringComparison.Ordinal);
+        Assert.Contains("MacP2pSignalCipher", p2pSwift, StringComparison.Ordinal);
+        Assert.Contains("macstream-ctl", p2pSwift, StringComparison.Ordinal);
+
+        var deployScript = SshMacStreamDeployer.BuildDeployScript(
+            listenPort: 15900,
+            authToken: "tok",
+            p12Password: "p12",
+            sni: "mac.local",
+            san: "DNS:mac.local",
+            swiftSource: "// main",
+            iconPngBase64: string.Empty,
+            p2pSwiftSource: "// p2p");
+        Assert.Contains("main.swift", deployScript, StringComparison.Ordinal);
+        Assert.Contains("RemoteFlowMacP2pHost.swift", deployScript, StringComparison.Ordinal);
+        Assert.Contains("-framework Accelerate", deployScript, StringComparison.Ordinal);
+        Assert.Contains("-framework CoreAudio", deployScript, StringComparison.Ordinal);
+        Assert.Contains("-framework ImageIO -framework UniformTypeIdentifiers", deployScript, StringComparison.Ordinal);
+        Assert.Contains("0.2.0-r15", deployScript, StringComparison.Ordinal);
+        Assert.Contains("convertBgraToNv12Bt709", mainSwift, StringComparison.Ordinal);
+        Assert.Contains("MacHostFileReceiver", p2pSwift, StringComparison.Ordinal);
+        Assert.Contains("MacImaAdpcmEncoder", p2pSwift, StringComparison.Ordinal);
+        Assert.Contains("capturesAudio", mainSwift, StringComparison.Ordinal);
+        Assert.Contains("capturesAudio", p2pSwift, StringComparison.Ordinal);
+        Assert.Contains("applyNetworkFeedback", p2pSwift, StringComparison.Ordinal);
+        Assert.Contains("handleFastRawControl", p2pSwift, StringComparison.Ordinal);
+        Assert.Contains("refreshLock", p2pSwift, StringComparison.Ordinal);
+        Assert.Contains("authRevoked", p2pSwift, StringComparison.Ordinal);
+        Assert.Contains("rateLimitedUntil", p2pSwift, StringComparison.Ordinal);
+        Assert.Contains("sprayPaced", p2pSwift, StringComparison.Ordinal);
+        Assert.Contains("birthdayWave2Started", p2pSwift, StringComparison.Ordinal);
+
+        var id = SshMacStreamDeployer.ParseDeviceIdentity(
+            "===RF_MAC_ID_BEGIN===\nrawUuid=A1B2C3D4-E5F6-7890-ABCD-1234567890EF\nhostName=MacBook-Pro\n===RF_MAC_ID_END===",
+            "fallback");
+        var expectedUuid = HardwareDeviceIdentity.DeriveStableUuid("macos", "A1B2C3D4-E5F6-7890-ABCD-1234567890EF");
+        Assert.Equal(expectedUuid, id.ClientDeviceId);
+        Assert.Equal(HardwareDeviceIdentity.FormatDeviceCode(expectedUuid), id.DeviceCode);
+        Assert.Equal("MacBook-Pro", id.HostName);
+
+        var cfg = new RemoteFlow.Core.MacStream.MacStreamP2pDeployConfig(
+            BaseUrl: "https://appscloud.cn/appscloud/",
+            UserId: Guid.NewGuid(),
+            AppId: "com.appscloud.remoteflow",
+            KeyVersion: 1,
+            ClientDeviceId: expectedUuid,
+            RefreshToken: "rt_dummy",
+            VmkBase64: Convert.ToBase64String(new byte[32]));
+        var cfgScript = SshMacStreamDeployer.BuildConfigureP2pScript(cfg);
+        Assert.Contains("umask 077", cfgScript, StringComparison.Ordinal);
+        Assert.Contains("chmod 0600", cfgScript, StringComparison.Ordinal);
+        Assert.Contains("mac-p2p.json", cfgScript, StringComparison.Ordinal);
+
+        var disableScript = SshMacStreamDeployer.BuildDisableP2pScript();
+        Assert.Contains("rm -f \"$P2P_CFG\"", disableScript, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task MacStreamSession_connects_over_native_p2p_raw_udp_recovers_fec_and_delivers_lossless_patch()
+    {
+        var sessionKey = RandomNumberGenerator.GetBytes(32);
+        const uint udpSid = 0x55AA1234;
+        using var controllerSock = P2pCandidateGatherer.CreateDualStackUdpSocket();
+        using var hostSock = P2pCandidateGatherer.CreateDualStackUdpSocket();
+        var controllerPort = ((IPEndPoint)controllerSock.LocalEndPoint!).Port;
+        var hostPort = ((IPEndPoint)hostSock.LocalEndPoint!).Port;
+
+        using var controllerCipher = new P2pPacketCipher(udpSid, sessionKey, isController: true);
+        using var hostCipher = new P2pPacketCipher(udpSid, sessionKey, isController: false);
+
+        var controllerTask = P2pHolePuncher.PunchAsync(
+            controllerSock, controllerCipher, P2pNatType.PortRestrictedCone, P2pNatType.PortRestrictedCone,
+            [new P2pCandidate(P2pCandidateType.Lan, "127.0.0.1", hostPort, 1000)]);
+        var hostTask = P2pHolePuncher.PunchAsync(
+            hostSock, hostCipher, P2pNatType.PortRestrictedCone, P2pNatType.PortRestrictedCone,
+            [new P2pCandidate(P2pCandidateType.Lan, "127.0.0.1", controllerPort, 1000)]);
+        var links = await Task.WhenAll(controllerTask, hostTask);
+
+        P2pReliableMux? hostMux = null;
+        var hostCtlReceived = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        hostMux = new P2pReliableMux(links[1], isController: false, onIncomingStream: async (_, service, stream) =>
+        {
+            if (service != P2pServiceWhitelist.MacStreamControl) return;
+            var buf = new byte[4096];
+            var n = await stream.ReadAsync(buf);
+            if (n > 0)
+            {
+                hostCtlReceived.TrySetResult(true);
+                var ack = "{\"t\":\"hello_ack\",\"ok\":true,\"agentVersion\":\"0.2.0\",\"agentBuild\":\"0.2.0-r15\",\"width\":1440,\"height\":900,\"pixelWidth\":2880,\"pixelHeight\":1800,\"displayCount\":1,\"activeDisplay\":0,\"screenRecording\":true,\"accessibility\":true,\"codec\":\"hevc\"}\n";
+                await stream.WriteAsync(System.Text.Encoding.UTF8.GetBytes(ack));
+
+                // 发送一帧分片视频并故意丢弃第 0 个数据片，验证 XOR FEC 0ms 无重传恢复
+                var fakeHevc = new byte[3500];
+                fakeHevc[0] = 0; fakeHevc[1] = 0; fakeHevc[2] = 0; fakeHevc[3] = 1; fakeHevc[4] = 0x26;
+                var chunks = WinStreamWireCodec.FragmentVideoFrame(1, fakeHevc, isKeyFrame: true, isHevc: true, cursorHiddenHint: false, timestampMs: 100, addXorParity: true);
+                for (int i = 1; i < chunks.Count; i++)
+                {
+                    await hostMux!.SendRawDatagramAsync(chunks[i]);
+                }
+
+                // 推送 256×256 无损静态补丁控制消息
+                var patch = "{\"t\":\"patch\",\"seq\":1,\"fw\":2880,\"fh\":1800,\"x\":0,\"y\":0,\"w\":256,\"h\":256,\"d\":\"AAAA\"}\n";
+                await stream.WriteAsync(System.Text.Encoding.UTF8.GetBytes(patch));
+            }
+        });
+
+        await using var controllerMux = new P2pReliableMux(links[0], isController: true);
+        await using var route = new P2pSessionRoute(controllerMux, P2pServiceWhitelist.MacStream, "P2P 直连 · MacBook");
+
+        var profile = new ConnectionProfile
+        {
+            Name = "MacBook Pro",
+            Host = "127.0.0.1",
+            Port = 5900,
+            Protocol = RemoteFlow.Core.Models.ProtocolType.Vnc,
+            DeviceType = DeviceType.Mac,
+        };
+        profile.Network.P2pTargetDeviceId = Guid.NewGuid();
+        profile.Vnc.MacStream.Enabled = true;
+
+        var patchReceivedTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var session = new RemoteFlow.Protocol.Vnc.MacStreamSession(
+            new RemoteFlow.Core.Sessions.SessionRequest { Profile = profile, Route = route },
+            secretStore: null,
+            loggerFactory: NullLoggerFactory.Instance);
+        session.PatchMessageReceived += raw => patchReceivedTcs.TrySetResult(raw);
+
+        await session.ConnectAsync();
+
+        Assert.Equal(ConnectionState.Connected, session.State);
+        Assert.Equal("hevc", session.ActiveCodec);
+        Assert.Equal(2880, session.PixelWidth);
+        Assert.Equal(1800, session.PixelHeight);
+        Assert.Equal("0.2.0-r15", session.AgentBuild);
+        Assert.True(await hostCtlReceived.Task.WaitAsync(TimeSpan.FromSeconds(3)));
+
+        var patchMsg = await patchReceivedTcs.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Contains("\"t\":\"patch\"", patchMsg, StringComparison.Ordinal);
+
+        // 等待 FEC 重组完成
+        var deadline = DateTime.UtcNow.AddSeconds(2);
+        while (session.UdpFecRecovered == 0 && DateTime.UtcNow < deadline)
+            await Task.Delay(20);
+        Assert.True(session.UdpFecRecovered >= 1, "原生 P2P MacStream 必须通过交错 XOR FEC 恢复丢包分片");
+
+        await hostMux.DisposeAsync();
+    }
+
+    [Fact]
+    public void P2pMacDirectRow_enables_macstream_badge_and_vnc_fallback_without_requiring_ssh_cert()
+    {
+        var macId = Guid.NewGuid();
+        var profile = new ConnectionProfile
+        {
+            Name = "MacBook Air",
+            Host = "127.0.0.1",
+            Port = 5900,
+            Protocol = RemoteFlow.Core.Models.ProtocolType.Vnc,
+            DeviceType = DeviceType.Mac,
+        };
+        profile.Network.P2pTargetDeviceId = macId;
+        profile.Vnc.MacStream.Enabled = true;
+
+        var row = new ConnectionItemViewModel(profile) { IsP2pOnline = true };
+        Assert.True(ConnectionsPageViewModel.IsDirectFastItem(row));
+        Assert.True(row.IsMacStreamEnabled);
+        Assert.True(row.IsHighSpeedStream);
+        Assert.True(row.CanFallbackStandardVnc);
+        Assert.Equal(HardwareDeviceIdentity.FormatDeviceCode(macId), row.HostDisplay);
+    }
+
+    [Fact]
+    public async Task WinStreamTcpChannel_authenticates_with_same_vault_rejects_wrong_vault_and_transfers_media_and_control()
+    {
+        var userId = Guid.NewGuid();
+        var vmk = RandomNumberGenerator.GetBytes(32);
+        var wrongVmk = RandomNumberGenerator.GetBytes(32);
+        using var goodSessionA = new RemoteFlow.Infrastructure.Security.VaultSession(vmk);
+        using var goodSessionB = new RemoteFlow.Infrastructure.Security.VaultSession(vmk);
+        using var badSession = new RemoteFlow.Infrastructure.Security.VaultSession(wrongVmk);
+        var ctxA = new P2pVaultContext(userId, "com.appscloud.remoteflow", 1, goodSessionA);
+        var ctxB = new P2pVaultContext(userId, "com.appscloud.remoteflow", 1, goodSessionB);
+        var ctxBad = new P2pVaultContext(userId, "com.appscloud.remoteflow", 1, badSession);
+
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        try
+        {
+            // 1. 同一云端保险库密钥：双向认证成功并验证数据报 + 控制流收发
+            var serverTask = Task.Run(async () =>
+            {
+                var srvClient = await listener.AcceptTcpClientAsync();
+                return await WinStreamTcpChannel.AuthenticateAsServerAsync(srvClient.GetStream(), ctxB, default, srvClient);
+            });
+            var cliClient = new TcpClient { NoDelay = true };
+            await cliClient.ConnectAsync(IPAddress.Loopback, port);
+            await using var clientChannel = await WinStreamTcpChannel.AuthenticateAsClientAsync(cliClient.GetStream(), ctxA, default, cliClient);
+            await using var serverChannel = await serverTask;
+
+            var datagramTcs = new TaskCompletionSource<(byte Type, byte[] Data)>(TaskCreationOptions.RunContinuationsAsynchronously);
+            clientChannel.RawDatagramReceived += (t, data) => datagramTcs.TrySetResult((t, data.ToArray()));
+            clientChannel.Start();
+            serverChannel.Start();
+
+            // 控制流：客户端发 hello -> 服务端回 hello_ack
+            var helloBytes = System.Text.Encoding.UTF8.GetBytes("{\"t\":\"hello\"}\n");
+            await clientChannel.ControlStream.WriteAsync(helloBytes);
+            var srvBuf = new byte[128];
+            var srvN = await serverChannel.ControlStream.ReadAsync(srvBuf);
+            Assert.Equal("{\"t\":\"hello\"}\n", System.Text.Encoding.UTF8.GetString(srvBuf, 0, srvN));
+
+            // 原始数据报：服务端发 0x50 媒体块 -> 客户端收到原样负载
+            var mediaPkt = new byte[] { (byte)P2pPacketType.MediaVideoChunk, 1, 2, 3, 4, 5 };
+            await serverChannel.SendRawDatagramAsync(mediaPkt);
+            var got = await datagramTcs.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Equal((byte)P2pPacketType.MediaVideoChunk, got.Type);
+            Assert.Equal(mediaPkt, got.Data);
+
+            // 2. 错误保险库密钥：必须拒绝认证并抛出 CryptographicException
+            var badServerTask = Task.Run(async () =>
+            {
+                using var srv2 = await listener.AcceptTcpClientAsync();
+                await Assert.ThrowsAnyAsync<Exception>(() =>
+                    WinStreamTcpChannel.AuthenticateAsServerAsync(srv2.GetStream(), ctxB, default, srv2));
+            });
+            using var cli2 = new TcpClient { NoDelay = true };
+            await cli2.ConnectAsync(IPAddress.Loopback, port);
+            await Assert.ThrowsAnyAsync<Exception>(() =>
+                WinStreamTcpChannel.AuthenticateAsClientAsync(cli2.GetStream(), ctxBad, default, cli2));
+            await badServerTask;
+        }
+        finally
+        {
+            listener.Stop();
+        }
+    }
+
+    [Fact]
+    public void WinStreamTunnel_provider_and_item_flags_match_lan_and_jump_profiles()
+    {
+        var provider = new RemoteFlow.Protocol.Vnc.WinStreamTunnelSessionProvider(NullLoggerFactory.Instance);
+        Assert.Equal(RemoteFlow.Core.Sessions.SessionKind.WinStreamTunnel, provider.Kind);
+
+        var loopbackManaged = new ConnectionProfile
+        {
+            Name = "WinP2pOnly",
+            Host = "127.0.0.1",
+            Port = 3389,
+            Protocol = RemoteFlow.Core.Models.ProtocolType.Rdp,
+        };
+        loopbackManaged.Network.P2pTargetDeviceId = Guid.NewGuid();
+        Assert.False(provider.CanOpen(loopbackManaged));
+        var rowLoopback = new ConnectionItemViewModel(loopbackManaged);
+        Assert.False(rowLoopback.CanConnectWinStreamTunnel);
+        Assert.False(rowLoopback.HasWinStreamJumpFallback);
+
+        var hybridWin = new ConnectionProfile
+        {
+            Name = "WinHybrid",
+            Host = "10.0.0.100",
+            Port = 3389,
+            Protocol = RemoteFlow.Core.Models.ProtocolType.Rdp,
+        };
+        hybridWin.Network.P2pTargetDeviceId = Guid.NewGuid();
+        hybridWin.Network.JumpConnectionId = Guid.NewGuid();
+        Assert.True(provider.CanOpen(hybridWin));
+        var rowHybrid = new ConnectionItemViewModel(hybridWin) { IsP2pOnline = false };
+        Assert.True(rowHybrid.CanConnectWinStreamTunnel);
+        Assert.True(rowHybrid.HasWinStreamJumpFallback);
+        Assert.Equal("SSH 隧道可用", rowHybrid.DirectStatusLabel);
+    }
+
+    [Fact]
+    public void WinStreamAudioCodec_roundtrips_48k_stereo_and_detects_silence_dtx()
+    {
+        var silence = new short[WinStreamAudioCodec.FrameInterleavedShorts];
+        Assert.True(WinStreamAudioCodec.IsSilent(silence));
+
+        // 构造 440 Hz（左）+ 880 Hz（右）20 ms 立体声正弦波验证 ADPCM 编解码保真度
+        var pcm = new short[WinStreamAudioCodec.FrameInterleavedShorts];
+        for (int i = 0; i < WinStreamAudioCodec.FrameSamplesPerChannel; i++)
+        {
+            double t = i / (double)WinStreamAudioCodec.SampleRate;
+            pcm[i * 2] = (short)(Math.Sin(2 * Math.PI * 440.0 * t) * 18000);
+            pcm[i * 2 + 1] = (short)(Math.Sin(2 * Math.PI * 880.0 * t) * 14000);
+        }
+        Assert.False(WinStreamAudioCodec.IsSilent(pcm));
+
+        int lIdx = 0, rIdx = 0;
+        var pkt = WinStreamAudioCodec.EncodeStereoFrame(pcm, sequence: 42, timestampMs: 12345, ref lIdx, ref rIdx);
+        Assert.Equal(WinStreamAudioCodec.EncodedPacketBytes, pkt.Length);
+        Assert.Equal((byte)P2pPacketType.MediaAudioChunk, pkt[0]);
+
+        var decoded = new short[WinStreamAudioCodec.FrameInterleavedShorts];
+        Assert.True(WinStreamAudioCodec.TryDecodeStereoFrame(pkt, decoded, out var seq, out var tsMs));
+        Assert.Equal((ushort)42, seq);
+        Assert.Equal(12345u, tsMs);
+
+        // 验证信噪比（SNR > 20 dB）确保左/右声道均无相位反转或错位
+        double signalPow = 0, noisePow = 0;
+        for (int i = 0; i < pcm.Length; i++)
+        {
+            signalPow += (double)pcm[i] * pcm[i];
+            double err = pcm[i] - decoded[i];
+            noisePow += err * err;
+        }
+        double snrDb = 10.0 * Math.Log10(signalPow / Math.Max(1.0, noisePow));
+        Assert.True(snrDb > 20.0, $"IMA-ADPCM 48kHz 立体声往返 SNR 过低：{snrDb:0.0} dB");
+    }
+
+    [Fact]
+    public void WinStreamWireCodec_dynamic_fec_group_sizes_and_pre_fec_loss_window_stats()
+    {
+        var payload = new byte[12_000]; // 约 10 个分片
+        RandomNumberGenerator.Fill(payload);
+
+        // 动态 FEC 组大小 3（高丢包模式）：每 3 个数据片 1 个 XOR 校验片 → 共 4 个校验片
+        var chunks3 = WinStreamWireCodec.FragmentVideoFrame(
+            frameId: 10, payload, isKeyFrame: true, isHevc: true,
+            cursorHiddenHint: false, timestampMs: 200, addXorParity: true, fecGroupSize: 3);
+        int dataCount = chunks3[0][8];
+        int parityCount = chunks3[0][9];
+        Assert.Equal((dataCount + 2) / 3, parityCount);
+
+        // 模拟每组丢 1 个数据包（共丢 2 个），验证强 FEC 模式仍可 0ms 完整恢复，并由 ConsumeWindowStats 上报真实丢包率
+        var assembler = new WinStreamWireCodec.VideoFrameAssembler();
+        byte[]? assembledPayload = null;
+        for (int i = 0; i < chunks3.Count; i++)
+        {
+            if (i == 0 || i == 3) continue; // 分别丢弃第 0 组和第 1 组的 1 个数据包
+            if (assembler.TryPushChunk(chunks3[i], out var f))
+                assembledPayload = f.Payload;
+        }
+        Assert.NotNull(assembledPayload);
+        Assert.Equal(payload, assembledPayload);
+        Assert.Equal(2, assembler.FecRecoveredCount);
+
+        var (lossRate, bytes) = assembler.ConsumeWindowStats();
+        Assert.True(lossRate > 0.10, $"丢 2 个包后窗口前置丢包率应 >10%，实际={lossRate:P1}");
+        Assert.Equal(payload.Length, bytes);
+
+        // 零丢包关闭 FEC（fecGroupSize=0 / addXorParity=false）不产生任何校验片
+        var chunks0 = WinStreamWireCodec.FragmentVideoFrame(
+            frameId: 11, payload, isKeyFrame: false, isHevc: true,
+            cursorHiddenHint: false, timestampMs: 216, addXorParity: false, fecGroupSize: 0);
+        Assert.Equal(0, chunks0[0][9]);
+    }
+
+    [Fact]
+    public async Task UpnpNatPmpMapper_parses_igd_xml_and_HolePuncher_cracks_dual_symmetric_loopback()
+    {
+        const string igdXml = """
+            <root><device><serviceList>
+              <service>
+                <serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType>
+                <controlURL>/ctl/IPConn</controlURL>
+              </service>
+            </serviceList></device></root>
+            """;
+        var (st, ctrl) = UpnpNatPmpMapper.ParseWanIpConnectionService(igdXml);
+        Assert.Equal("urn:schemas-upnp-org:service:WANIPConnection:1", st);
+        Assert.Equal("/ctl/IPConn", ctrl);
+
+        Assert.True(UpnpNatPmpMapper.IsPrivateOrLoopbackIpv4(IPAddress.Parse("100.64.1.2")));
+        Assert.True(UpnpNatPmpMapper.IsPrivateOrLoopbackIpv4(IPAddress.Parse("192.168.1.1")));
+        Assert.False(UpnpNatPmpMapper.IsPrivateOrLoopbackIpv4(IPAddress.Parse("1.1.1.1")));
+
+        // 双边 Symmetric ↔ Symmetric 打洞链路回归：故意给对端偏移 2 个端口模拟对称 NAT 换口，
+        // 验证双边生日+步长预测在 200ms 触发并精准命中真实端口，成功建立端到端加密直连。
+        var key = RandomNumberGenerator.GetBytes(32);
+        const uint sid = 0x77BB4411;
+        using var aSock = P2pCandidateGatherer.CreateDualStackUdpSocket();
+        using var bSock = P2pCandidateGatherer.CreateDualStackUdpSocket();
+        var aPort = ((IPEndPoint)aSock.LocalEndPoint!).Port;
+        var bPort = ((IPEndPoint)bSock.LocalEndPoint!).Port;
+        var aFakeBase = aPort > 2000 ? aPort - 2 : aPort + 2;
+        var bFakeBase = bPort > 2000 ? bPort - 2 : bPort + 2;
+
+        using var aCipher = new P2pPacketCipher(sid, key, isController: true);
+        using var bCipher = new P2pPacketCipher(sid, key, isController: false);
+
+        var tA = P2pHolePuncher.PunchAsync(
+            aSock, aCipher, P2pNatType.Symmetric, P2pNatType.Symmetric,
+            [new P2pCandidate(P2pCandidateType.ServerReflexive, "127.0.0.1", bFakeBase, 500)],
+            directTimeout: TimeSpan.FromSeconds(4), totalTimeout: TimeSpan.FromSeconds(5),
+            remoteBasePort: bFakeBase, remotePortStride: 1);
+        var tB = P2pHolePuncher.PunchAsync(
+            bSock, bCipher, P2pNatType.Symmetric, P2pNatType.Symmetric,
+            [new P2pCandidate(P2pCandidateType.ServerReflexive, "127.0.0.1", aFakeBase, 500)],
+            directTimeout: TimeSpan.FromSeconds(4), totalTimeout: TimeSpan.FromSeconds(5),
+            remoteBasePort: aFakeBase, remotePortStride: 1);
+
+        var links = await Task.WhenAll(tA, tB);
+        Assert.True(links[0].Diagnostics.UsedBirthdayAttack || links[1].Diagnostics.UsedBirthdayAttack);
+        links[0].Dispose();
+        links[1].Dispose();
     }
 }

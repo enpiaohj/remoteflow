@@ -21,27 +21,117 @@ public sealed class SessionRouteResolver(
     /// <returns>直接连接返回 null。返回的路由由调用方接管释放。</returns>
     public async Task<ISessionRoute?> CreateAsync(
         ConnectionProfile profile, ISshHostKeyPolicy? hostKeyPolicy, ISshInteractiveAuthPrompt? authPrompt,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, SessionKind kind = SessionKind.Default)
     {
+        var hasClassicMacFallback = profile.Protocol == ProtocolType.Vnc
+            && !profile.Vmware.Enabled
+            && profile.Vnc.MacStream is { Enabled: true, IsDeployed: true }
+            && !IsLoopbackHost(profile.Host);
+
+        // 显式要求走局域网 / SSH 跳转高速隧道（Mac 轻代理或 Windows WinStream）：绕过 P2P 打洞，直接解析经典路由。
+        if (kind is SessionKind.MacStreamTunnel or SessionKind.WinStreamTunnel)
+        {
+            return await CreateClassicJumpRouteAsync(profile, hostKeyPolicy, authPrompt, cancellationToken).ConfigureAwait(false);
+        }
+
         if (profile.Network.P2pTargetDeviceId is { } p2pTargetId)
         {
+            var isHybridMac = hasClassicMacFallback && kind != SessionKind.StandardVnc;
+            var isHybridWin = kind == SessionKind.WinStream
+                && profile.Protocol == ProtocolType.Rdp
+                && !profile.Vmware.Enabled
+                && !IsLoopbackHost(profile.Host)
+                && profile.Network.JumpConnectionId is not null;
+            var isStandardVncWithRealHost = kind == SessionKind.StandardVnc
+                && profile.Protocol == ProtocolType.Vnc
+                && !profile.Vmware.Enabled
+                && !IsLoopbackHost(profile.Host);
+
+            // 若未登录云账号 / 未解锁保险库（或无 P2P 工厂），但具备真实主机局域网/SSH 隧道能力：
+            // 0ms 跳过 P2P 鉴权报错，直接切入局域网 / SSH 跳转通道（Mac 离线同样无缝可用）。
+            if (isHybridMac || isStandardVncWithRealHost)
+            {
+                if (p2pFactory is null || (p2pFactory is IP2pService p2pSvc && !p2pSvc.GetDiagnostics().VaultReady))
+                {
+                    return await CreateClassicJumpRouteAsync(profile, hostKeyPolicy, authPrompt, cancellationToken).ConfigureAwait(false);
+                }
+            }
+
             if (p2pFactory is null)
                 throw Unavailable("本平台版本暂不支持 P2P 点对点直连。");
-            var service = profile.Protocol switch
-            {
-                ProtocolType.Rdp => P2pServiceWhitelist.Rdp,
-                ProtocolType.Ssh => P2pServiceWhitelist.Ssh,
-                ProtocolType.Vnc when profile.Vnc.MacStream is { Enabled: true, IsDeployed: true } => P2pServiceWhitelist.MacStream,
-                ProtocolType.Vnc => P2pServiceWhitelist.Vnc,
-                _ => throw Unavailable($"协议 {profile.Protocol} 暂不支持 P2P 直连。"),
-            };
+            var service = kind == SessionKind.WinStream
+                ? P2pServiceWhitelist.WinStream
+                : profile.Protocol switch
+                {
+                    ProtocolType.Rdp => P2pServiceWhitelist.Rdp,
+                    ProtocolType.Ssh => P2pServiceWhitelist.Ssh,
+                    ProtocolType.Vnc when kind != SessionKind.StandardVnc && profile.Vnc.MacStream.Enabled => P2pServiceWhitelist.MacStream,
+                    ProtocolType.Vnc => P2pServiceWhitelist.Vnc,
+                    _ => throw Unavailable($"协议 {profile.Protocol} 暂不支持 P2P 直连。"),
+                };
             var peerName = string.IsNullOrWhiteSpace(profile.Network.P2pTargetDeviceName)
                 ? profile.Name
                 : profile.Network.P2pTargetDeviceName;
-            return await p2pFactory.CreateP2pRouteAsync(p2pTargetId, peerName, service, cancellationToken);
+            Func<CancellationToken, Task<ISessionRoute?>>? fallbackFactory = (isHybridMac || isHybridWin)
+                ? ct => CreateClassicJumpRouteAsync(profile, hostKeyPolicy, authPrompt, ct)
+                : null;
+            // 返回延迟打洞路由（0ms 同步返回），让会话标签页像 RDP 一样立即打开并展示统一的「正在连接」进度层；
+            // 对混合托管 Mac / Windows 同时挂接 SSH 隧道自动回退工厂。
+            return new LazyP2pSessionRoute(p2pFactory, p2pTargetId, peerName, service, fallbackFactory);
         }
 
-        if (profile.Network.JumpConnectionId is not { } jumpId)
+        return await CreateClassicJumpRouteAsync(profile, hostKeyPolicy, authPrompt, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static bool IsLoopbackHost(string? host)
+    {
+        if (string.IsNullOrWhiteSpace(host)) return true;
+        var h = host.Trim();
+        return h.Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase)
+            || h.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+            || h.Equals("::1", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private async Task<ISessionRoute?> CreateClassicJumpRouteAsync(
+        ConnectionProfile profile, ISshHostKeyPolicy? hostKeyPolicy, ISshInteractiveAuthPrompt? authPrompt,
+        CancellationToken cancellationToken)
+    {
+
+        var resolvedJumpId = profile.Network.JumpConnectionId;
+        // 若 Mac 高速画面 VNC 连接本身未配跳转主机，自动继承对应 Mac SSH 连接的跳转主机（优先显式关联，否则按同主机地址自动匹配，
+        // 与 ConnectionsPageViewModel.FindSshProfileForMac 及 MacStreamService 部署行为完全一致），
+        // 避免外网/热点回落 SSH 高速隧道时错误直连内网 IP 超时。
+        if (resolvedJumpId is null
+            && profile.Protocol == ProtocolType.Vnc
+            && !profile.Vmware.Enabled
+            && profile.Vnc.MacStream.Enabled
+            && !profile.Vnc.MacStream.IsSshExplicitlyUnlinked)
+        {
+            if (profile.Vnc.MacStream.LinkedSshProfileId is { } linkedSshId)
+            {
+                var linkedSsh = await connections.GetByIdAsync(linkedSshId, cancellationToken);
+                if (linkedSsh?.Network.JumpConnectionId is { } inheritedJumpId)
+                {
+                    resolvedJumpId = inheritedJumpId;
+                }
+            }
+            else if (!IsLoopbackHost(profile.Host))
+            {
+                var targetHost = profile.Host.Trim();
+                var all = await connections.GetAllAsync(cancellationToken);
+                var matchedSsh = all.FirstOrDefault(c =>
+                    c.Protocol == ProtocolType.Ssh
+                    && !c.Vmware.Enabled
+                    && c.Network.JumpConnectionId is not null
+                    && string.Equals(c.Host.Trim(), targetHost, StringComparison.OrdinalIgnoreCase));
+                if (matchedSsh?.Network.JumpConnectionId is { } matchedJumpId)
+                {
+                    resolvedJumpId = matchedJumpId;
+                }
+            }
+        }
+
+        if (resolvedJumpId is not { } jumpId)
         {
             return null;
         }

@@ -22,6 +22,8 @@
   <ItemGroup>
     <EmbeddedResource Include="..\..\native\mac-stream\RemoteFlowMacAgent.swift"
                       LogicalName="RemoteFlow.MacStream.RemoteFlowMacAgent.swift" />
+    <EmbeddedResource Include="..\..\native\mac-stream\RemoteFlowMacP2pHost.swift"
+                      LogicalName="RemoteFlow.MacStream.RemoteFlowMacP2pHost.swift" />
     <EmbeddedResource Include="..\..\native\mac-stream\AgentIcon.png"
                       LogicalName="RemoteFlow.MacStream.AgentIcon.png" />
   </ItemGroup>

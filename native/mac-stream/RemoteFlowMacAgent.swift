@@ -1,10 +1,12 @@
 import Foundation
 import Darwin
+import Accelerate
 import AppKit
 import ApplicationServices
 import CoreGraphics
 import CoreVideo
 import CoreMedia
+import CoreAudio
 import VideoToolbox
 import ScreenCaptureKit
 import Network
@@ -24,6 +26,7 @@ enum FrameType: UInt8 {
     case serverEvent = 0x05
     case ping = 0x06
     case pong = 0x07
+    case audioFrame = 0x08
 }
 
 struct AgentConfig: Codable {
@@ -33,8 +36,8 @@ struct AgentConfig: Codable {
     var pkcs12Password: String
 }
 
-let kAgentVersion = "0.1.0"
-let kAgentBuild = "0.1.0-r6"
+let kAgentVersion = "0.2.0"
+let kAgentBuild = "0.2.0-r15"
 
 struct ClientHello: Codable {
     var token: String
@@ -392,6 +395,9 @@ final class LanUdpVideoTransport {
 
 final class H264Encoder {
     private var session: VTCompressionSession?
+    private var nv12Pool: CVPixelBufferPool?
+    private var yuvConvInfo = vImage_ARGBToYpCbCr()
+    private var yuvConvReady = false
     private var width: Int32 = 0
     private var height: Int32 = 0
     private var fps: Int32 = 60
@@ -528,17 +534,116 @@ final class H264Encoder {
             }
             VTSessionSetProperty(s, key: kVTCompressionPropertyKey_H264EntropyMode, value: kVTH264EntropyMode_CABAC)
         }
-        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_Quality, value: 0.82 as CFNumber)
-        // 显式写入 BT.709 色彩元数据，确保 Windows 端文字对比度与桌面色彩准确还原、不发灰。
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_Quality, value: 0.78 as CFNumber)
+        // 纯代数 vImage BGRA→NV12 (BT.709 16..235) + 纯 BT.709 元数据，与 Windows MediaFoundation 完全一致，
+        // 彻底绕开 Apple ColorSync sRGB↔BT.709 伽马提亮（消除局部无损 PNG 补丁与视频背景的明度框色差）。
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ColorPrimaries, value: kCVImageBufferColorPrimaries_ITU_R_709_2)
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_TransferFunction, value: kCVImageBufferTransferFunction_ITU_R_709_2)
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_YCbCrMatrix, value: kCVImageBufferYCbCrMatrix_ITU_R_709_2)
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: (clampedFps * 10) as CFNumber)
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: 10.0 as CFNumber)
         self.session = s
+        setupNv12Converter(width: Int(evenW), height: Int(evenH))
         applyBitrate(targetBps, fps: clampedFps)
         VTCompressionSessionPrepareToEncodeFrames(s)
         forceNextKeyframe = true
+    }
+
+    private func setupNv12Converter(width: Int, height: Int) {
+        nv12Pool = nil
+        yuvConvReady = false
+        var pixelRange = vImage_YpCbCrPixelRange(
+            Yp_bias: 16,
+            CbCr_bias: 128,
+            YpRangeMax: 235,
+            CbCrRangeMax: 240,
+            YpMax: 235,
+            YpMin: 16,
+            CbCrMax: 240,
+            CbCrMin: 16
+        )
+        var info = vImage_ARGBToYpCbCr()
+        let err = vImageConvert_ARGBToYpCbCr_GenerateConversion(
+            kvImage_ARGBToYpCbCrMatrix_ITU_R_709_2,
+            &pixelRange,
+            &info,
+            kvImageARGB8888,
+            kvImage420Yp8_CbCr8,
+            vImage_Flags(kvImageNoFlags)
+        )
+        guard err == kvImageNoError else { return }
+
+        let attrs: [CFString: Any] = [
+            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            kCVPixelBufferWidthKey: width,
+            kCVPixelBufferHeightKey: height,
+            kCVPixelBufferIOSurfacePropertiesKey: [:] as [CFString: Any]
+        ]
+        var pool: CVPixelBufferPool?
+        if CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attrs as CFDictionary, &pool) == kCVReturnSuccess, let validPool = pool {
+            self.yuvConvInfo = info
+            self.nv12Pool = validPool
+            self.yuvConvReady = true
+        }
+    }
+
+    /// 使用 Accelerate SIMD 将 32BGRA 直接按 BT.709 Limited Range (16..235) 转为 NV12，不经过 ColorSync 伽马重映射。
+    private func convertBgraToNv12Bt709(_ src: CVPixelBuffer) -> CVPixelBuffer? {
+        guard yuvConvReady, let pool = nv12Pool,
+              CVPixelBufferGetPixelFormatType(src) == kCVPixelFormatType_32BGRA else { return nil }
+        let w = min(Int(width), CVPixelBufferGetWidth(src)) & ~1
+        let h = min(Int(height), CVPixelBufferGetHeight(src)) & ~1
+        guard w >= 2, h >= 2 else { return nil }
+
+        var dstOpt: CVPixelBuffer?
+        guard CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &dstOpt) == kCVReturnSuccess,
+              let dst = dstOpt else { return nil }
+
+        CVPixelBufferLockBaseAddress(src, .readOnly)
+        CVPixelBufferLockBaseAddress(dst, [])
+        defer {
+            CVPixelBufferUnlockBaseAddress(dst, [])
+            CVPixelBufferUnlockBaseAddress(src, .readOnly)
+        }
+
+        guard let srcBase = CVPixelBufferGetBaseAddress(src),
+              let yBase = CVPixelBufferGetBaseAddressOfPlane(dst, 0),
+              let uvBase = CVPixelBufferGetBaseAddressOfPlane(dst, 1) else { return nil }
+
+        var srcBuf = vImage_Buffer(
+            data: srcBase,
+            height: vImagePixelCount(h),
+            width: vImagePixelCount(w),
+            rowBytes: CVPixelBufferGetBytesPerRow(src)
+        )
+        var dstY = vImage_Buffer(
+            data: yBase,
+            height: vImagePixelCount(h),
+            width: vImagePixelCount(w),
+            rowBytes: CVPixelBufferGetBytesPerRowOfPlane(dst, 0)
+        )
+        var dstCbCr = vImage_Buffer(
+            data: uvBase,
+            height: vImagePixelCount(h / 2),
+            width: vImagePixelCount(w / 2),
+            rowBytes: CVPixelBufferGetBytesPerRowOfPlane(dst, 1)
+        )
+        var info = yuvConvInfo
+        var permuteMap: [UInt8] = [3, 2, 1, 0] // BGRA [B,G,R,A] -> ARGB [A,R,G,B]
+        let st = vImageConvert_ARGB8888To420Yp8_CbCr8(
+            &srcBuf,
+            &dstY,
+            &dstCbCr,
+            &info,
+            &permuteMap,
+            vImage_Flags(kvImageNoFlags)
+        )
+        guard st == kvImageNoError else { return nil }
+
+        CVBufferSetAttachment(dst, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
+        CVBufferSetAttachment(dst, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, .shouldPropagate)
+        CVBufferSetAttachment(dst, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
+        return dst
     }
 
     func requestKeyframe() {
@@ -570,9 +675,10 @@ final class H264Encoder {
         guard let s = session else { return false }
         let nowNs = DispatchTime.now().uptimeNanoseconds
         encodeLock.lock()
-        // 允许硬件编码器 1~3 帧流水线深度，同时 400ms 超时自愈防止任何极端驱动行为卡死计数。
-        if encodingInFlight >= 4 {
-            if nowNs > lastEncodeStartNs && (nowNs - lastEncodeStartNs) > 400_000_000 {
+        // 对标 Windows 零排队编码：最多允许 2 帧在途（默认 1 帧流水线），杜绝 VideoToolbox 内部积压 3~4 帧带来 +50~100ms 延迟；
+        // 250ms 超时自愈防止驱动极端卡顿锁死计数。
+        if encodingInFlight >= 2 {
+            if nowNs > lastEncodeStartNs && (nowNs - lastEncodeStartNs) > 250_000_000 {
                 encodingInFlight = 0
             } else {
                 encodeLock.unlock()
@@ -589,7 +695,8 @@ final class H264Encoder {
             props = [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary
         }
         let startRef = UnsafeMutableRawPointer(bitPattern: UInt(truncatingIfNeeded: nowMicros()))
-        let st = VTCompressionSessionEncodeFrame(s, imageBuffer: pixelBuffer, presentationTimeStamp: pts, duration: .invalid, frameProperties: props, sourceFrameRefcon: startRef, infoFlagsOut: nil)
+        let encodeBuffer = convertBgraToNv12Bt709(pixelBuffer) ?? pixelBuffer
+        let st = VTCompressionSessionEncodeFrame(s, imageBuffer: encodeBuffer, presentationTimeStamp: pts, duration: .invalid, frameProperties: props, sourceFrameRefcon: startRef, infoFlagsOut: nil)
         if st != noErr {
             decrementInFlight()
             return false
@@ -602,6 +709,8 @@ final class H264Encoder {
             VTCompressionSessionInvalidate(s)
             session = nil
         }
+        nv12Pool = nil
+        yuvConvReady = false
         encodeLock.lock()
         encodingInFlight = 0
         encodeLock.unlock()
@@ -719,6 +828,7 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
     private let queue = DispatchQueue(label: "cn.remoteflow.mac-agent.session", qos: .userInteractive)
     private let videoQueue = DispatchQueue(label: "cn.remoteflow.mac-agent.video", qos: .userInteractive)
     private let inputQueue = DispatchQueue(label: "cn.remoteflow.mac-agent.input", qos: .userInteractive)
+    private let patchQueue = DispatchQueue(label: "cn.remoteflow.mac-agent.patch", qos: .utility)
 
     private var recvBuffer = Data()
     private var authenticated = false
@@ -758,6 +868,16 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
     private var sentBytesInWindow = 0
     private var droppedFramesInWindow = 0
     private var encodeUsSumInWindow: Int64 = 0
+    private let patchEncoder = MacLosslessPatchEncoder()
+    private var latestPixelBuffer: CVPixelBuffer?
+    private var lastFrameNs: UInt64 = 0
+    private var recentDirtyStartNs: UInt64 = 0
+    private var recentDirtyCount: Int = 0
+    private var patchSentForStatic = false
+    private var patchVisibleOnClient = false
+    private var patchResetAll = true
+    private var patchGen: UInt64 = 0
+    private var patchTimer: DispatchSourceTimer?
 
     // 统一 CGEventSource（零本地抑制延迟）+ 鼠标移动最新坐标合并（Move Coalescing）
     private let eventSource: CGEventSource? = {
@@ -772,6 +892,10 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
 
     private var leftButtonDown = false
     private var rightButtonDown = false
+    private let audioQueue = DispatchQueue(label: "cn.remoteflow.mac-agent.audio", qos: .userInteractive)
+    private let fileReceiver = MacHostFileReceiver()
+    private let audioEncoder = MacImaAdpcmEncoder()
+    private var audioEnabled = true
     private var lastClipboardChangeCount = NSPasteboard.general.changeCount
     private var clipboardTimer: DispatchSourceTimer?
     private var statsTimer: DispatchSourceTimer?
@@ -856,12 +980,16 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
             self.statsTimer = nil
             self.cursorTimer?.cancel()
             self.cursorTimer = nil
+            self.patchTimer?.cancel()
+            self.patchTimer = nil
+            self.latestPixelBuffer = nil
             if let s = self.stream {
                 s.stopCapture { _ in }
                 self.stream = nil
             }
             self.encoder?.invalidate()
             self.encoder = nil
+            self.fileReceiver.disposeAll()
             if self.hasSleepAssertion {
                 IOPMAssertionRelease(self.sleepAssertionID)
                 self.hasSleepAssertion = false
@@ -1081,6 +1209,7 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
             let (capW, capH) = self.computeCaptureDimensions(logicalW: Int(self.displayBounds.width), logicalH: Int(self.displayBounds.height), scale: self.displayScale)
             self.captureWidth = capW
             self.captureHeight = capH
+            self.patchQueue.async { [weak self] in self?.patchEncoder.reset() }
 
             let enc = H264Encoder { [weak self] isKey, isHevc, tsUs, encUs, annexB in
                 self?.sendVideoFrame(isKey: isKey, isHevc: isHevc, tsUs: tsUs, encUs: encUs, annexB: annexB)
@@ -1094,15 +1223,21 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
             scCfg.height = capH
             scCfg.scalesToFit = true
             scCfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(self.currentFps))
-            scCfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            scCfg.pixelFormat = kCVPixelFormatType_32BGRA
             scCfg.colorSpaceName = CGColorSpace.sRGB
             // 画面不含硬件光标：客户端保留 0ms 原生光标并按需同步形状，消除延迟与静置移动鼠标时的多余编码。
             scCfg.showsCursor = false
-            scCfg.queueDepth = 2
+            // queueDepth = 5：避免 latestPixelBuffer 钉住 1 帧 IOSurface 时采集池饥饿掉帧（原 queueDepth=2 仅剩 1 块可用缓冲）。
+            scCfg.queueDepth = 5
+            scCfg.capturesAudio = true
+            scCfg.excludesCurrentProcessAudio = true
+            scCfg.sampleRate = 48000
+            scCfg.channelCount = 2
 
             let scStream = SCStream(filter: filter, configuration: scCfg, delegate: self)
             do {
                 try scStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: self.videoQueue)
+                try? scStream.addStreamOutput(self, type: .audio, sampleHandlerQueue: self.audioQueue)
                 scStream.startCapture { [weak self] capErr in
                     guard let self = self, !self.closed else { return }
                     if capErr != nil {
@@ -1140,10 +1275,36 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        if type == .audio {
+            guard !closed, audioEnabled else { return }
+            audioEncoder.ingestSampleBuffer(sampleBuffer) { [weak self] pkt in
+                guard let self = self, !self.closed, self.audioEnabled else { return }
+                self.sendRaw(makePacket(type: .audioFrame, timestampUs: nowMicros(), payload: pkt))
+            }
+            return
+        }
         guard type == .screen, !closed, CMSampleBufferDataIsReady(sampleBuffer),
               let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
 
+        let nowNs = DispatchTime.now().uptimeNanoseconds
         inFlightLock.lock()
+        latestPixelBuffer = pixelBuffer
+        lastFrameNs = nowNs
+        patchSentForStatic = false
+        patchGen &+= 1
+        if nowNs >= recentDirtyStartNs && (nowNs - recentDirtyStartNs) <= 200_000_000 {
+            recentDirtyCount += 1
+        } else {
+            recentDirtyStartNs = nowNs
+            recentDirtyCount = 1
+        }
+        // 仅在连续动态（200ms 内 >= 2 帧变化）时清空无损补丁层露出实时视频，且同步置位 patchResetAll=true，
+        // 防止单次弹出菜单先清全屏又只补回 2×2 菜单孤岛块而出现“框框包住菜单”。
+        let needClearPatch = patchVisibleOnClient && recentDirtyCount >= 2
+        if needClearPatch {
+            patchVisibleOnClient = false
+            patchResetAll = true
+        }
         let backlog = inFlightFrames
         let wantIdr = needRecoveryIdr
         if backlog >= 8 {
@@ -1151,6 +1312,10 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
             needRecoveryIdr = true
             dropUntilKeyframe = true
             inFlightLock.unlock()
+            if needClearPatch {
+                let seq = patchEncoder.nextSeq()
+                queue.async { [weak self] in self?.sendEvent(["t": "patch_clear", "seq": seq]) }
+            }
             let lowered = max(2000, adaptiveBitrateKbps * 4 / 5)
             if lowered < adaptiveBitrateKbps {
                 adaptiveBitrateKbps = lowered
@@ -1163,6 +1328,11 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
             encoder?.requestKeyframe()
         }
         inFlightLock.unlock()
+
+        if needClearPatch {
+            let seq = patchEncoder.nextSeq()
+            queue.async { [weak self] in self?.sendEvent(["t": "patch_clear", "seq": seq]) }
+        }
 
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         if let enc = encoder, !enc.encode(pixelBuffer: pixelBuffer, pts: pts) {
@@ -1234,6 +1404,15 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
 
     private func startTimers() {
         if statsTimer != nil { return }
+        // 256×256 无损静态 RGB 补丁定时器运行在独立低优先级 patchQueue（对标 Windows 后台补丁任务），绝不阻塞鼠标/键盘控制队列。
+        let pt = DispatchSource.makeTimerSource(queue: patchQueue)
+        pt.schedule(deadline: .now() + 0.12, repeating: 0.12)
+        pt.setEventHandler { [weak self] in
+            self?.tryEmitStaticLosslessPatch()
+        }
+        pt.resume()
+        patchTimer = pt
+
         let clip = DispatchSource.makeTimerSource(queue: queue)
         clip.schedule(deadline: .now() + 0.5, repeating: 0.6)
         clip.setEventHandler { [weak self] in
@@ -1243,6 +1422,8 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
                 self.lastClipboardChangeCount = pb.changeCount
                 if let str = pb.string(forType: .string), !str.isEmpty, str.utf8.count <= 256 * 1024 {
                     self.sendEvent(["t": "clip", "s": str])
+                } else if let png = macPasteboardExtractPng() {
+                    self.sendEvent(["t": "clip_img", "d": png.base64EncodedString()])
                 }
             }
         }
@@ -1299,6 +1480,60 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         ct.resume()
         cursorTimer = ct
+    }
+
+    private func tryEmitStaticLosslessPatch() {
+        guard !closed else { return }
+        let nowNs = DispatchTime.now().uptimeNanoseconds
+        inFlightLock.lock()
+        let pb = latestPixelBuffer
+        let idleNs = nowNs >= lastFrameNs ? (nowNs - lastFrameNs) : 0
+        let alreadySent = patchSentForStatic
+        if pb == nil || alreadySent || idleNs < 200_000_000 {
+            inFlightLock.unlock()
+            return
+        }
+        let forceAll = patchResetAll
+        let myGen = patchGen
+        patchResetAll = false
+        patchSentForStatic = true
+        inFlightLock.unlock()
+
+        func isStale() -> Bool {
+            if closed { return true }
+            inFlightLock.lock()
+            let changed = (patchGen != myGen)
+            inFlightLock.unlock()
+            return changed
+        }
+
+        guard let pixelBuf = pb else { return }
+        let fw = CVPixelBufferGetWidth(pixelBuf)
+        let fh = CVPixelBufferGetHeight(pixelBuf)
+        let batch = patchEncoder.encodeChangedBatch(pixelBuffer: pixelBuf, forceAll: forceAll, shouldAbort: isStale)
+        guard !isStale(), (!batch.tiles.isEmpty || !batch.eraseRects.isEmpty) else { return }
+
+        let seq = patchEncoder.nextSeq()
+        if !batch.eraseRects.isEmpty {
+            let rects = batch.eraseRects
+            queue.async { [weak self] in self?.sendEvent(["t": "patch_erase", "seq": seq, "rects": rects]) }
+        }
+        for (idx, tile) in batch.tiles.enumerated() {
+            if isStale() { return }
+            let msg: [String: Any] = [
+                "t": "patch", "seq": seq, "fw": fw, "fh": fh,
+                "x": tile.x, "y": tile.y, "w": tile.w, "h": tile.h, "d": tile.pngBase64
+            ]
+            queue.async { [weak self] in self?.sendEvent(msg) }
+            if idx + 1 < batch.tiles.count { usleep(1000) }
+        }
+        if !batch.tiles.isEmpty && !isStale() {
+            inFlightLock.lock(); patchVisibleOnClient = true; inFlightLock.unlock()
+        }
+        if batch.hasMore && !isStale() {
+            // 还有剩余瓦片未在单波预算内发完：下一拍 120ms 继续渐进补齐整屏，不留半屏空洞且不打爆通道。
+            inFlightLock.lock(); patchSentForStatic = false; inFlightLock.unlock()
+        }
     }
 
     private func checkAndSendCursorShape() {
@@ -1395,6 +1630,39 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
                 pb.setString(s, forType: .string)
                 lastClipboardChangeCount = pb.changeCount
             }
+        case "clip_img":
+            if let obj = try? JSONSerialization.jsonObject(with: payload) as? [String: Any],
+               let b64 = obj["d"] as? String,
+               let png = Data(base64Encoded: b64),
+               png.count <= 2 * 1024 * 1024 {
+                let pb = NSPasteboard.general
+                pb.clearContents()
+                pb.setData(png, forType: .png)
+                lastClipboardChangeCount = pb.changeCount
+            }
+        case "file_begin":
+            if let obj = try? JSONSerialization.jsonObject(with: payload) as? [String: Any] {
+                let id = (obj["id"] as? String) ?? ""
+                let name = (obj["name"] as? String) ?? ""
+                let size = (obj["size"] as? NSNumber)?.int64Value ?? 0
+                let (ok, err) = fileReceiver.begin(id: id, fileName: name, expectedSize: size)
+                if !ok { sendEvent(["t": "file_done", "id": id, "ok": false, "name": name, "msg": err]) }
+            }
+        case "file_chunk":
+            if let obj = try? JSONSerialization.jsonObject(with: payload) as? [String: Any],
+               let id = obj["id"] as? String, let b64 = obj["d"] as? String {
+                _ = fileReceiver.appendChunk(id: id, base64: b64)
+            }
+        case "file_end":
+            if let obj = try? JSONSerialization.jsonObject(with: payload) as? [String: Any] {
+                let id = (obj["id"] as? String) ?? ""
+                let (ok, savedName, msgText) = fileReceiver.finish(id: id)
+                sendEvent(["t": "file_done", "id": id, "ok": ok, "name": savedName, "msg": msgText])
+            }
+        case "audio":
+            if let obj = try? JSONSerialization.jsonObject(with: payload) as? [String: Any] {
+                audioEnabled = (obj["on"] as? Bool) ?? true
+            }
         case "idr":
             encoder?.requestKeyframe()
         case "cfg":
@@ -1472,6 +1740,10 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     private func restartCapture() {
+        if patchVisibleOnClient {
+            patchVisibleOnClient = false
+            sendEvent(["t": "patch_clear", "seq": patchEncoder.nextSeq()])
+        }
         if let s = stream {
             s.stopCapture { [weak self] _ in
                 self?.stream = nil
@@ -1671,6 +1943,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private let listenPort: UInt16
     private let logPath: String
     private let getLiveSummary: () -> String?
+    private let getP2pStatus: () -> String?
     private let onRestart: () -> Void
     private let onStop: () -> Void
     private var statusItem: NSStatusItem?
@@ -1680,12 +1953,14 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         listenPort: UInt16,
         logPath: String,
         getLiveSummary: @escaping () -> String?,
+        getP2pStatus: @escaping () -> String?,
         onRestart: @escaping () -> Void,
         onStop: @escaping () -> Void
     ) {
         self.listenPort = listenPort
         self.logPath = logPath
         self.getLiveSummary = getLiveSummary
+        self.getP2pStatus = getP2pStatus
         self.onRestart = onRestart
         self.onStop = onStop
         super.init()
@@ -1760,6 +2035,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             menu.addItem(makeMenuItem(title: "通道：\(summary)", symbol: "gauge.with.needle", enabled: false))
         } else {
             menu.addItem(makeMenuItem(title: "状态：待机就绪，等待连接", symbol: "checkmark.circle", enabled: false))
+        }
+        if let p2pStatus = getP2pStatus() {
+            menu.addItem(makeMenuItem(title: p2pStatus, symbol: "antenna.radiowaves.left.and.right", enabled: false))
         }
 
         // macOS TCC 权限明晰状态
@@ -1853,8 +2131,29 @@ func runMain() {
     if args.contains("--status") {
         let screenOk = CGPreflightScreenCaptureAccess() ? 1 : 0
         let accessOk = AXIsProcessTrusted() ? 1 : 0
+        let p2pCfgPath = NSHomeDirectory() + "/Library/Application Support/RemoteFlow/mac-p2p.json"
+        let p2pConfigured = FileManager.default.fileExists(atPath: p2pCfgPath) ? 1 : 0
+        let rawUuid = MacHardwareIdentity.readPlatformUUID() ?? ""
+        let derivedId = rawUuid.isEmpty ? "" : MacHardwareIdentity.deriveStableUuid(rawHardwareId: rawUuid)
+        let code = derivedId.isEmpty ? "" : MacHardwareIdentity.formatDeviceCode(deviceId: derivedId)
+        let hostName = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
         print("screen=\(screenOk)")
         print("access=\(accessOk)")
+        print("p2p=\(p2pConfigured)")
+        print("deviceId=\(derivedId)")
+        print("deviceCode=\(code)")
+        print("hostName=\(hostName)")
+        exit(0)
+    }
+
+    if args.contains("--p2p-device-id") {
+        let rawUuid = MacHardwareIdentity.readPlatformUUID() ?? ""
+        let derivedId = rawUuid.isEmpty ? "" : MacHardwareIdentity.deriveStableUuid(rawHardwareId: rawUuid)
+        let code = derivedId.isEmpty ? "" : MacHardwareIdentity.formatDeviceCode(deviceId: derivedId)
+        let hostName = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
+        print("deviceId=\(derivedId)")
+        print("deviceCode=\(code)")
+        print("hostName=\(hostName)")
         exit(0)
     }
 
@@ -1965,21 +2264,42 @@ func runMain() {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     let logPath = NSHomeDirectory() + "/Library/Application Support/RemoteFlow/mac-stream.log"
+    let p2pConfigPath = NSHomeDirectory() + "/Library/Application Support/RemoteFlow/mac-p2p.json"
+    let p2pCoordinator = MacP2pHostCoordinator(configPath: p2pConfigPath, listenPort: cfg.listenPort)
+    p2pCoordinator?.start()
+
+    // 响应 launchctl bootout / SIGTERM，确保退出前向协调服发下线通知（不留假在线）。
+    signal(SIGTERM, SIG_IGN)
+    let sigTermSrc = DispatchSource.makeSignalSource(signal: SIGTERM, queue: DispatchQueue.global())
+    sigTermSrc.setEventHandler {
+        p2pCoordinator?.stop()
+        exit(0)
+    }
+    sigTermSrc.resume()
+
     let statusBar = StatusBarController(
         listenPort: cfg.listenPort,
         logPath: logPath,
         getLiveSummary: {
+            if let p2pSum = p2pCoordinator?.activeSessionSummary {
+                return p2pSum
+            }
             if #available(macOS 13.0, *), let s = activeSession, s.isActive {
                 return s.liveStatusSummary
             }
             return nil
         },
+        getP2pStatus: {
+            p2pCoordinator?.statusText
+        },
         onRestart: {
             activeSession?.stop()
+            p2pCoordinator?.stop()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { exit(0) }
         },
         onStop: {
             activeSession?.stop()
+            p2pCoordinator?.stop()
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/bin/launchctl")
             proc.arguments = ["bootout", "gui/\(getuid())/cn.remoteflow.mac-agent"]
@@ -1988,6 +2308,7 @@ func runMain() {
         }
     )
     _ = statusBar
+    _ = sigTermSrc
     listener.start(queue: serverQueue)
     app.run()
 }

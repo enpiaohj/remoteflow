@@ -71,6 +71,50 @@ public sealed class AppsCloudClient(
         logger.LogInformation("已登录 AppsCloud，UserId {UserId}", userId);
     }
 
+    /// <summary>
+    /// 为远端设备（例如经 SSH 部署的 Mac 轻代理）签发独立的 AppsCloud 设备会话与 RefreshToken，
+    /// 不覆盖本机的登录状态与本地 <see cref="ICloudTokenStore"/>；若账号开启了「新设备需批准」，自动通过本机已认证会话批准该远端设备。
+    /// </summary>
+    public async Task<CloudSession> ProvisionRemoteDeviceSessionAsync(
+        string email, string password, CloudDeviceInfo remoteDevice, CancellationToken ct = default)
+    {
+        using var response = await SendAsync(HttpMethod.Post, "api/v1/auth/login", new
+        {
+            email,
+            password = VaultCryptography.DeriveAuthKey(password, email),
+            appId = remoteDevice.AppId,
+            clientDeviceId = remoteDevice.ClientDeviceId,
+            deviceName = remoteDevice.DeviceName,
+            platform = remoteDevice.Platform,
+        }, authenticated: false, ct);
+        if (!response.IsSuccessStatusCode)
+        {
+            throw await ApiError(response);
+        }
+
+        var tokens = await ReadAsync<TokenDto>(response, ct);
+        var userId = JwtReader.ReadSubject(tokens.AccessToken);
+
+        // 若当前账号启用了「新设备需批准」，立即以当前已批准主控端身份批准该 Mac 轻代理设备，零额外手动步骤。
+        try
+        {
+            var pending = await GetPendingDevicesAsync(ct);
+            var target = pending.FirstOrDefault(p =>
+                string.Equals(p.ClientDeviceId, remoteDevice.ClientDeviceId, StringComparison.OrdinalIgnoreCase));
+            if (target is not null)
+            {
+                await ApproveDeviceAsync(target.DeviceId, ct);
+                logger.LogInformation("已自动批准远端 P2P 轻代理设备 {DeviceName}", remoteDevice.DeviceName);
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.LogDebug(ex, "检查/自动批准远端 P2P 轻代理设备跳过");
+        }
+
+        return new CloudSession(tokens.RefreshToken, userId, remoteDevice.AppId, remoteDevice.ClientDeviceId);
+    }
+
     public async Task ChangePasswordAsync(
         string email, string currentPassword, string newPassword, CancellationToken ct = default)
     {

@@ -4,6 +4,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using RemoteFlow.Core.MacStream;
 using RemoteFlow.Core.Models;
+using RemoteFlow.Core.WinStream;
 using RemoteFlow.Presentation.ViewModels;
 
 namespace RemoteFlow.App.Views.Sessions;
@@ -40,9 +41,63 @@ public sealed partial class SessionToolsBar : UserControl
             return;
         }
 
-        RdpToolsDock.Visibility = tab.ToolProtocol == ProtocolType.Rdp ? Visibility.Visible : Visibility.Collapsed;
-        SshToolsDock.Visibility = tab.ToolProtocol == ProtocolType.Ssh ? Visibility.Visible : Visibility.Collapsed;
-        VncToolsDock.Visibility = tab.ToolProtocol == ProtocolType.Vnc ? Visibility.Visible : Visibility.Collapsed;
+        var isFast = tab.IsFastStream;
+        StreamToolsDock.Visibility = isFast ? Visibility.Visible : Visibility.Collapsed;
+        RdpToolsDock.Visibility = !isFast && tab.ToolProtocol == ProtocolType.Rdp ? Visibility.Visible : Visibility.Collapsed;
+        SshToolsDock.Visibility = !isFast && tab.ToolProtocol == ProtocolType.Ssh ? Visibility.Visible : Visibility.Collapsed;
+        VncToolsDock.Visibility = !isFast && tab.ToolProtocol == ProtocolType.Vnc ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void OnStreamQualityClick(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is not SessionTabViewModel tab) return;
+        if (tab.IsMacStream) OnMacQualityClick(sender, e);
+        else if (tab.IsWinStream) OnWinStreamQualityClick(sender, e);
+    }
+
+    private static void OpenAnchoredMenu(Button button, ContextMenu menu)
+    {
+        menu.PlacementTarget = button;
+        menu.HorizontalOffset = 0;
+        menu.VerticalOffset = 0;
+        menu.Placement = PlacementMode.Custom;
+        menu.CustomPopupPlacementCallback = static (popupSize, targetSize, _) =>
+        [
+            new CustomPopupPlacement(
+                new Point(targetSize.Width - popupSize.Width, targetSize.Height + 2),
+                PopupPrimaryAxis.Horizontal),
+            new CustomPopupPlacement(
+                new Point(targetSize.Width - popupSize.Width, -popupSize.Height - 2),
+                PopupPrimaryAxis.Horizontal),
+        ];
+        menu.IsOpen = true;
+    }
+
+    private void OnStreamScaleClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button button || DataContext is not SessionTabViewModel tab) return;
+        OpenAnchoredMenu(button, BuildStreamScaleMenu(tab));
+    }
+
+    internal static ContextMenu BuildStreamScaleMenu(SessionTabViewModel tab)
+    {
+        var menu = new ContextMenu();
+        MenuItem S(string label, VncScaleMode mode)
+        {
+            var mi = new MenuItem { Header = label, IsCheckable = true, IsChecked = tab.VncScale == mode };
+            mi.Click += (_, _) => tab.SetVncScale(mode);
+            return mi;
+        }
+        menu.Items.Add(S("1:1 原始", VncScaleMode.Original));
+        menu.Items.Add(S("等比适应", VncScaleMode.FitToWindow));
+        menu.Items.Add(S("拉伸铺满", VncScaleMode.Fill));
+        return menu;
+    }
+
+    private void OnMacCtrlToCmdClick(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is SessionTabViewModel { IsMacStream: true } tab)
+            tab.ToggleMacCtrlToCmd();
     }
 
     /// <summary>Mac 高速画面：标题栏画质快捷切换菜单。</summary>
@@ -53,10 +108,44 @@ public sealed partial class SessionToolsBar : UserControl
             return;
         }
 
-        var menu = BuildMacQualityMenu(tab);
-        menu.PlacementTarget = button;
-        menu.Placement = PlacementMode.Bottom;
-        menu.IsOpen = true;
+        OpenAnchoredMenu(button, BuildMacQualityMenu(tab));
+    }
+
+    /// <summary>Windows 高速画面：标题栏画质快捷切换菜单。</summary>
+    private void OnWinStreamQualityClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button button || DataContext is not SessionTabViewModel { IsWinStream: true } tab)
+        {
+            return;
+        }
+
+        OpenAnchoredMenu(button, BuildWinStreamQualityMenu(tab));
+    }
+
+    internal static ContextMenu BuildWinStreamQualityMenu(SessionTabViewModel tab)
+    {
+        var menu = new ContextMenu();
+        foreach (var item in BuildWinStreamQualityItems(tab))
+            menu.Items.Add(item);
+        return menu;
+    }
+
+    internal static IEnumerable<Control> BuildWinStreamQualityItems(SessionTabViewModel tab)
+    {
+        MenuItem Q(string label, WinStreamQuality q)
+        {
+            var mi = new MenuItem { Header = label, IsCheckable = true, IsChecked = tab.WinStreamQuality == q };
+            mi.Click += (_, _) => tab.SetWinStreamQuality(q);
+            return mi;
+        }
+
+        yield return Q("流畅优先（720p）", WinStreamQuality.Smooth);
+        yield return Q("高清均衡（1440p · 推荐）", WinStreamQuality.Balanced);
+        yield return Q("超清原画（原生分辨率）", WinStreamQuality.Ultra);
+        yield return new Separator();
+        var setDefault = new MenuItem { Header = "设为新设备默认画质" }.WithIcon("Ui.Pin");
+        setDefault.Click += (_, _) => tab.SaveCurrentQualityAsGlobalDefault();
+        yield return setDefault;
     }
 
     internal static ContextMenu BuildMacQualityMenu(SessionTabViewModel tab)
@@ -67,7 +156,7 @@ public sealed partial class SessionToolsBar : UserControl
         return menu;
     }
 
-    internal static IEnumerable<MenuItem> BuildMacQualityItems(SessionTabViewModel tab)
+    internal static IEnumerable<Control> BuildMacQualityItems(SessionTabViewModel tab)
     {
         MenuItem Q(string label, MacStreamQuality q)
         {
@@ -81,9 +170,13 @@ public sealed partial class SessionToolsBar : UserControl
             return mi;
         }
 
-        yield return Q("标清流畅（标准分辨率 · 省流低延迟）", MacStreamQuality.Smooth);
-        yield return Q("高清均衡（1080p+ 清晰 · 推荐）", MacStreamQuality.Balanced);
-        yield return Q("超清原画（原生高分屏 · 精细锐利）", MacStreamQuality.Retina);
+        yield return Q("流畅优先", MacStreamQuality.Smooth);
+        yield return Q("高清均衡（推荐）", MacStreamQuality.Balanced);
+        yield return Q("超清原画（Retina）", MacStreamQuality.Retina);
+        yield return new Separator();
+        var setDefault = new MenuItem { Header = "设为新设备默认画质" }.WithIcon("Ui.Pin");
+        setDefault.Click += (_, _) => tab.SaveCurrentQualityAsGlobalDefault();
+        yield return setDefault;
     }
 
     internal static MenuItem BuildMacShortcutsSubmenu(SessionTabViewModel tab)
@@ -114,13 +207,13 @@ public sealed partial class SessionToolsBar : UserControl
             return;
         }
 
-        var menu = new ContextMenu { PlacementTarget = button, Placement = PlacementMode.Bottom };
+        var menu = new ContextMenu();
         foreach (var item in BuildMoreItems(kind, tab))
         {
             menu.Items.Add(item);
         }
 
-        menu.IsOpen = true;
+        OpenAnchoredMenu(button, menu);
     }
 
     internal static IEnumerable<Control> BuildMoreItems(string kind, SessionTabViewModel tab)
@@ -130,6 +223,33 @@ public sealed partial class SessionToolsBar : UserControl
 
         switch (kind)
         {
+            case "Stream":
+                if (tab.IsWinStream)
+                {
+                    yield return Item("发送 Ctrl+Alt+Del", tab.SendCtrlAltDeleteCommand, "Ui.Keyboard");
+                    yield return Item("启动任务管理器", tab.SendTaskManagerCommand, "Ui.TaskManager");
+                    yield return new Separator();
+                    var refreshWin = new MenuItem { Header = "刷新画面" }.WithIcon("Ui.Refresh");
+                    refreshWin.Click += (_, _) => tab.RequestWinStreamRefreshFrame();
+                    yield return refreshWin;
+                }
+                else if (tab.IsMacStream)
+                {
+                    yield return BuildMacShortcutsSubmenu(tab);
+                    yield return Item("将剪贴板内容作为键盘输入发送", tab.TypeClipboardCommand, "Ui.Paste");
+                    yield return new Separator();
+                    var refreshMac = new MenuItem { Header = "刷新画面" }.WithIcon("Ui.Refresh");
+                    refreshMac.Click += (_, _) => tab.RequestMacRefreshFrame();
+                    yield return refreshMac;
+                    var restart = new MenuItem { Header = "重启轻代理并重连" }.WithIcon("Ui.Refresh");
+                    restart.Click += (_, _) => tab.RequestMacRestartAgent();
+                    yield return restart;
+                    var stdVnc = new MenuItem { Header = "以标准 VNC 打开" }.WithIcon("Ui.ProtocolVnc");
+                    stdVnc.Click += (_, _) => tab.RequestMacOpenStandardVnc();
+                    yield return stdVnc;
+                }
+                break;
+
             case "Rdp":
                 yield return Item("缩放 / 适应窗口", tab.ToggleScalingCommand, "Ui.Scale");
                 yield return Item("发送 Ctrl+Alt+Del", tab.SendCtrlAltDeleteCommand, "Ui.Keyboard");
@@ -175,11 +295,11 @@ public sealed partial class SessionToolsBar : UserControl
                     yield return Item("将剪贴板内容作为键盘输入发送", tab.TypeClipboardCommand, "Ui.Paste");
                     yield return new Separator();
 
-                    var restart = new MenuItem { Header = "重启 Mac 轻代理并重连" }.WithIcon("Ui.Refresh");
+                    var restart = new MenuItem { Header = "重启轻代理并重连" }.WithIcon("Ui.Refresh");
                     restart.Click += (_, _) => tab.RequestMacRestartAgent();
                     yield return restart;
 
-                    var stdVnc = new MenuItem { Header = "以标准 VNC 打开（兼容锁屏）" }.WithIcon("Ui.ProtocolVnc");
+                    var stdVnc = new MenuItem { Header = "以标准 VNC 打开" }.WithIcon("Ui.ProtocolVnc");
                     stdVnc.Click += (_, _) => tab.RequestMacOpenStandardVnc();
                     yield return stdVnc;
                 }

@@ -74,7 +74,7 @@
             <Border Background="{DynamicResource Bg.Session}"
                     Visibility="{Binding IsConnecting, Converter={StaticResource BoolToVisibility}}">
                 <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
-                    <TextBlock Text="{Binding Profile.Name}"
+                    <TextBlock Text="{Binding Title}"
                                FontSize="15"
                                FontWeight="SemiBold"
                                Foreground="#E6E6E6"
@@ -85,7 +85,7 @@
                                Margin="0,8,0,0">
                         <Run Text="{Binding StateText, Mode=OneWay}" />
                         <Run Text="  " />
-                        <Run Text="{Binding Profile.Host, Mode=OneWay}" />
+                        <Run Text="{Binding TargetAddressDisplay, Mode=OneWay}" />
                     </TextBlock>
                     <TextBlock Text="{Binding ConnectNotice}"
                                Style="{StaticResource Text.Caption}"
@@ -396,25 +396,157 @@
                     <Border Width="1" Height="16" Margin="4,0"
                             Background="{DynamicResource Stroke.Default}" />
 
-                    <!-- 状态入口：只有状态图标（对号）可点击打开质量详情；主机名只作展示，
-                         不再是点击热区——药丸窄、拖动多，整块可点极易误触。 -->
-                    <StackPanel Orientation="Horizontal" Margin="2,0,0,0">
+                    <!-- 状态入口：高速画面展示 UU 同款实时性能参数胶囊（延迟 / FPS / 码率 / 编码）并支持一键显示或隐藏；
+                         常规会话保留状态图标 + 目标地址。 -->
+                    <StackPanel Orientation="Horizontal" Margin="2,0,0,0" VerticalAlignment="Center">
                         <Button Style="{StaticResource Session.BarButton}"
                                 Content="{Binding StateIconKey, Converter={StaticResource UiIconGeometry}}"
                                 FontSize="12"
                                 Foreground="{Binding StateBrushKey, Converter={StaticResource KeyToBrush}}"
                                 Click="OnStatusEntryClick"
-                                ToolTip="连接状态 · 查看质量详情" />
-                        <TextBlock Text="{Binding Profile.Host}"
+                                ToolTip="连接状态 · 单击查看质量详情" />
+                        <!-- 常规非高速会话：只读地址展示 -->
+                        <TextBlock Text="{Binding TargetAddressDisplay}"
                                    Style="{StaticResource Text.Caption}"
                                    FontFamily="{StaticResource MonoFont}"
                                    VerticalAlignment="Center"
                                    IsHitTestVisible="False"
-                                   Margin="5,0,3,0" />
+                                   Margin="5,0,3,0"
+                                   Visibility="{Binding IsFastStream, Converter={StaticResource InverseBoolToVisibility}}" />
+                        <!-- 高速画面（Windows / Mac 统一）：实时延迟 + 可展开/隐藏的帧率/码率/编码参数条 -->
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center"
+                                    Visibility="{Binding IsFastStream, Converter={StaticResource BoolToVisibility}}">
+                            <Button Style="{StaticResource Button.Subtle}"
+                                    Height="26"
+                                    Padding="6,0"
+                                    Margin="2,0,0,0"
+                                    Focusable="False"
+                                    Click="OnStatusEntryClick"
+                                    ToolTip="实时链路与编解码遥测 · 单击查看完整详情">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Path Data="{StaticResource Ui.FastStream}" Width="11" Height="11" Stretch="Uniform"
+                                          Margin="0,0,4,0" VerticalAlignment="Center"
+                                          Fill="{Binding FastStreamLatencyBrushKey, Converter={StaticResource KeyToBrush}}" />
+                                    <TextBlock Text="{Binding FullScreenHudRttText}"
+                                               FontFamily="{StaticResource MonoFont}"
+                                               FontSize="11.5"
+                                               FontWeight="SemiBold"
+                                               Foreground="{Binding FastStreamLatencyBrushKey, Converter={StaticResource KeyToBrush}}"
+                                               VerticalAlignment="Center" />
+                                    <!-- 可一键展开 / 隐藏的详细参数（FPS · 码率 · 编码） -->
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center"
+                                                Visibility="{Binding FullScreenHudExpanded, Converter={StaticResource BoolToVisibility}}">
+                                        <TextBlock Text=" · " FontSize="11" Foreground="{DynamicResource Text.Tertiary}" VerticalAlignment="Center" />
+                                        <TextBlock Text="{Binding FullScreenHudFpsText}"
+                                                   FontFamily="{StaticResource MonoFont}"
+                                                   FontSize="11"
+                                                   Foreground="{DynamicResource Text.Primary}"
+                                                   VerticalAlignment="Center" />
+                                        <TextBlock Text=" · " FontSize="11" Foreground="{DynamicResource Text.Tertiary}" VerticalAlignment="Center" />
+                                        <TextBlock Text="{Binding FullScreenHudBitrateText}"
+                                                   FontFamily="{StaticResource MonoFont}"
+                                                   FontSize="11"
+                                                   Foreground="{DynamicResource Text.Secondary}"
+                                                   VerticalAlignment="Center" />
+                                        <TextBlock Text=" · " FontSize="11" Foreground="{DynamicResource Text.Tertiary}" VerticalAlignment="Center" />
+                                        <TextBlock Text="{Binding FullScreenHudCodecText}"
+                                                   FontFamily="{StaticResource MonoFont}"
+                                                   FontSize="11"
+                                                   Foreground="{DynamicResource Text.Secondary}"
+                                                   VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Button>
+                            <!-- 一键展开 / 隐藏实时性能参数（对标 UU 全屏悬浮条） -->
+                            <Button Style="{StaticResource Session.BarButton}"
+                                    Width="26" Height="26"
+                                    Focusable="False"
+                                    Content="{Binding FullScreenHudToggleIconKey, Converter={StaticResource UiIconGeometry}}"
+                                    Foreground="{DynamicResource Text.Secondary}"
+                                    Command="{Binding ToggleFullScreenHudCommand}"
+                                    ToolTip="{Binding FullScreenHudToggleToolTip}"
+                                    AutomationProperties.Name="显示或隐藏全屏实时参数" />
+                        </StackPanel>
                     </StackPanel>
 
                     <Border Width="1" Height="16" Margin="4,0"
                             Background="{DynamicResource Stroke.Default}" />
+
+                    <!-- 统一高速画面全屏调节区（Windows & Mac 全功能：画质 / 缩放 / 声音图标 / 游戏鼠标图标 / Ctrl→⌘ / 更多） -->
+                    <StackPanel x:Name="StreamToolsPill" Orientation="Horizontal" Visibility="Collapsed">
+                        <Button Style="{StaticResource Session.BarButton}"
+                                Width="Auto"
+                                Padding="7,0"
+                                Focusable="False"
+                                ToolTip="切换高速画面画质（自动记住本设备默认画质）"
+                                Click="OnPillStreamQualityClick">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.Quality}" Width="13.5" Height="13.5" Margin="0,0,4,0" Fill="{DynamicResource Text.Secondary}" VerticalAlignment="Center" />
+                                <TextBlock Text="{Binding FastStreamQualityShortLabel}"
+                                           FontFamily="{StaticResource UiFont}"
+                                           FontSize="11.5"
+                                           Foreground="{DynamicResource Text.Primary}"
+                                           VerticalAlignment="Center" />
+                                <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.ChevronDown}" Width="9" Height="9" Margin="3,1,0,0" Fill="{DynamicResource Text.Secondary}" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button Style="{StaticResource Session.BarButton}"
+                                Width="Auto"
+                                Padding="7,0"
+                                Focusable="False"
+                                ToolTip="切换画面缩放模式（1:1 原始 / 等比适应 / 拉伸铺满）"
+                                Click="OnPillStreamScaleClick">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.Scale}" Width="13.5" Height="13.5" Margin="0,0,4,0" Fill="{DynamicResource Text.Secondary}" VerticalAlignment="Center" />
+                                <TextBlock Text="{Binding VncScalingShortLabel}"
+                                           FontFamily="{StaticResource UiFont}"
+                                           FontSize="11.5"
+                                           Foreground="{DynamicResource Text.Primary}"
+                                           VerticalAlignment="Center" />
+                                <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.ChevronDown}" Width="9" Height="9" Margin="3,1,0,0" Fill="{DynamicResource Text.Secondary}" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button Style="{StaticResource Session.BarButton}"
+                                Focusable="False"
+                                Content="{Binding StreamAudioIconKey, Converter={StaticResource UiIconGeometry}}"
+                                Foreground="{Binding StreamAudioBrushKey, Converter={StaticResource KeyToBrush}}"
+                                Command="{Binding ToggleStreamAudioCommand}"
+                                ToolTip="{Binding StreamAudioToolTip}"
+                                AutomationProperties.Name="切换远端声音" />
+                        <Button Style="{StaticResource Session.BarButton}"
+                                Focusable="False"
+                                Content="{StaticResource Ui.GameMouse}"
+                                Foreground="{Binding GameMouseBrushKey, Converter={StaticResource KeyToBrush}}"
+                                Command="{Binding ToggleGameMouseModeCommand}"
+                                ToolTip="{Binding GameMouseToolTip}"
+                                AutomationProperties.Name="切换游戏鼠标模式"
+                                Visibility="{Binding IsWinStream, Converter={StaticResource BoolToVisibility}}" />
+                        <Button Style="{StaticResource Session.BarButton}"
+                                Width="Auto"
+                                Padding="6,0"
+                                Focusable="False"
+                                Click="OnPillMacCtrlToCmdClick"
+                                ToolTip="将 Windows Ctrl 键映射为 Mac Command (⌘)"
+                                Visibility="{Binding IsMacStream, Converter={StaticResource BoolToVisibility}}">
+                            <TextBlock Text="Ctrl→⌘" FontFamily="{StaticResource UiFont}" FontSize="11" VerticalAlignment="Center">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground" Value="{DynamicResource Text.Tertiary}" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding MacCtrlToCmd}" Value="True">
+                                                <Setter Property="Foreground" Value="{DynamicResource Brand.Default}" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </Button>
+                        <Button Style="{StaticResource Session.BarButton}"
+                                Focusable="False"
+                                Content="{StaticResource Ui.More}"
+                                ToolTip="更多会话操作"
+                                Click="OnPillStreamMoreClick" />
+                    </StackPanel>
 
                     <StackPanel x:Name="RdpToolsPill" Orientation="Horizontal" Visibility="Collapsed">
                         <Button Style="{StaticResource Session.BarButton}"

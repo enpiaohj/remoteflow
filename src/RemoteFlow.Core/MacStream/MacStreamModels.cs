@@ -4,13 +4,13 @@ namespace RemoteFlow.Core.MacStream;
 public static class MacStreamProtocol
 {
     /// <summary>轻代理对外语义版本号（遵循 v0.1.0 起步规则）。</summary>
-    public const string AgentVersion = "0.1.0";
+    public const string AgentVersion = "0.2.0";
 
     /// <summary>
     /// 轻代理内置构建修订标识：每次修改 RemoteFlowMacAgent.swift 或图标后递增，
     /// 会话握手时与远端 Mac 轻代理回报的 agentBuild 比对，落后时在会话顶部提醒一键更新。
     /// </summary>
-    public const string CurrentAgentBuild = "0.1.0-r6";
+    public const string CurrentAgentBuild = "0.2.0-r15";
 }
 
 /// <summary>Mac 高速画面（H.264 硬件编码）画质与带宽档位。</summary>
@@ -32,11 +32,24 @@ public enum MacStreamQuality
 /// </summary>
 public sealed class MacStreamOptions
 {
+    /// <summary>表示用户显式选择「无（不关联）」Mac SSH 连接的哨兵值（与 null「自动匹配」区分，零迁移兼容云同步）。</summary>
+    public static readonly Guid UnlinkedSshId = Guid.Empty;
+
     /// <summary>是否默认启用 Mac 高速画面（H.264）。关闭或未部署时走标准 VNC。</summary>
     public bool Enabled { get; set; }
 
-    /// <summary>用于 SSH 控制面部署 / 检测 / 卸载轻代理的关联 SSH 连接 Id（可为空，连接本身不依赖它）。</summary>
+    /// <summary>
+    /// 用于 SSH 控制面部署 / 检测 / 卸载轻代理的关联 SSH 连接 Id：
+    /// <list type="bullet">
+    ///   <item><c>null</c>：按主机地址自动匹配同主机 SSH 连接；</item>
+    ///   <item><see cref="UnlinkedSshId"/>（<see cref="Guid.Empty"/>）：显式「无（不关联）」，仅在安装/维护代理时按需选择；</item>
+    ///   <item>具体连接 Guid：显式绑定该 SSH 连接。</item>
+    /// </list>
+    /// </summary>
     public Guid? LinkedSshProfileId { get; set; }
+
+    /// <summary>用户是否显式选择了「无（不关联）」Mac SSH 连接。</summary>
+    public bool IsSshExplicitlyUnlinked => LinkedSshProfileId == UnlinkedSshId;
 
     /// <summary>Mac 轻代理监听的 TLS TCP 端口（默认 15900，支持直连与 SSH 跳转主机转发）。</summary>
     public int StreamPort { get; set; } = 15900;
@@ -113,3 +126,26 @@ public sealed record MacStreamStats(
     bool ScreenRecordingGranted,
     bool AccessibilityGranted,
     double EncodeMs = 0);
+
+/// <summary>远端 Mac 的硬件锚定全球唯一设备身份信息（基于 IOPlatformUUID）。</summary>
+public sealed record MacStreamDeviceIdentity(
+    string ClientDeviceId,
+    string DeviceCode,
+    string HostName,
+    Guid? ServerDeviceId = null,
+    bool VerifiedOnline = false,
+    string? DiagnosticNote = null);
+
+/// <summary>推送至远端 Mac 轻代理的 P2P 跨网直连配置（经 SSH stdin umask 077 安全落盘，绝不记日志）。</summary>
+public sealed record MacStreamP2pDeployConfig(
+    string BaseUrl,
+    Guid UserId,
+    string AppId,
+    int KeyVersion,
+    string ClientDeviceId,
+    string RefreshToken,
+    string VmkBase64,
+    bool AllowMacStream = true,
+    bool AllowVnc = true,
+    bool AllowSsh = true,
+    string? CustomStunServers = null);

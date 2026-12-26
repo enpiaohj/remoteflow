@@ -923,6 +923,25 @@
                                     ToolTip="单击查看 Mac 高速画面连接质量与完整流遥测"
                                     Click="OnStatusBarMacTelemetryClick" />
                         </StackPanel>
+                        <!-- 当前激活为 Windows 高速画面会话时，在 24px 状态栏展示实时编码/帧率/延迟/FEC 遥测，单击弹出详情卡片 -->
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center"
+                                    Visibility="{Binding ActiveWinStreamTab, Converter={StaticResource NullToVisibility}}">
+                            <Border Width="1" Height="11" Margin="10,0" Background="{DynamicResource Stroke.Default}" VerticalAlignment="Center" />
+                            <Button Style="{StaticResource Text.StatLink}"
+                                    Content="{Binding ActiveWinStreamTab.WinStreamStatusBarSummary}"
+                                    FontFamily="{StaticResource MonoFont}"
+                                    FontSize="10.5"
+                                    AutomationProperties.Name="Windows 高速画面实时遥测"
+                                    ToolTip="单击查看 Windows 高速画面连接质量与完整流遥测"
+                                    Click="OnStatusBarWinStreamTelemetryClick" />
+                        </StackPanel>
+                        <!-- 直连设备上下线实时状态提示（12 秒后自动隐去） -->
+                        <StackPanel x:Name="P2pPresenceStatusBlock" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed">
+                            <Border Width="1" Height="11" Margin="10,0" Background="{DynamicResource Stroke.Default}" VerticalAlignment="Center" />
+                            <Ellipse x:Name="P2pPresenceStatusDot" Width="6" Height="6" Margin="0,0,5,0" VerticalAlignment="Center" />
+                            <TextBlock x:Name="P2pPresenceStatusText" FontSize="11" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource Text.Secondary}" />
+                        </StackPanel>
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                         <!-- 连接工作台分页：放在状态栏右侧，不占列表区域。仅在连接工作台（非会话模式）且开启分页、有数据时显示。 -->
@@ -1180,6 +1199,29 @@
                     </Grid>
                 </Border>
             </Popup>
+
+            <!-- 直连设备上下线非打扰浮层提示（右下角状态栏上方，4.5 秒后自动隐去，全屏时自动隐藏） -->
+            <Border x:Name="P2pPresenceToast"
+                    Grid.RowSpan="3"
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Bottom"
+                    Margin="0,0,18,34"
+                    Padding="12,8"
+                    CornerRadius="10"
+                    BorderThickness="1"
+                    Background="{DynamicResource Bg.Popup}"
+                    BorderBrush="{DynamicResource Stroke.Default}"
+                    IsHitTestVisible="False"
+                    Visibility="Collapsed">
+                <Border.Effect>
+                    <DropShadowEffect BlurRadius="14" ShadowDepth="2" Opacity="0.22" Color="#000000" />
+                </Border.Effect>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Ellipse x:Name="P2pPresenceToastDot" Width="8" Height="8" Margin="0,0,8,0" VerticalAlignment="Center" />
+                    <TextBlock x:Name="P2pPresenceToastText" FontSize="12.5" FontWeight="Medium"
+                               Foreground="{DynamicResource Text.Primary}" VerticalAlignment="Center" />
+                </StackPanel>
+            </Border>
         </Grid>
     </Border>
 </Window>

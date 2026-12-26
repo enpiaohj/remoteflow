@@ -71,7 +71,32 @@
                 <TextBlock Grid.Column="1" Text="{Binding Name}" FontSize="13" Margin="10,0,0,0"
                            Foreground="{DynamicResource Text.Primary}" VerticalAlignment="Center"
                            TextTrimming="CharacterEllipsis" />
-                <Border Grid.Column="2" VerticalAlignment="Center" Margin="8,0,0,0">
+                <Grid Grid.Column="2" VerticalAlignment="Center" Margin="8,0,0,0">
+                    <!-- Fluent 2 InfoBadge：直连设备有在线对端时展示绿点在线徽章，一眼感知在线数 -->
+                    <Border CornerRadius="9" Padding="6,1" VerticalAlignment="Center">
+                        <Border.Style>
+                            <Style TargetType="Border">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                                <Setter Property="Background" Value="Transparent" />
+                                <Style.Triggers>
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding FilterValue}" Value="Direct" />
+                                            <Condition Binding="{Binding DataContext.HasDirectOnlineDevices, RelativeSource={RelativeSource AncestorType=ListBox}}" Value="True" />
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter Property="Visibility" Value="Visible" />
+                                        <Setter Property="Background" Value="{DynamicResource Bg.Subtle}" />
+                                    </MultiDataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Border.Style>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Ellipse Width="6" Height="6" Fill="{DynamicResource Status.Success}" Margin="0,0,4,0" VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding DataContext.DirectOnlineCount, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                                       FontSize="11" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource Status.Success}" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Border>
                     <TextBlock HorizontalAlignment="Right">
                         <TextBlock.Style>
                             <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Label}">
@@ -83,11 +108,21 @@
                                     <DataTrigger Binding="{Binding FilterValue}" Value="Recent">
                                         <Setter Property="Text" Value="{Binding DataContext.RecentCount, RelativeSource={RelativeSource AncestorType=ListBox}}" />
                                     </DataTrigger>
+                                    <DataTrigger Binding="{Binding FilterValue}" Value="Direct">
+                                        <Setter Property="Text" Value="{Binding DataContext.DirectCount, RelativeSource={RelativeSource AncestorType=ListBox}}" />
+                                    </DataTrigger>
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding FilterValue}" Value="Direct" />
+                                            <Condition Binding="{Binding DataContext.HasDirectOnlineDevices, RelativeSource={RelativeSource AncestorType=ListBox}}" Value="True" />
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </MultiDataTrigger>
                                 </Style.Triggers>
                             </Style>
                         </TextBlock.Style>
                     </TextBlock>
-                </Border>
+                </Grid>
             </Grid>
         </DataTemplate>
 

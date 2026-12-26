@@ -35,6 +35,16 @@ public sealed class SessionViewFactory(
     {
         RdpSession rdp => new RdpSessionView(rdp, tab, loggerFactory.CreateLogger<RdpSessionView>()),
 
+        WinStreamSession winStream => new WinStreamSessionView(
+            winStream,
+            tab,
+            loggerFactory.CreateLogger<WinStreamSessionView>(),
+            openStandardRdpFallback: profile =>
+            {
+                if (System.Windows.Application.Current?.MainWindow?.DataContext is MainViewModel main)
+                    main.ConnectionsPage.OpenStandardRdpForProfile(profile);
+            }),
+
         // SSH 与 PowerShell 远程都是字节流终端，共用一个视图。
         ITerminalSession terminal => new TerminalSessionView(
             terminal, tab, settings, theme, dialogs, loggerFactory.CreateLogger<TerminalSessionView>(), settingsStore),

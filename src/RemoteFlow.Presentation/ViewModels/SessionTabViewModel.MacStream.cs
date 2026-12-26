@@ -15,13 +15,22 @@ public sealed partial class SessionTabViewModel
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(MacQualityLabel))]
+    [NotifyPropertyChangedFor(nameof(MacQualityShortLabel))]
+    [NotifyPropertyChangedFor(nameof(FastStreamQualityShortLabel))]
     private MacStreamQuality _macQuality = MacStreamQuality.Balanced;
 
     public string MacQualityLabel => MacQuality switch
     {
-        MacStreamQuality.Smooth => "标清流畅",
+        MacStreamQuality.Smooth => "流畅优先",
         MacStreamQuality.Retina => "超清原画",
         _ => "高清均衡",
+    };
+
+    public string MacQualityShortLabel => MacQuality switch
+    {
+        MacStreamQuality.Smooth => "流畅",
+        MacStreamQuality.Retina => "超清",
+        _ => "高清",
     };
 
     [ObservableProperty]
@@ -62,8 +71,14 @@ public sealed partial class SessionTabViewModel
 
     public event Action<bool>? MacCtrlToCmdChanged;
     public event Action<string, int>? MacShortcutRequested;
+    public event Action? MacRefreshFrameRequested;
     public event Action? MacRestartAgentRequested;
     public event Action? MacOpenStandardVncRequested;
+
+    /// <summary>最近一次 Mac 高速画面实时链路遥测，供连接质量详情 Flyout 直接展示真实链路延迟。</summary>
+    public int? MacLastRttMs { get; private set; }
+    public double? MacLastJitterMs { get; private set; }
+    public DateTime? MacLastTelemetryAt { get; private set; }
 
     partial void OnMacCtrlToCmdChanged(bool value) => MacCtrlToCmdChanged?.Invoke(value);
 
@@ -72,7 +87,7 @@ public sealed partial class SessionTabViewModel
     {
         if (!IsMacStream) return;
         MacQuality = Session.Profile.Vnc.MacStream.Quality;
-        MacTitleToolTip = $"{Profile.Name} · {Profile.Host}（单击查看连接质量与流遥测）";
+        MacTitleToolTip = $"{Title} · {TargetAddressDisplay}（单击查看连接质量与流遥测）";
     }
 
     /// <summary>切换 Mac 高速画面画质档位（标题栏 / 全屏药丸 / 标签右键菜单共用）。</summary>
@@ -82,11 +97,19 @@ public sealed partial class SessionTabViewModel
         MacQuality = quality;
         Session.Profile.Vnc.MacStream.Quality = quality;
         _ = ctrl.SetQualityAsync(quality);
+        StreamQualityPersisted?.Invoke(Session.Profile, quality.ToString());
     }
 
     public void ToggleMacCtrlToCmd() => MacCtrlToCmd = !MacCtrlToCmd;
 
     public void SendMacShortcut(string code, int mods) => MacShortcutRequested?.Invoke(code, mods);
+
+    public void RequestMacRefreshFrame()
+    {
+        if (Session is IMacStreamSessionControl ctrl)
+            _ = ctrl.RequestKeyframeAsync(force: true);
+        MacRefreshFrameRequested?.Invoke();
+    }
 
     public void RequestMacRestartAgent() => MacRestartAgentRequested?.Invoke();
 
@@ -114,15 +137,21 @@ public sealed partial class SessionTabViewModel
         if (!IsMacStream) return;
 
         var isUdp = string.Equals(transportMode, "内网 UDP", StringComparison.Ordinal);
+        var isP2p = transportMode.StartsWith("P2P", StringComparison.OrdinalIgnoreCase);
         MacTransportMode = transportMode;
-        MacTransportBrushKey = isUdp ? "Status.Success" : "Text.Secondary";
+        MacTransportBrushKey = ResolveLatencyBrushKey(rttMs, isUdp || isP2p);
+        FastStreamLatencyBrushKey = MacTransportBrushKey;
 
-        var shortTransport = isUdp ? "UDP" : transportMode;
+        var shortTransport = isUdp ? "内网 UDP" : transportMode;
         MacTitleBadgeText = rttMs > 0 ? $"{shortTransport} {rttMs}ms" : shortTransport;
 
         var codecLabel = isHevc ? "HEVC" : "H.264";
         var decMode = isHardwareDecode ? "硬解" : "软解";
         MacCodecSummary = $"{codecLabel} {decMode} · {rendererName}";
+        FullScreenHudRttText = rttMs > 0 ? $"{rttMs}ms" : "--ms";
+        FullScreenHudFpsText = fps > 0 ? $"{fps} FPS" : "-- FPS";
+        FullScreenHudBitrateText = bitrateKbps > 0 ? $"{(bitrateKbps / 1000.0).ToString("0.0", CultureInfo.InvariantCulture)}M" : "--";
+        FullScreenHudCodecText = codecLabel;
 
         var hasVideo = width > 0 && height > 0;
         MacResolutionFpsText = hasVideo ? $"{width}×{height} · {fps} FPS" : "--";
@@ -156,7 +185,12 @@ public sealed partial class SessionTabViewModel
         if (bitrateKbps > 0) summaryParts.Add($"{mbps} Mbps");
         if (droppedFrames > 0) summaryParts.Add($"丢帧 {droppedFrames}");
 
+        var prevRtt = MacLastRttMs;
+        MacLastRttMs = rttMs;
+        MacLastJitterMs = prevRtt is { } p ? Math.Abs(rttMs - p) : 0;
+        MacLastTelemetryAt = DateTime.Now;
         MacStatusBarSummary = string.Join(" · ", summaryParts);
-        MacTitleToolTip = $"{Profile.Name} · {Profile.Host}\n{MacStatusBarSummary}\n单击查看连接质量与流遥测";
+        MacTitleToolTip = $"{Title} · {TargetAddressDisplay}\n{MacStatusBarSummary}\n单击查看连接质量与流遥测";
+        Quality.RefreshFromP2pTelemetryIfApplicable();
     }
 }

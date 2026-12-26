@@ -5,12 +5,14 @@ using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Shapes;
+using System.Windows.Threading;
 using Microsoft.Extensions.Logging;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 using RemoteFlow.App.Services;
 using RemoteFlow.Core.MacStream;
 using RemoteFlow.Core.Models;
+using RemoteFlow.P2p;
 using RemoteFlow.Presentation.Services;
 using RemoteFlow.Presentation.ViewModels;
 using RemoteFlow.Protocol.Vnc;
@@ -39,10 +41,19 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
     private readonly Border _updateBanner;
     private readonly TextBlock _updateText;
     private readonly Button _updateNowBtn;
+    private readonly Border _toastPill;
+    private readonly TextBlock _toastText;
+    private readonly DispatcherTimer _toastTimer;
+    private readonly DispatcherTimer _clipboardTimer;
+    private readonly StreamClipboardSyncTracker _clipboardSync = new();
+    private readonly WaveOutAudioPlayer _audioPlayer = new();
+    private readonly short[] _audioDecodePcm = new short[WinStreamAudioCodec.FrameInterleavedShorts];
     private readonly TaskCompletionSource<(bool SupportsHevc, int ViewportW, int ViewportH)> _playerReadyTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private bool _connectStarted;
     private bool _playerReady;
+    private bool _playerStarted;
+    private bool _firstFrameSeen;
     private bool _holdsSharedEnvironment;
     private bool _disposed;
     private bool _updatingAgent;
@@ -74,6 +85,7 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
         _webView = new WebView2
         {
             DefaultBackgroundColor = System.Drawing.Color.FromArgb(12, 13, 16),
+            Visibility = Visibility.Hidden,
         };
 
         // ── 缺少 macOS TCC 权限时的按需引导条（权限完整时完全隐藏） ──
@@ -257,12 +269,43 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
         _updateBanner.SetResourceReference(Border.BorderBrushProperty, "Brand.Default");
         dismissUpdateBtn.Click += (_, _) => _updateBanner.Visibility = Visibility.Collapsed;
 
+        _toastText = new TextBlock
+        {
+            FontSize = 12,
+            Foreground = Brushes.White,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        _toastPill = new Border
+        {
+            Background = new SolidColorBrush(Color.FromArgb(215, 24, 27, 34)),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(90, 255, 255, 255)),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(16),
+            Padding = new Thickness(14, 6, 14, 6),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 14, 0, 0),
+            IsHitTestVisible = false,
+            Visibility = Visibility.Collapsed,
+            Child = _toastText,
+        };
+        _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.5) };
+        _toastTimer.Tick += (_, _) =>
+        {
+            _toastTimer.Stop();
+            _toastPill.Visibility = Visibility.Collapsed;
+        };
+
+        var videoArea = new Grid();
+        videoArea.Children.Add(_webView);
+        videoArea.Children.Add(_toastPill);
+
         var dock = new DockPanel();
         DockPanel.SetDock(_permBanner, Dock.Top);
         DockPanel.SetDock(_updateBanner, Dock.Top);
         dock.Children.Add(_permBanner);
         dock.Children.Add(_updateBanner);
-        dock.Children.Add(_webView);
+        dock.Children.Add(videoArea);
 
         Content = dock;
         HorizontalAlignment = HorizontalAlignment.Stretch;
@@ -270,22 +313,65 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
         VerticalContentAlignment = VerticalAlignment.Stretch;
 
+        _clipboardTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(900) };
+        _clipboardTimer.Tick += (_, _) => TryPushLocalClipboard();
+        _clipboardTimer.Start();
+
         _session.StatsUpdated += OnStatsUpdated;
         _session.PermissionsUpdated += OnPermissionsUpdated;
         _session.ClipboardTextReceived += OnClipboardReceived;
+        _session.ClipboardImageReceived += OnClipboardImageReceived;
+        _session.FileTransferNoticeReceived += OnFileTransferNoticeReceived;
+        _session.AudioPacketReceived += OnAudioPacketReceived;
         _session.CursorShapeReceived += OnCursorShapeReceived;
         _session.TransportUpdated += OnTransportUpdated;
         _session.VideoSizeUpdated += OnVideoSizeUpdated;
         _session.AgentUpdateAvailable += OnAgentUpdateAvailable;
         _session.NoticeRaised += OnNoticeRaised;
+        _session.PatchMessageReceived += OnPatchMessageReceived;
+        _session.StateChanged += OnMacSessionStateChanged;
+        _audioPlayer.SetMuted(_viewModel.IsStreamAudioMuted);
+        UpdateHostVisibility(_session.State);
 
         _viewModel.ActionRequested += OnActionRequested;
         _viewModel.MacCtrlToCmdChanged += OnMacCtrlToCmdChanged;
         _viewModel.MacShortcutRequested += OnMacShortcutRequested;
         _viewModel.MacRestartAgentRequested += OnMacRestartAgentRequested;
         _viewModel.MacOpenStandardVncRequested += OnMacOpenStandardVncRequested;
+        _viewModel.StreamAudioMuteChanged += OnStreamAudioMuteChanged;
+        _webView.GotFocus += OnWebViewGotFocus;
         Loaded += OnLoaded;
+        IsVisibleChanged += OnIsVisibleChanged;
     }
+
+    private void OnIsVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (e.NewValue is true && _firstFrameSeen && !_disposed)
+        {
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input, () =>
+            {
+                if (!_disposed && IsVisible) _webView.Focus();
+            });
+        }
+    }
+
+    private void UpdateHostVisibility(ConnectionState state)
+    {
+        var visibility = state is ConnectionState.Idle or ConnectionState.Connecting ? Visibility.Hidden : Visibility.Visible;
+        if (_webView.Visibility != visibility)
+        {
+            _webView.Visibility = visibility;
+        }
+    }
+
+    private void OnMacSessionStateChanged(object? sender, Core.Sessions.SessionStateChangedEventArgs e)
+        => Dispatcher.BeginInvoke(() =>
+        {
+            if (_disposed) return;
+            UpdateHostVisibility(e.NewState);
+            if (e.NewState == ConnectionState.Connected && _playerReady)
+                StartWebPlayer();
+        });
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
@@ -399,6 +485,35 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
                         _ = _session.SetViewportLimitAsync(limW, limH);
                     }
                     break;
+                case "dropFiles":
+                    if (_session.Profile.Vnc.ViewOnly)
+                    {
+                        ShowToast("仅查看模式不允许向远端传输文件");
+                        break;
+                    }
+                    var paths = new List<string>();
+                    if (e.AdditionalObjects is { Count: > 0 } objs)
+                    {
+                        foreach (var obj in objs)
+                        {
+                            if (obj is CoreWebView2File f && !string.IsNullOrWhiteSpace(f.Path) && File.Exists(f.Path))
+                                paths.Add(f.Path);
+                        }
+                    }
+                    if (paths.Count > 0)
+                    {
+                        ShowToast(paths.Count == 1 ? $"正在发送到 Mac 桌面：{System.IO.Path.GetFileName(paths[0])}" : $"正在发送 {paths.Count} 个文件到 Mac 桌面…");
+                        _ = Task.Run(async () =>
+                        {
+                            foreach (var p in paths)
+                            {
+                                if (_disposed) break;
+                                await _session.SendFileToRemoteDesktopAsync(p, progress =>
+                                    Dispatcher.BeginInvoke(() => { if (!_disposed) ShowToast(progress); })).ConfigureAwait(false);
+                            }
+                        });
+                    }
+                    break;
                 case "ctrl":
                     if (root.TryGetProperty("data", out var dataEl))
                         _ = _session.SendControlJsonAsync(dataEl.GetRawText());
@@ -422,6 +537,11 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
                     Dispatcher.BeginInvoke(PushTelemetryToViewModel);
                     break;
                 case "firstFrame":
+                    _firstFrameSeen = true;
+                    if (IsVisible && !_disposed)
+                    {
+                        _webView.Focus();
+                    }
                     _logger.LogInformation(
                         "MacStream 首帧：{W}×{H} (coded={CodedW}×{CodedH}, expected={ExpW}×{ExpH}, codec={Codec}) scale={Scale} stage={SW}×{SH} canvas={CW}×{CH} dpr={Dpr} renderer={Renderer}",
                         root.TryGetProperty("width", out var fwEl) ? fwEl.GetInt32() : 0,
@@ -492,7 +612,8 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
 
     private void StartWebPlayer()
     {
-        if (_disposed || _webView.CoreWebView2 is null) return;
+        if (_playerStarted || _disposed || _webView.CoreWebView2 is null) return;
+        _playerStarted = true;
         var scale = MapScaleMode(_viewModel.VncScale);
         PostToWeb(new
         {
@@ -500,6 +621,7 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
             wsUrl = _session.BridgeWebSocketUrl,
             viewOnly = _session.Profile.Vnc.ViewOnly,
             ctrlToCmd = _viewModel.MacCtrlToCmd,
+            physicalOriginal = true,
             scaleMode = scale,
             expectedWidth = _session.PixelWidth,
             expectedHeight = _session.PixelHeight,
@@ -615,19 +737,79 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
         Dispatcher.BeginInvoke(() => PostToWeb(new { type = "cursor", b64, hx, hy }));
     }
 
+    private void ShowToast(string message)
+    {
+        if (_disposed) return;
+        _toastText.Text = message;
+        _toastPill.Visibility = Visibility.Visible;
+        _toastTimer.Stop();
+        _toastTimer.Start();
+    }
+
+    private void OnWebViewGotFocus(object sender, RoutedEventArgs e) => TryPushLocalClipboard();
+
+    private void TryPushLocalClipboard()
+    {
+        if (_disposed || !IsVisible || _session.State != ConnectionState.Connected
+            || _session.Profile.Vnc.ViewOnly || !_session.Profile.Vnc.ClipboardFromLocal)
+            return;
+        var (text, png) = _clipboardSync.TryTakeLocalUpdate();
+        if (!string.IsNullOrEmpty(text))
+            _ = _session.SendClipboardTextAsync(text);
+        else if (png is { Length: > 0 })
+            _ = _session.SendClipboardImagePngAsync(png);
+    }
+
     private void OnClipboardReceived(string text)
     {
         if (_disposed) return;
         Dispatcher.BeginInvoke(() =>
         {
-            try { ClipboardText.TryCopy(text); } catch { }
+            if (!_disposed) _clipboardSync.ApplyRemoteText(text);
         });
+    }
+
+    private void OnClipboardImageReceived(byte[] png)
+    {
+        if (_disposed) return;
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (!_disposed) _clipboardSync.ApplyRemoteImagePng(png);
+        });
+    }
+
+    private void OnFileTransferNoticeReceived(string message)
+    {
+        if (_disposed) return;
+        Dispatcher.BeginInvoke(() => ShowToast(message));
+    }
+
+    private void OnStreamAudioMuteChanged(bool muted) => _audioPlayer.SetMuted(muted);
+
+    private void OnAudioPacketReceived(ReadOnlyMemory<byte> packet)
+    {
+        if (_disposed || _audioPlayer.IsMuted) return;
+        if (WinStreamAudioCodec.TryDecodeStereoFrame(packet.Span, _audioDecodePcm, out _, out _))
+        {
+            _audioPlayer.EnqueuePcm(_audioDecodePcm);
+        }
     }
 
     private void OnNoticeRaised(string message)
     {
         if (_disposed) return;
         _logger.LogInformation("MacStream 远端通知：{Message}", message);
+    }
+
+    private void OnPatchMessageReceived(string rawJson)
+    {
+        if (_disposed || string.IsNullOrEmpty(rawJson)) return;
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_disposed || _webView.CoreWebView2 is null) return;
+            try { _webView.CoreWebView2.PostWebMessageAsJson(rawJson); }
+            catch { }
+        });
     }
 
     private static string MapScaleMode(VncScaleMode mode) => mode switch
@@ -682,19 +864,30 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _toastTimer.Stop();
+        _clipboardTimer.Stop();
+        _audioPlayer.Dispose();
+        _webView.GotFocus -= OnWebViewGotFocus;
         _session.StatsUpdated -= OnStatsUpdated;
         _session.PermissionsUpdated -= OnPermissionsUpdated;
         _session.ClipboardTextReceived -= OnClipboardReceived;
+        _session.ClipboardImageReceived -= OnClipboardImageReceived;
+        _session.FileTransferNoticeReceived -= OnFileTransferNoticeReceived;
+        _session.AudioPacketReceived -= OnAudioPacketReceived;
         _session.CursorShapeReceived -= OnCursorShapeReceived;
         _session.TransportUpdated -= OnTransportUpdated;
         _session.VideoSizeUpdated -= OnVideoSizeUpdated;
         _session.AgentUpdateAvailable -= OnAgentUpdateAvailable;
         _session.NoticeRaised -= OnNoticeRaised;
+        _session.PatchMessageReceived -= OnPatchMessageReceived;
+        _session.StateChanged -= OnMacSessionStateChanged;
         _viewModel.ActionRequested -= OnActionRequested;
         _viewModel.MacCtrlToCmdChanged -= OnMacCtrlToCmdChanged;
         _viewModel.MacShortcutRequested -= OnMacShortcutRequested;
         _viewModel.MacRestartAgentRequested -= OnMacRestartAgentRequested;
         _viewModel.MacOpenStandardVncRequested -= OnMacOpenStandardVncRequested;
+        _viewModel.StreamAudioMuteChanged -= OnStreamAudioMuteChanged;
+        IsVisibleChanged -= OnIsVisibleChanged;
         PostToWeb(new { type = "stop" });
         try { _webView.Dispose(); } catch { }
         ReleaseSharedEnvironment();

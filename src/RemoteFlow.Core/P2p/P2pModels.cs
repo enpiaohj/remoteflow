@@ -104,7 +104,8 @@ public sealed record P2pSignalPayload(
     P2pNatType NatType,
     IReadOnlyList<P2pCandidate> Candidates,
     int? BirthdayBasePort = null,
-    P2pRelayOffer? Relay = null);
+    P2pRelayOffer? Relay = null,
+    int? PortStride = null);
 
 /// <summary>双路 STUN 探测的结果。</summary>
 public sealed record P2pStunResult(
@@ -147,8 +148,20 @@ public sealed class P2pSettings
     /// <summary>被控模式服务白名单：允许直连本机 Mac 高速画面轻代理（127.0.0.1:15900）。</summary>
     public bool AllowMacStream { get; set; } = true;
 
+    /// <summary>被控模式服务白名单：允许通过 Windows 高速画面（DXGI 硬编 + 游戏鼠标模式）直连本机。</summary>
+    public bool AllowWinStream { get; set; } = true;
+
     /// <summary>可选自定义 STUN 服务器列表（逗号或分号分隔，形如 host:port；留空使用内置多路 STUN）。</summary>
     public string CustomStunServers { get; set; } = string.Empty;
+
+    /// <summary>用户主动在设置里卸载过锁屏与系统弹窗支持服务时置 true，之后启动不再自动弹窗重装。</summary>
+    public bool SkipAutoInstallHostService { get; set; }
+
+    /// <summary>
+    /// 被控端以管理员权限运行（通过免 UAC 计划任务启动）。开启后输入注入不再被 Windows UIPI 拦截，
+    /// 可正常操控以管理员身份运行的游戏 / 启动器 / 任务管理器。仅 Windows 有效。
+    /// </summary>
+    public bool RunElevated { get; set; }
 
     /// <summary>用户自有中继配置（BYO Relay，绝不经 appscloud.cn 中继流量）。</summary>
     public P2pRelayConfig Relay { get; set; } = new();
@@ -156,6 +169,7 @@ public sealed class P2pSettings
     public IReadOnlyList<string> GetAllowedServices(bool isMacOs)
     {
         var list = new List<string>();
+        if (!isMacOs && AllowWinStream) list.Add(P2pServiceWhitelist.WinStream);
         if (!isMacOs && AllowRdp) list.Add(P2pServiceWhitelist.Rdp);
         if (AllowSsh) list.Add(P2pServiceWhitelist.Ssh);
         if (AllowVnc) list.Add(P2pServiceWhitelist.Vnc);
@@ -170,7 +184,9 @@ public sealed class P2pSettings
         AllowSsh = AllowSsh,
         AllowVnc = AllowVnc,
         AllowMacStream = AllowMacStream,
+        AllowWinStream = AllowWinStream,
         CustomStunServers = CustomStunServers,
+        RunElevated = RunElevated,
         Relay = (Relay ?? new P2pRelayConfig()).Clone(),
     };
 }

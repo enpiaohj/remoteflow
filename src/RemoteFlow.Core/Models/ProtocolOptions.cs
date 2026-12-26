@@ -64,6 +64,15 @@ public sealed class RdpOptions
     /// <summary>网关单独使用的凭据；null 表示与远程计算机使用同一组凭据。</summary>
     public Guid? GatewayCredentialId { get; set; }
 
+    /// <summary>
+    /// 经 P2P 直连时默认使用 Windows 高速画面（DXGI 硬件编码 + 60 FPS + 游戏鼠标，免输密码）；
+    /// 开启后在连接列表双击该连接直接进入高速画面（与 Mac 高速画面体验一致），仍可右键随时切回标准 RDP。
+    /// </summary>
+    public bool PreferWinStream { get; set; }
+
+    /// <summary>Windows 高速画面（WinStream）记住的默认画质档位，下次连接自动恢复。</summary>
+    public WinStream.WinStreamQuality WinStreamQuality { get; set; } = WinStream.WinStreamQuality.Balanced;
+
     /// <summary>本次连接是否经 RD 网关。</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public bool UsesGateway => GatewayUsage != RdGatewayUsage.None && !string.IsNullOrWhiteSpace(GatewayHost);

@@ -7,6 +7,8 @@ let gl = null;
 let glProgram = null;
 let glTex = null;
 let glVao = null;
+let glTexelSizeLoc = null;
+let glSharpnessLoc = null;
 let ctx2d = null;
 let rendererName = '2D';
 
@@ -65,10 +67,30 @@ async function initRenderer(offscreen) {
       const fsSrc = `#version 300 es
         precision mediump float;
         uniform sampler2D uTex;
+        uniform vec2 uTexelSize;
+        uniform float uSharpness;
         in vec2 vUv;
         out vec4 fragColor;
         void main() {
-          fragColor = texture(uTex, vUv);
+          vec3 c = texture(uTex, vUv).rgb;
+          if (uSharpness <= 0.001) {
+            fragColor = vec4(c, 1.0);
+            return;
+          }
+          // 轻量级单通道对比度自适应锐化（CAS 简化版）：零 CPU 开销增强文字与 UI 边缘锐度，抑制振铃效应。
+          vec3 n = texture(uTex, vUv + vec2(0.0, -uTexelSize.y)).rgb;
+          vec3 s = texture(uTex, vUv + vec2(0.0,  uTexelSize.y)).rgb;
+          vec3 e = texture(uTex, vUv + vec2( uTexelSize.x, 0.0)).rgb;
+          vec3 w = texture(uTex, vUv + vec2(-uTexelSize.x, 0.0)).rgb;
+          vec3 mn = min(min(n, s), min(e, w));
+          vec3 mx = max(max(n, s), max(e, w));
+          vec3 minC = min(c, mn);
+          vec3 maxC = max(c, mx);
+          vec3 amp = clamp(min(minC, 1.0 - maxC) / max(maxC, vec3(0.0001)), 0.0, 1.0);
+          float peak = -1.0 / mix(8.0, 5.0, uSharpness);
+          vec3 wt = sqrt(amp) * peak;
+          vec3 outRgb = clamp((c + (n + s + e + w) * wt) / (1.0 + 4.0 * wt), 0.0, 1.0);
+          fragColor = vec4(outRgb, 1.0);
         }`;
       const vs = context.createShader(context.VERTEX_SHADER);
       context.shaderSource(vs, vsSrc);
@@ -93,6 +115,8 @@ async function initRenderer(offscreen) {
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
         gl.useProgram(glProgram);
+        glTexelSizeLoc = gl.getUniformLocation(glProgram, 'uTexelSize');
+        glSharpnessLoc = gl.getUniformLocation(glProgram, 'uSharpness');
         rendererName = 'WebGL2';
         return;
       }
@@ -131,9 +155,12 @@ function syncCanvasBackingSize(fw, fh) {
     lastVideoH = fh;
     self.postMessage({ type: 'size', width: fw, height: fh });
   }
-  // 保持离屏缓冲与解码视频原始分辨率 1:1（例如 2880×1800 Retina），让 GPU/DWM 做高质量超采样缩放到窗口，文字最锐利。
-  const targetW = fw > 0 ? fw : canvas.width;
-  const targetH = fh > 0 ? fh : canvas.height;
+  // 缩小显示（例如 fit 模式 2558×1288 → 2280×1148）时，让离屏画布直接匹配物理视口尺寸，
+  // 由 WebGL2 单次采样 + 自适应锐化直接输出到物理像素网格，避免先在源分辨率锐化后再被浏览器二次压糊。
+  // 1:1 或放大显示时保持原始视频分辨率（fw × fh）。
+  const useViewportGrid = fw > 0 && fh > 0 && viewportW > 0 && viewportH > 0 && (viewportW < fw || viewportH < fh);
+  const targetW = useViewportGrid ? viewportW : (fw > 0 ? fw : canvas.width);
+  const targetH = useViewportGrid ? viewportH : (fh > 0 ? fh : canvas.height);
   if (targetW > 0 && targetH > 0 && (canvas.width !== targetW || canvas.height !== targetH)) {
     canvas.width = targetW;
     canvas.height = targetH;
@@ -150,6 +177,13 @@ function drawVideoFrame(frame, fw, fh) {
   if (gl && glTex) {
     gl.viewport(0, 0, canvas.width, canvas.height);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, frame);
+    if (glTexelSizeLoc && glSharpnessLoc) {
+      gl.uniform2f(glTexelSizeLoc, 1.0 / Math.max(1, canvas.width), 1.0 / Math.max(1, canvas.height));
+      // 1:1 像素直出时不锐化（保留原像素），非 1:1 缩放时在输出像素网格施加 0.22 轻度自适应锐化，避免二次重采样发虚。
+      const isNativeScale = viewportW > 0 && viewportH > 0
+        && Math.abs(viewportW - fw) <= 2 && Math.abs(viewportH - fh) <= 2;
+      gl.uniform1f(glSharpnessLoc, isNativeScale ? 0.0 : 0.22);
+    }
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   } else if (ctx2d) {
     ctx2d.drawImage(frame, 0, 0, canvas.width, canvas.height);
@@ -494,15 +528,24 @@ async function initDecoder(isHevc, codecStr, codedW, codedH, preferHardware) {
   }
 }
 
+let lastWorkerIdrReqMs = 0;
+
+function requestIdrDebounced() {
+  const now = performance.now();
+  if (now - lastWorkerIdrReqMs < 300) return;
+  lastWorkerIdrReqMs = now;
+  self.postMessage({ type: 'requestIdr' });
+}
+
 function feedFrame(isKey, tsUs, payload) {
   if (!decoder || decoder.state !== 'configured') return;
   if (waitingForKey && !isKey) return;
   if (isKey) waitingForKey = false;
 
-  // 允许短时突发最多 6 帧在硬件解码队列中（RTX/集显硬解仅 1~2ms/帧），避免偶发 3 帧连发误触发 waitingForKey 丢帧卡顿。
-  if (!isKey && decoder.decodeQueueSize > 6) {
+  // 放宽突发硬解队列上限至 12 帧（避免 MX150/核显高速滚动短时波动误触发 waitingForKey 丢链卡顿）。
+  if (!isKey && decoder.decodeQueueSize > 12) {
     waitingForKey = true;
-    self.postMessage({ type: 'requestIdr' });
+    requestIdrDebounced();
     return;
   }
 
@@ -520,7 +563,7 @@ function feedFrame(isKey, tsUs, payload) {
     if (currentIsHevc && !hevcFallbackSent) {
       triggerHevcFallback('HEVC decode 异常：' + (err?.message || err));
     } else {
-      self.postMessage({ type: 'requestIdr' });
+      requestIdrDebounced();
     }
   }
 }
@@ -606,9 +649,8 @@ self.onmessage = async (ev) => {
     if (msg.width > 0 && msg.height > 0) {
       viewportW = msg.width | 0;
       viewportH = msg.height | 0;
-      if (lastVideoW > 0 && lastVideoH > 0) {
-        syncCanvasBackingSize(lastVideoW, lastVideoH);
-      }
+      // 绝不在此处修改 canvas.width/height：HTML5 修改画布物理尺寸会立即清空 WebGL2 帧缓冲导致黑屏/定格，
+      // 统一推迟到下一帧 drawVideoFrame 内原子切换尺寸并立即重绘。
     }
     return;
   }

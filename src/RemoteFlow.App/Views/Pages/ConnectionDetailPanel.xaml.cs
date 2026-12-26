@@ -70,12 +70,59 @@ public partial class ConnectionDetailPanel : UserControl
 
     private void CopyHost(ConnectionItemViewModel item)
     {
-        if (string.IsNullOrEmpty(item.Host))
+        if (string.IsNullOrEmpty(item.CopyableAddress))
         {
             return;
         }
 
-        ClipboardText.TryCopy(item.Host);
+        ClipboardText.TryCopy(item.CopyableAddress);
+    }
+
+    private void OnDirectHighSpeedSwitchPreviewClick(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is FrameworkElement { IsEnabled: true, DataContext: ConnectionItemViewModel item }
+            && DataContext is ConnectionsPageViewModel vm)
+        {
+            e.Handled = true;
+            _ = vm.TogglePreferWinStreamAsync(item);
+        }
+    }
+
+    private void OnDirectHighSpeedSwitchPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key is Key.Space or Key.Enter
+            && sender is FrameworkElement { IsEnabled: true, DataContext: ConnectionItemViewModel item }
+            && DataContext is ConnectionsPageViewModel vm)
+        {
+            e.Handled = true;
+            _ = vm.TogglePreferWinStreamAsync(item);
+        }
+    }
+
+    private void OnDirectFallbackRdpClick(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is ConnectionItemViewModel item
+            && DataContext is ConnectionsPageViewModel vm)
+        {
+            vm.OpenStandardRdpForItem(item);
+        }
+    }
+
+    private void OnDirectSaveTransientClick(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is ConnectionItemViewModel item
+            && DataContext is ConnectionsPageViewModel vm)
+        {
+            _ = vm.SaveTransientP2pItemAsync(item);
+        }
+    }
+
+    private void OnDirectDiagnosticsClick(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is ConnectionsPageViewModel vm)
+        {
+            vm.RequestOpenDirectDiagnostics();
+        }
     }
 
     /// <summary>「连接 ▾」：这台主机的其他打开方式（PowerShell / 文件传输）。有活动会话时另有
@@ -93,7 +140,10 @@ public partial class ConnectionDetailPanel : UserControl
         var menu = new ContextMenu();
         if (item.HasActiveSession)
         {
-            menu.Items.Add(new MenuItem { Header = "新建会话", Command = vm.NewSessionCommand, CommandParameter = item }.WithIcon("Ui.Add"));
+            if (!item.IsWindowsDirectConnection && !item.IsMacStreamEnabled)
+            {
+                menu.Items.Add(new MenuItem { Header = "新建会话", Command = vm.NewSessionCommand, CommandParameter = item }.WithIcon("Ui.Add"));
+            }
             menu.Items.Add(new MenuItem { Header = "重新连接", Command = vm.ReconnectItemCommand, CommandParameter = item }.WithIcon("Ui.Refresh"));
             menu.Items.Add(new MenuItem { Header = "断开连接", Command = vm.DisconnectItemCommand, CommandParameter = item }.WithIcon("Ui.Disconnected"));
             menu.Items.Add(new Separator());
@@ -103,26 +153,48 @@ public partial class ConnectionDetailPanel : UserControl
         {
             menu.Items.Add(entry);
         }
+        if (menu.Items.Count == 0)
+        {
+            var copy = new MenuItem { Header = item.IsP2pConnection ? "复制设备识别码" : "复制主机地址" }.WithIcon("Ui.Copy");
+            copy.Click += (_, _) => CopyHost(item);
+            menu.Items.Add(copy);
+        }
         menu.PlacementTarget = button;
         menu.Placement = PlacementMode.Bottom;
+        menu.HorizontalOffset = 0;
+        menu.VerticalOffset = 2;
         menu.IsOpen = true;
     }
 
-    /// <summary>「打开方式」菜单项：PowerShell（Windows 版上的远程桌面主机）与文件传输。</summary>
+    /// <summary>「打开方式」菜单项：Mac 标准 VNC 回退置顶，其次 PowerShell 与文件传输（Windows 点对点直连不显示无关项）。</summary>
     internal static IEnumerable<MenuItem> BuildOpenWithItems(ConnectionsPageViewModel vm, ConnectionItemViewModel item)
     {
-        if (vm.CanOpenPowerShell(item))
+        if (item.CanFallbackStandardVnc)
+        {
+            var vncItem = new MenuItem
+            {
+                Header = "以标准 VNC 连接（兼容锁屏）",
+                Command = vm.OpenStandardVncForRowCommand,
+                CommandParameter = item,
+            }.WithIcon("Ui.ProtocolVnc");
+            yield return vncItem;
+        }
+
+        if (vm.CanOpenPowerShell(item) && !item.IsTransientP2pPeer)
         {
             yield return new MenuItem { Header = "PowerShell 会话", Command = vm.OpenPowerShellCommand, CommandParameter = item }.WithIcon("Ui.ProtocolSsh");
         }
 
-        yield return new MenuItem
+        if (!item.IsTransientP2pPeer && !item.IsWindowsDirectConnection)
         {
-            Header = "文件传输…",
-            Command = vm.OpenFileTransferCommand,
-            CommandParameter = item,
-            ToolTip = item.FileTransferHint
-        }.WithIcon("Ui.FileTransfer");
+            yield return new MenuItem
+            {
+                Header = "文件传输…",
+                Command = vm.OpenFileTransferCommand,
+                CommandParameter = item,
+                ToolTip = item.FileTransferHint
+            }.WithIcon("Ui.FileTransfer");
+        }
     }
 
     /// <summary>「更多」菜单：名称行旁按钮之外的低频动作。复制地址、收藏旁边已有按钮，不再重复。</summary>
@@ -143,6 +215,8 @@ public partial class ConnectionDetailPanel : UserControl
         menu.Items.Add(delete);
         menu.PlacementTarget = button;
         menu.Placement = PlacementMode.Bottom;
+        menu.HorizontalOffset = 0;
+        menu.VerticalOffset = 2;
         menu.IsOpen = true;
     }
 

@@ -338,6 +338,21 @@
         </DrawingImage.Drawing>
     </DrawingImage>
 
+    <!-- 直连设备：专属青碧立体方块 + 居中双端直连闪电徽记（与「反向隧道」明确区分） -->
+    <DrawingImage x:Key="ResourceIcon.Direct">
+        <DrawingImage.Drawing>
+            <DrawingGroup>
+                <GeometryDrawing Brush="#26003A2E"><GeometryDrawing.Geometry><RectangleGeometry Rect="6,9,55,52" RadiusX="12" RadiusY="12" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="#FF109876"><GeometryDrawing.Geometry><RectangleGeometry Rect="3,5,55,52" RadiusX="12" RadiusY="12" /></GeometryDrawing.Geometry></GeometryDrawing>
+                <GeometryDrawing Brush="#40FFFFFF" Geometry="M15,9 H46 C51,9 54,12 54,17 V21 C38,16 20,18 7,28 V17 C7,12 10,9 15,9 Z" />
+                <!-- 居中亮白高速闪电（代表低延迟点对点高速直连） -->
+                <GeometryDrawing Brush="#FFFFFFFF" Geometry="M34,13 L18,34 H29 L26,49 L43,27 H32 Z" />
+                <!-- 右下角信号波点（点对点在线连通意象） -->
+                <GeometryDrawing Brush="#FFFFE08A"><GeometryDrawing.Geometry><EllipseGeometry Center="46,45" RadiusX="4.2" RadiusY="4.2" /></GeometryDrawing.Geometry></GeometryDrawing>
+            </DrawingGroup>
+        </DrawingImage.Drawing>
+    </DrawingImage>
+
     <!-- 反向隧道：青绿立体方块里的拱形隧道口与向外的箭头 -->
     <DrawingImage x:Key="ResourceIcon.Tunnel">
         <DrawingImage.Drawing>

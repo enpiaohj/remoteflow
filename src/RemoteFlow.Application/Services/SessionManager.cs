@@ -264,7 +264,7 @@ public sealed class SessionManager : IAsyncDisposable
         // 默认会话按协议选 Provider；其它种类按种类选。两条路径只在「由谁创建会话」上不同，
         // 凭据解析、历史记录、并发上限与生命周期完全一致。
         Func<SessionRequest, IRemoteSession> createSession;
-        if (kind is SessionKind.Default or SessionKind.StandardVnc)
+        if (kind is SessionKind.Default or SessionKind.StandardVnc or SessionKind.StandardRdp or SessionKind.MacStreamTunnel)
         {
             if (!_providers.TryGetValue(profile.Protocol, out var provider))
             {
@@ -312,8 +312,14 @@ public sealed class SessionManager : IAsyncDisposable
         }
 
         // 凭据在此刻才解析，且只在会话存续期间持有。
-        ResolvedCredential? credential = credentialOverride;
-        if (credential is null && profile.CredentialId is { } credentialId)
+        // Windows 高速画面（P2P 或 SSH 隧道）直接由端到端云端保险库鉴权，不依赖 Windows RDP 账户凭据。
+        var isWinStream = kind is SessionKind.WinStream or SessionKind.WinStreamTunnel;
+        ResolvedCredential? credential = isWinStream ? null : credentialOverride;
+        if (isWinStream)
+        {
+            credentialOverride?.Dispose();
+        }
+        else if (credential is null && profile.CredentialId is { } credentialId)
         {
             credential = await _credentials.ResolveAsync(credentialId, ct)
                 ?? throw ConnectionException.FromCode(ConnectionErrorCode.CredentialMissing);
@@ -348,8 +354,8 @@ public sealed class SessionManager : IAsyncDisposable
         ResolvedCredential? gatewayCredential = null;
         try
         {
-            route = await _routes.CreateAsync(profile, _hostKeyPolicy, _authPrompt, ct);
-            if (kind == SessionKind.Default && profile.Protocol == ProtocolType.Rdp)
+            route = await _routes.CreateAsync(profile, _hostKeyPolicy, _authPrompt, ct, kind);
+            if (kind is SessionKind.Default or SessionKind.StandardRdp && profile.Protocol == ProtocolType.Rdp)
             {
                 gatewayCredential = await ResolveGatewayCredentialAsync(profile, ct);
             }
@@ -381,7 +387,7 @@ public sealed class SessionManager : IAsyncDisposable
         var entry = new SessionEntry(session, account)
         {
             RouteDescription = route is not null
-                ? $"经 SSH 跳转主机“{route.JumpName}”"
+                ? (route is LazyP2pSessionRoute ? route.JumpName : $"经 SSH 跳转主机“{route.JumpName}”")
                 : kind == SessionKind.Default && profile.Protocol == ProtocolType.Rdp && profile.Rdp.UsesGateway
                     ? $"经 RD 网关 {profile.Rdp.GatewayHost.Trim()}"
                     : null,

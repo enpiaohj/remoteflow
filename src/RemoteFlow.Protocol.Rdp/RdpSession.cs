@@ -98,6 +98,33 @@ public sealed class RdpSession : IRemoteSession, IMsTscAxEvents
     /// <para>SessionManager 在 teardown + 释放（_disposed 已置位）之后调用；
     /// 不能因已释放而提前返回，Closed 仍需广播，供 UI 移除 Tab / 历史收口。</para>
     /// </summary>
+    /// <summary>
+    /// 尝试切换底层 mstscax 控件的原生相对鼠标模式（<c>IMsRdpClientAdvancedSettings6.RelativeMouseMode</c>），
+    /// 作为目标未安装 RemoteFlow 时的轻量游戏鼠标兜底。
+    /// </summary>
+    public bool TrySetRelativeMouseMode(bool enabled)
+    {
+        if (_disposed || _host.ActiveXInstance is not { } ocx) return false;
+        try
+        {
+            dynamic client = ocx;
+            dynamic? adv = null;
+            try { adv = client.AdvancedSettings7; } catch { }
+            if (adv is null)
+            {
+                try { adv = client.AdvancedSettings6; } catch { }
+            }
+            if (adv is null) return false;
+            adv.RelativeMouseMode = enabled;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "切换 RDP 原生 RelativeMouseMode={Enabled} 未生效", enabled);
+            return false;
+        }
+    }
+
     public void MarkClosed() => SetState(ConnectionState.Closed);
 
     /// <summary>

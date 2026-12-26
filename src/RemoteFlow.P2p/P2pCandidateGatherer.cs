@@ -64,13 +64,15 @@ public static class P2pCandidateGatherer
                 var ip = uni.Address;
                 if (IPAddress.IsLoopback(ip)) continue;
 
+                var isVirtualNic = IsVirtualAdapterName(nic.Name) || IsVirtualAdapterName(nic.Description);
                 if (ip.AddressFamily == AddressFamily.InterNetwork)
                 {
                     var b = ip.GetAddressBytes();
                     // 跳过 169.254.x.x APIPA 链路本地地址。
                     if (b[0] == 169 && b[1] == 254) continue;
                     localIps.Add(ip);
-                    candidates.Add(new P2pCandidate(P2pCandidateType.Lan, ip.ToString(), localPort, PriorityLan));
+                    var prio = isVirtualNic ? PriorityLan - 40 : PriorityLan;
+                    candidates.Add(new P2pCandidate(P2pCandidateType.Lan, ip.ToString(), localPort, prio));
                 }
                 else if (ip.AddressFamily == AddressFamily.InterNetworkV6 && IsGlobalUnicastIpv6(ip))
                 {
@@ -97,10 +99,39 @@ public static class P2pCandidateGatherer
                     ? new IPEndPoint(ep.Address.MapToIPv6(), ep.Port)
                     : ep).ToList();
 
-            stun = await StunClient.ProbeNatAsync(udpSocket, mappedServers, localIps, ct: ct).ConfigureAwait(false);
+            // 并发执行 STUN 探测与 UPnP / NAT-PMP 自动端口映射（总耗时不超过 STUN 自身，零额外等待）。
+            var stunTask = StunClient.ProbeNatAsync(udpSocket, mappedServers, localIps, ct: ct);
+            var upnpTask = localPort > 0
+                ? UpnpNatPmpMapper.TryMapUdpPortAsync(localPort, leaseSeconds: 3600, timeout: TimeSpan.FromMilliseconds(450), ct: ct)
+                : Task.FromResult<NatPortMapping?>(null);
+
+            await Task.WhenAll(stunTask, upnpTask).ConfigureAwait(false);
+            stun = await stunTask.ConfigureAwait(false);
+            var upnpMapping = await upnpTask.ConfigureAwait(false);
+
+            if (upnpMapping is not null)
+            {
+                candidates.Add(new P2pCandidate(P2pCandidateType.Upnp, upnpMapping.ExternalIp, upnpMapping.ExternalPort, PriorityUpnp));
+                // 若路由器成功开放 UPnP/NAT-PMP 映射口，本端即具备稳定公网可直入端口（把 Symmetric 降维为 Cone 穿透！）
+                if (stun.NatType is P2pNatType.Symmetric or P2pNatType.UdpBlocked or P2pNatType.Unknown)
+                {
+                    stun = stun with
+                    {
+                        NatType = P2pNatType.PortRestrictedCone,
+                        MappedAddress = upnpMapping.ExternalIp,
+                        MappedPort = upnpMapping.ExternalPort,
+                        PortStride = 0,
+                    };
+                }
+            }
+
             if (!string.IsNullOrWhiteSpace(stun.MappedAddress) && stun.MappedPort > 0)
             {
                 candidates.Add(new P2pCandidate(P2pCandidateType.ServerReflexive, stun.MappedAddress, stun.MappedPort, PrioritySrflx));
+                if (stun.AlternatePort is { } altPort && altPort > 0 && altPort != stun.MappedPort)
+                {
+                    candidates.Add(new P2pCandidate(P2pCandidateType.ServerReflexive, stun.MappedAddress, altPort, PrioritySrflx - 1));
+                }
             }
         }
 
@@ -112,6 +143,18 @@ public static class P2pCandidateGatherer
             .ToList();
 
         return new P2pGatherResult(deduped, stun, hasGlobalIpv6);
+    }
+
+    private static bool IsVirtualAdapterName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return false;
+        return name.Contains("vEthernet", StringComparison.OrdinalIgnoreCase)
+               || name.Contains("Hyper-V", StringComparison.OrdinalIgnoreCase)
+               || name.Contains("VMware", StringComparison.OrdinalIgnoreCase)
+               || name.Contains("VirtualBox", StringComparison.OrdinalIgnoreCase)
+               || name.Contains("WSL", StringComparison.OrdinalIgnoreCase)
+               || name.Contains("Docker", StringComparison.OrdinalIgnoreCase)
+               || name.Contains("Loopback", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>判断是否为可跨公网路由的全局单播 IPv6 地址（排除链路本地 fe80:: 与私网 fc00::/7）。</summary>

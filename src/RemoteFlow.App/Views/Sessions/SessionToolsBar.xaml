@@ -44,6 +44,7 @@
             <Button Style="{StaticResource Button.Subtle}"
                     Height="30"
                     Padding="8,0"
+                    Focusable="False"
                     Click="OnStatusEntryClick"
                     AutomationProperties.Name="连接状态">
                 <Button.ToolTip>
@@ -54,13 +55,16 @@
                                     <Setter.Value>
                                         <MultiBinding StringFormat="{}{0} · {1}（单击查看连接质量）">
                                             <Binding Path="StateText" />
-                                            <Binding Path="Profile.Host" />
+                                            <Binding Path="TargetAddressDisplay" />
                                         </MultiBinding>
                                     </Setter.Value>
                                 </Setter>
                                 <Style.Triggers>
                                     <DataTrigger Binding="{Binding IsMacStream}" Value="True">
                                         <Setter Property="Text" Value="{Binding MacTitleToolTip}" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding IsWinStream}" Value="True">
+                                        <Setter Property="Text" Value="{Binding WinStreamTitleToolTip}" />
                                     </DataTrigger>
                                 </Style.Triggers>
                             </Style>
@@ -83,16 +87,10 @@
                             </Style>
                         </TextBlock.Style>
                     </TextBlock>
-                    <!-- Mac 高速画面：已连接时紧凑显示「UDP 1ms / TCP 18ms」 -->
-                    <TextBlock Text="{Binding MacTitleBadgeText}"
-                               FontFamily="{StaticResource MonoFont}"
-                               FontSize="11.5"
-                               FontWeight="SemiBold"
-                               Foreground="{Binding MacTransportBrushKey, Converter={StaticResource KeyToBrush}}"
-                               VerticalAlignment="Center"
-                               Margin="6,0,0,0">
-                        <TextBlock.Style>
-                            <Style TargetType="TextBlock">
+                    <!-- Mac 高速画面：已连接时紧凑显示「⚡ UDP 1ms / TCP 18ms」 -->
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,0,0">
+                        <StackPanel.Style>
+                            <Style TargetType="StackPanel">
                                 <Setter Property="Visibility" Value="Collapsed" />
                                 <Style.Triggers>
                                     <MultiDataTrigger>
@@ -104,8 +102,43 @@
                                     </MultiDataTrigger>
                                 </Style.Triggers>
                             </Style>
-                        </TextBlock.Style>
-                    </TextBlock>
+                        </StackPanel.Style>
+                        <Path Data="{StaticResource Ui.FastStream}" Width="11" Height="11" Stretch="Uniform"
+                              Margin="0,0,4,0" VerticalAlignment="Center"
+                              Fill="{Binding MacTransportBrushKey, Converter={StaticResource KeyToBrush}}" />
+                        <TextBlock Text="{Binding MacTitleBadgeText}"
+                                   FontFamily="{StaticResource MonoFont}"
+                                   FontSize="11.5"
+                                   FontWeight="SemiBold"
+                                   Foreground="{Binding MacTransportBrushKey, Converter={StaticResource KeyToBrush}}"
+                                   VerticalAlignment="Center" />
+                    </StackPanel>
+                    <!-- Windows 高速画面：已连接时紧凑显示「⚡ 内网 UDP 0ms / P2P UDP 12ms」 -->
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,0,0">
+                        <StackPanel.Style>
+                            <Style TargetType="StackPanel">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                                <Style.Triggers>
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding IsWinStream}" Value="True" />
+                                            <Condition Binding="{Binding IsConnected}" Value="True" />
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter Property="Visibility" Value="Visible" />
+                                    </MultiDataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </StackPanel.Style>
+                        <Path Data="{StaticResource Ui.FastStream}" Width="11" Height="11" Stretch="Uniform"
+                              Margin="0,0,4,0" VerticalAlignment="Center"
+                              Fill="{Binding WinStreamTransportBrushKey, Converter={StaticResource KeyToBrush}}" />
+                        <TextBlock Text="{Binding WinStreamTitleBadgeText}"
+                                   FontFamily="{StaticResource MonoFont}"
+                                   FontSize="11.5"
+                                   FontWeight="SemiBold"
+                                   Foreground="{Binding WinStreamTransportBrushKey, Converter={StaticResource KeyToBrush}}"
+                                   VerticalAlignment="Center" />
+                    </StackPanel>
                     <!-- 常规会话延迟：测过质量后才有数，没测时不占位 -->
                     <TextBlock Text="{Binding Quality.LatencyText}"
                                FontFamily="{StaticResource MonoFont}"
@@ -118,6 +151,7 @@
                                     <MultiDataTrigger>
                                         <MultiDataTrigger.Conditions>
                                             <Condition Binding="{Binding IsMacStream}" Value="False" />
+                                            <Condition Binding="{Binding IsWinStream}" Value="False" />
                                             <Condition Binding="{Binding Quality.HasResult}" Value="True" />
                                         </MultiDataTrigger.Conditions>
                                         <Setter Property="Visibility" Value="Visible" />
@@ -131,9 +165,154 @@
         </StackPanel>
 
         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+            <!-- 统一高速画面工具组（WinStream 与 MacStream 100% 对称，图标化精致布局，对标 UU 远程）：
+                 [HD 画质 ▾] [缩放 ▾] [🔊 声音图标] [🎮 游戏鼠标图标 / Ctrl→⌘] [··· 更多] -->
+            <StackPanel x:Name="StreamToolsDock" Orientation="Horizontal" Visibility="Collapsed">
+                <Button Style="{StaticResource Button.Subtle}"
+                        Height="28"
+                        Padding="7,0"
+                        Margin="0,0,2,0"
+                        Focusable="False"
+                        Click="OnStreamQualityClick"
+                        ToolTip="切换高速画面画质（自动记住本设备默认画质）"
+                        AutomationProperties.Name="切换画面画质"
+                        FocusVisualStyle="{x:Null}">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Path Style="{StaticResource UiIcon}"
+                              Data="{StaticResource Ui.Quality}"
+                              Width="14" Height="14"
+                              Margin="0,0,5,0"
+                              Fill="{DynamicResource Text.Secondary}"
+                              VerticalAlignment="Center" />
+                        <TextBlock Text="{Binding FastStreamQualityShortLabel}"
+                                   FontSize="11.5"
+                                   Foreground="{DynamicResource Text.Primary}"
+                                   VerticalAlignment="Center" />
+                        <Path Style="{StaticResource UiIcon}"
+                              Data="{StaticResource Ui.ChevronDown}"
+                              Width="9" Height="9"
+                              Margin="4,1,0,0"
+                              Fill="{DynamicResource Text.Secondary}"
+                              VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+                <Button Style="{StaticResource Button.Subtle}"
+                        Height="28"
+                        Padding="7,0"
+                        Margin="0,0,2,0"
+                        Focusable="False"
+                        Click="OnStreamScaleClick"
+                        ToolTip="选择画面缩放模式（等比适应 / 1:1 原始 / 拉伸铺满）"
+                        AutomationProperties.Name="选择画面缩放模式"
+                        FocusVisualStyle="{x:Null}">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Path Style="{StaticResource UiIcon}"
+                              Data="{StaticResource Ui.Scale}"
+                              Width="14" Height="14"
+                              Margin="0,0,5,0"
+                              Fill="{DynamicResource Text.Secondary}"
+                              VerticalAlignment="Center" />
+                        <TextBlock Text="{Binding VncScalingShortLabel}"
+                                   FontSize="11.5"
+                                   Foreground="{DynamicResource Text.Primary}"
+                                   VerticalAlignment="Center" />
+                        <Path Style="{StaticResource UiIcon}"
+                              Data="{StaticResource Ui.ChevronDown}"
+                              Width="9" Height="9"
+                              Margin="4,1,0,0"
+                              Fill="{DynamicResource Text.Secondary}"
+                              VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+                <!-- 声音开关：纯精致矢量图标（Ui.Speaker / Ui.SpeakerMute），拒绝冗长文本 -->
+                <Button Style="{StaticResource Button.Icon}"
+                        Height="30" Width="30"
+                        Margin="0,0,2,0"
+                        Focusable="False"
+                        Content="{Binding StreamAudioIconKey, Converter={StaticResource UiIconGeometry}}"
+                        Foreground="{Binding StreamAudioBrushKey, Converter={StaticResource KeyToBrush}}"
+                        Command="{Binding ToggleStreamAudioCommand}"
+                        ToolTip="{Binding StreamAudioToolTip}"
+                        AutomationProperties.Name="切换远端声音"
+                        FocusVisualStyle="{x:Null}" />
+                <!-- 游戏鼠标模式：常规态仅精致手柄图标，激活态带品牌色与紧凑圆点提示 -->
+                <Button Style="{StaticResource Button.Subtle}"
+                        Height="28"
+                        MinWidth="30"
+                        Padding="6,0"
+                        Margin="0,0,2,0"
+                        Focusable="False"
+                        Command="{Binding ToggleGameMouseModeCommand}"
+                        ToolTip="{Binding GameMouseToolTip}"
+                        AutomationProperties.Name="切换游戏鼠标模式"
+                        FocusVisualStyle="{x:Null}"
+                        Visibility="{Binding IsWinStream, Converter={StaticResource BoolToVisibility}}">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Path Style="{StaticResource UiIcon}"
+                              Data="{StaticResource Ui.GameMouse}"
+                              Width="15" Height="15"
+                              Fill="{Binding GameMouseBrushKey, Converter={StaticResource KeyToBrush}}"
+                              VerticalAlignment="Center" />
+                        <TextBlock Text="游戏中"
+                                   FontSize="11"
+                                   FontWeight="SemiBold"
+                                   Margin="5,0,0,0"
+                                   Foreground="{DynamicResource Brand.Default}"
+                                   VerticalAlignment="Center"
+                                   Visibility="{Binding IsGameMouseMode, Converter={StaticResource BoolToVisibility}}" />
+                    </StackPanel>
+                </Button>
+                <Button Style="{StaticResource Button.Subtle}"
+                        Height="28"
+                        Padding="7,0"
+                        Margin="0,0,2,0"
+                        Focusable="False"
+                        Click="OnMacCtrlToCmdClick"
+                        ToolTip="将 Windows Ctrl 键映射为 Mac Command (⌘)"
+                        AutomationProperties.Name="切换 Ctrl 映射 Command"
+                        FocusVisualStyle="{x:Null}"
+                        Visibility="{Binding IsMacStream, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock FontSize="11.5" VerticalAlignment="Center">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Text" Value="Ctrl→⌘" />
+                                <Setter Property="Foreground" Value="{DynamicResource Text.Tertiary}" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding MacCtrlToCmd}" Value="True">
+                                        <Setter Property="Text" Value="Ctrl→⌘" />
+                                        <Setter Property="Foreground" Value="{DynamicResource Brand.Default}" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                </Button>
+                <Button Style="{StaticResource Button.Icon}" Height="30" Width="30" FontSize="14"
+                        Focusable="False"
+                        Content="{StaticResource Ui.More}"
+                        ToolTip="更多会话操作"
+                        AutomationProperties.Name="更多会话操作"
+                        Tag="Stream"
+                        Click="OnMoreToolsClick"
+                        FocusVisualStyle="{x:Null}" />
+            </StackPanel>
+
             <!-- 协议操作：每种会话最多常驻一个最常用的按钮，其余收进带文字的「更多」菜单（图标多了反而认不出） -->
             <StackPanel x:Name="RdpToolsDock" Orientation="Horizontal" Visibility="Collapsed">
+                <!-- 经典 RDP 光标锁定兜底（同样图标化） -->
+                <Button Style="{StaticResource Button.Icon}"
+                        Height="30" Width="30"
+                        Margin="0,0,2,0"
+                        Focusable="False"
+                        Content="{StaticResource Ui.GameMouse}"
+                        Foreground="{Binding GameMouseBrushKey, Converter={StaticResource KeyToBrush}}"
+                        Command="{Binding ToggleGameMouseModeCommand}"
+                        ToolTip="{Binding GameMouseToolTip}"
+                        AutomationProperties.Name="切换锁定光标"
+                        FocusVisualStyle="{x:Null}"
+                        Visibility="{Binding SupportsGameMouseMode, Converter={StaticResource BoolToVisibility}}" />
                 <Button Style="{StaticResource Button.Icon}" Height="30" Width="30" FontSize="14"
+                        Focusable="False"
                         Content="{StaticResource Ui.More}"
                         ToolTip="更多会话操作"
                         AutomationProperties.Name="更多会话操作"
@@ -200,10 +379,12 @@
 
             <!-- 窗口最大化档与完全全屏的切换入口（与 F11 等价） -->
             <Button Style="{StaticResource Button.Icon}" Height="30" Width="30" FontSize="14"
+                    Focusable="False"
                     Content="{StaticResource Ui.WindowMaximize}"
                     ToolTip="窗口最大化（收起侧边，会话铺满窗口）"
                     Command="{Binding AdvanceFullScreenCommand}" />
             <Button Style="{StaticResource Button.Icon}" Height="30" Width="30" FontSize="14"
+                    Focusable="False"
                     Content="{StaticResource Ui.FullScreen}"
                     ToolTip="完全全屏 (F11)"
                     Command="{Binding ToggleScreenFullCommand}" />
