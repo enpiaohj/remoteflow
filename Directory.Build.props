@@ -25,9 +25,9 @@
     <Authors>RemoteFlow</Authors>
     <!-- 候选版：VersionPrefix 带预发布段（产物名与「关于」显示 vX.Y.Z-rc.N）；
          AssemblyVersion / FileVersion 保持纯数字（文件版本为 X.Y.Z.0）。转正式版时 VersionPrefix 去掉后缀。 -->
-    <VersionPrefix>0.51.0</VersionPrefix>
-    <AssemblyVersion>0.51.0</AssemblyVersion>
-    <FileVersion>0.51.0</FileVersion>
+    <VersionPrefix>0.51.1</VersionPrefix>
+    <AssemblyVersion>0.51.1</AssemblyVersion>
+    <FileVersion>0.51.1</FileVersion>
     <Copyright>Copyright © 2026</Copyright>
     <NeutralLanguage>zh-CN</NeutralLanguage>
   </PropertyGroup>
