@@ -7,6 +7,65 @@
 
 ---
 
+## [0.54.0] — 2026-12-31
+
+面向 **跨平台独立加密文件传输与桌面双栏体验、剪贴板二进制流隔离、多显卡编码兼容及高速画面细节打磨（含 Mac 轻代理正式版 `v0.2.4`）** 的重磅功能正式版：新增独立 P2P 端到端加密文件传输通道（`p2p-file`，支持任意大小文件与文件夹递归、真断点续传与实时速率/ETA）；全面重构 Windows 独立文件传输 Tab 为专业双栏文件管理器（原生系统外壳图标、双向拖拽、快捷目录、即时筛选与排序、按设备记住最后本地与远端传输位置）；将剪贴板文件拆离至独立二进制流防阻塞并补齐多显卡（NVIDIA / Intel QSV / AMD AMF）编码兼容与解码自愈；彻底根治高速连接静屏偶现 256×256 方块，并补齐云同步登录与解锁表单回车提交。同时同步发布 **macOS 桌面端正式版 `macos-v0.12.0`**（Build `38`，Apple Silicon `arm64` DMG）。
+
+### Added
+- **独立 P2P 加密文件传输通道（`p2p-file`，Windows / Mac 双向互传 + Mac 轻代理 `v0.2.4`）**：
+  - 新增 `P2pFileProtocol`、`P2pFileHostHandler`、`P2pFileSystem`、`P2pFileSystemFactory` 及 Mac 端 `MacP2pFileStreamHandler`，通过独立加密多路复用流提供跨网/局域网高速直连文件管理与传输，默认开放于 P2P 服务白名单，与远程画面和剪贴板完全解耦。
+  - 新增 `IResumableRemoteFileSystem` 真断点续传协议（`probe_partial` 偏移探测与 `.rfpart` 续传写入）、实时传输速率 / 剩余时间（ETA）计算及队列项一键「重试（断点续传）」。
+  - 打通全应用文件传输入口：托管设备列表行图标、右键菜单、右侧详情主操作区、独立连接下拉以及会话顶部工具栏与全屏胶囊条均支持直达独立文件传输。
+- **Windows 双栏专业文件传输界面与最后传输位置记忆**：
+  - 新增 `DualPaneFileTransferView` 与 `LocalFileBrowserViewModel`：左侧「本机电脑」（支持磁盘根目录/此电脑、面包屑、快捷目录、搜索、排序、新建/重命名/删除）与右侧「远端主机」并排对称展示，支持面板间双向拖拽与资源管理器拖入上传。
+  - 升级 `ShellIconProvider` 通过 Win32 `SHGetFileInfo` / `SHGetStockIconInfo` 全量呈现 100% 原生 Windows 外壳图标（盘符、系统目录、`.exe`/`.lnk`/`.ico`、扩展名与传输队列条目）。
+  - 传输队列抽屉支持折叠展开、单条目进度条、速率/ETA 显示、断点续传重试、取消与「在资源管理器中定位文件（`explorer /select`）」。
+  - 新增按设备持久记忆文件传输最后本地目录与远端目录（仅存本机 `settings.json`，不污染云同步；目录失效时自动静默回落默认位置），覆盖双栏 Tab、SSH 会话侧栏与 macOS 文件传输 Tab。
+- **独立剪贴板二进制文件流与多显卡编码兼容 / 解码兼容模式**：
+  - 剪贴板复制文件由控制通道拆离至独立二进制流（`winstream-file` / `macstream-file`），配齐 `ClipboardFileTransfer` 帧校验与跨会话防回环基线。
+  - `MediaFoundationH264Encoder` 增强 NVIDIA / Intel QSV / AMD AMF 多厂商硬编枚举排序与 `MFT_MESSAGE_SET_D3D_MANAGER` 初始化时序，并新增设置项「高速画面解码兼容模式」（自动优先硬解 / 兼容模式 / 强制软解）与 WebGL2 上下文丢失自动恢复。
+
+### Fixed
+- **根治高速连接静屏偶现 256×256 方块与 2px 暗黑框线（Mac 轻代理 `v0.2.4` + Windows 被控端 + 双端 `player.js`）**：
+  - 修复 `MacLosslessPatchEncoder` 与 `LosslessPatchEncoder` 将纯色/极平坦 UI 背景留白（如终端、IDE、侧边栏空白区）误判跳过挖洞的问题：对平坦度 `≥ 85%` 的纯色瓦片改走 `8 KB` 极轻上限补齐，同时继续拦截大体积噪点壁纸。
+  - 移除 `player.js` 无损补丁 WebGL2 Shader 的 6px 阶梯暗化羽化（消除 8-bit 预乘向下舍入在深色背景产生的 2px 暗槽框线），并将单波原子提交兜底超时由 `45ms` 放宽至 `180ms` 防止半波未解码完成提前亮屏。
+- **修复「设置 → 云同步」账号密码登录与保管库解锁表单回车无响应（Windows & macOS）**：
+  - 邮箱框按回车时若密码为空自动跳焦密码框、已填则直接登录；密码框、主密码框及恢复密钥框按回车均直接提交并防重复触发。
+
+### Verification
+- Build：`dotnet build RemoteFlow.slnx -c Release`（0 警告、0 错误）；`dotnet build src/RemoteFlow.App.Mac -c Release -r osx-arm64`（0 错误）；`swiftc -O` 编译 `RemoteFlowAgent` `v0.2.4`（0 错误）；`node --check player.js` & `decoder-worker.js` 通过。
+- Tests：`RemoteFlow.Core.Tests` 201 通过；`RemoteFlow.IntegrationTests` 1,081 通过 / 5 跳过 / 0 失败；`RemoteFlow.IntegrationTests.Mac` 10 通过。
+- 未执行：`RemoteFlow.IntegrationTests.Windows`、Windows 本机启动冒烟（本次构建机为 macOS arm64；Windows 端完整业务路径已在 `rc.1`–`rc.9` 实机验收确认）。
+
+### Artifacts
+- `RemoteFlow-v0.54.0-win-x64.exe`
+  - Size：222,049,708 bytes
+  - SHA-256：`934D11AE35ACE1EB5C25289EDBC7270F50696D932F2FD21F179162E7C8AC7E8C`
+- `RemoteFlow-v0.54.0-win-x64.zip`（内含同一份 EXE）
+  - Size：93,859,088 bytes
+  - SHA-256：`232F8FAE73891A3A280539E4F86E80DC43DA98912CD2D2521ABA967EE76C872C`
+- `RemoteFlow-MacAgent-v0.2.4.command`（Mac 轻代理脱机安装 / 原地升级脚本）
+  - Size：640,309 bytes
+  - SHA-256：`E6C667365F304D33334B6C68D9BFA7B46EDE73585AA6207C1EF52FE6C9F25EA0`
+- `RemoteFlow-v0.54.0-source.zip`（白名单源码快照，见 GitHub Release `v0.54.0`）
+
+---
+
+## [macOS 0.12.0] — 2026-12-31
+
+macOS 桌面端（Apple Silicon `arm64`，Build `38`）同步接入独立 P2P 加密文件传输通道（`p2p-file`）、真断点续传与全界面文件传输入口，新增文件传输按设备记住最后传输位置、独立剪贴板二进制文件流与防回环机制、云同步登录/解锁表单回车提交，消除高速连接静屏无损补丁方块，并随版附带 **Mac 轻代理正式版 `v0.2.4`**。完整说明见 [releases/macos-v0.12.0/CHANGELOG.md](releases/macos-v0.12.0/CHANGELOG.md)。
+
+### Artifacts
+- `RemoteFlow-v0.12.0-macos-arm64.dmg`
+  - Size：78,110,459 bytes
+  - SHA-256：`FA4107A08DFE74807CC35DFCBAAE62C5CF65D273AEE59F40F612ADCDEAB5FC55`
+- `RemoteFlow-MacAgent-v0.2.4.command`
+  - Size：640,309 bytes
+  - SHA-256：`E6C667365F304D33334B6C68D9BFA7B46EDE73585AA6207C1EF52FE6C9F25EA0`
+- `RemoteFlow-macos-v0.12.0-source.zip`（白名单源码快照，见 GitHub Release `macos-v0.12.0`）
+
+---
+
 ## [0.53.4] — 2026-12-30
 
 面向 **Windows / Mac 双端高速画面传输与跨平台剪贴板文件同步（含 Mac 轻代理正式版 `v0.2.3`）** 的核心体验与稳定性正式版：默认开启「匹配本地显示分辨率」并与「原始像素 1:1」自动联动实现零滚动条点对点清晰显示；彻底修复 Mac 虚拟显示器（`CGVirtualDisplay`）Obj-C/Swift ARC 引用计数泄漏支持无限次热切换；全链路重构 Windows ↔ macOS 双向剪贴板复制文件（支持 200 MB+ 大文件高速稳定传输、实时接收进度提示与第三方远控占位文件隔离），并修复 Windows 虚拟屏重复切换、特权服务命名管道抢占与 WASAPI 音频异常刷屏。同时同步发布 **macOS 桌面端正式版 `macos-v0.11.1`**（Build `33`，含 Apple Silicon `arm64` DMG）。
