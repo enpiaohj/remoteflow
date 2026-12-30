@@ -931,7 +931,8 @@ public sealed class P2pTests
         Assert.Equal("托管", winVm.ProtocolName);
         Assert.True(winVm.IsHighSpeedStream);
         Assert.False(winVm.CanFallbackStandardRdp);
-        Assert.False(winVm.SupportsFileTransfer);
+        Assert.True(winVm.SupportsFileTransfer);
+        Assert.True(winVm.ShowStandaloneFileTransferAction);
         Assert.Equal("在线", winVm.ConnectionStatusDisplay);
         Assert.Equal("Status.Success", winVm.ConnectionStatusBrushKey);
         Assert.True(winVm.ShowAvatarPresenceDot);

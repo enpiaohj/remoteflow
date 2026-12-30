@@ -203,8 +203,23 @@ public sealed class P2pFileTransferTests
         };
         Assert.Equal(FileTransferChannel.P2pFile, winProfile.FileTransfer.ResolveChannel(winProfile));
 
+        // UI ViewModel 层入口可见性：Windows/Mac P2P 直连及临时托管设备必须支持独立文件传输，仅本机展示行与纯 VNC 不可用
+        var winVm = new RemoteFlow.Presentation.ViewModels.ConnectionItemViewModel(winProfile);
+        Assert.True(winVm.IsWindowsDirectConnection);
+        Assert.True(winVm.SupportsFileTransfer);
+        Assert.True(winVm.ShowStandaloneFileTransferAction);
+        Assert.Contains("P2P", winVm.FileTransferHint, StringComparison.Ordinal);
+
+        var macVm = new RemoteFlow.Presentation.ViewModels.ConnectionItemViewModel(macProfile) { IsTransientP2pPeer = true };
+        Assert.True(macVm.SupportsFileTransfer);
+
+        var selfVm = new RemoteFlow.Presentation.ViewModels.ConnectionItemViewModel(winProfile) { IsLocalSelfDevice = true };
+        Assert.False(selfVm.SupportsFileTransfer);
+        Assert.False(selfVm.ShowStandaloneFileTransferAction);
+
         var classicVnc = new ConnectionProfile { Name = "Classic VNC", Protocol = ProtocolType.Vnc, Host = "127.0.0.1" };
         Assert.Null(classicVnc.FileTransfer.ResolveChannel(classicVnc));
+        Assert.False(new RemoteFlow.Presentation.ViewModels.ConnectionItemViewModel(classicVnc).SupportsFileTransfer);
 
         var p2pSettings = new P2pSettings();
         Assert.Contains(P2pServiceWhitelist.P2pFile, p2pSettings.GetAllowedServices(isMacOs: false));

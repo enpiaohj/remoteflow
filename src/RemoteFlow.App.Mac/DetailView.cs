@@ -368,9 +368,12 @@ public sealed class DetailView : NSView
                     pb.WriteObjects([(Foundation.NSString)c.CopyableAddress]);
                 }, "doc.on.doc"));
             }
-            if (c.Profile.Protocol == ProtocolType.Ssh)
+            if (c.SupportsFileTransfer)
             {
-                menu.AddItem(WinStyle.MenuItem("打开 SFTP 文件传输", () => FileTransferRequested?.Invoke(this, c), "folder"));
+                var label = c.Profile.FileTransfer.ResolveChannel(c.Profile) == FileTransferChannel.P2pFile
+                    ? "打开独立文件传输 (P2P)"
+                    : "打开文件传输";
+                menu.AddItem(WinStyle.MenuItem(label, () => FileTransferRequested?.Invoke(this, c), "folder"));
             }
             menu.AddItem(NSMenuItem.SeparatorItem);
             menu.AddItem(WinStyle.MenuItem("删除连接…", () => vm.DeleteCommand.Execute(c), "trash", danger: true));
@@ -413,30 +416,50 @@ public sealed class DetailView : NSView
             centered: true);
         AddFill(col, primaryBtn);
 
-        // ── 次操作三等分按钮行（编辑 / 测试 / 传输或复制）──
-        col.AddArrangedSubview(Gap(8));
-        var editBtn = new WinStyle.Button("编辑", () => vm.EditCommand.Execute(c),
-            WinStyle.ButtonKind.Secondary, "pencil", compact: true, centered: true);
-        var testBtn = new WinStyle.Button("测试", () => vm.TestConnectionCommand.Execute(c),
-            WinStyle.ButtonKind.Secondary, "wave.3.right", compact: true, centered: true);
-        var thirdBtn = c.Profile.Protocol == ProtocolType.Ssh
-            ? new WinStyle.Button("传输", () => FileTransferRequested?.Invoke(this, c),
-                WinStyle.ButtonKind.Secondary, "folder", compact: true, centered: true)
-            : new WinStyle.Button("复制", () => vm.DuplicateCommand.Execute(c),
-                WinStyle.ButtonKind.Secondary, "doc.on.doc", compact: true, centered: true);
-
-        var secondaryRow = new NSStackView
+        // ── 次操作按钮行（常规：编辑 / 测试 / 传输或复制；点对点直连：独立文件传输）──
+        if (c.ShowStandaloneFileTransferAction)
         {
-            Orientation = NSUserInterfaceLayoutOrientation.Horizontal,
-            Alignment = NSLayoutAttribute.CenterY,
-            Distribution = NSStackViewDistribution.FillEqually,
-            Spacing = 6,
-            TranslatesAutoresizingMaskIntoConstraints = false,
-        };
-        secondaryRow.AddArrangedSubview(editBtn);
-        secondaryRow.AddArrangedSubview(testBtn);
-        secondaryRow.AddArrangedSubview(thirdBtn);
-        AddFill(col, secondaryRow);
+            col.AddArrangedSubview(Gap(8));
+            var p2pTransferBtn = new WinStyle.Button(
+                "独立文件传输（P2P 加密直传）",
+                () => FileTransferRequested?.Invoke(this, c),
+                WinStyle.ButtonKind.Secondary,
+                "folder",
+                compact: true,
+                centered: true);
+            p2pTransferBtn.ToolTip = c.FileTransferHint;
+            AddFill(col, p2pTransferBtn);
+        }
+        else if (!c.HideRegularConnectionActions)
+        {
+            col.AddArrangedSubview(Gap(8));
+            var editBtn = new WinStyle.Button("编辑", () => vm.EditCommand.Execute(c),
+                WinStyle.ButtonKind.Secondary, "pencil", compact: true, centered: true);
+            var testBtn = new WinStyle.Button("测试", () => vm.TestConnectionCommand.Execute(c),
+                WinStyle.ButtonKind.Secondary, "wave.3.right", compact: true, centered: true);
+            var thirdBtn = c.SupportsFileTransfer
+                ? new WinStyle.Button("传输", () => FileTransferRequested?.Invoke(this, c),
+                    WinStyle.ButtonKind.Secondary, "folder", compact: true, centered: true)
+                : new WinStyle.Button("复制", () => vm.DuplicateCommand.Execute(c),
+                    WinStyle.ButtonKind.Secondary, "doc.on.doc", compact: true, centered: true);
+            if (c.SupportsFileTransfer)
+            {
+                thirdBtn.ToolTip = c.FileTransferHint;
+            }
+
+            var secondaryRow = new NSStackView
+            {
+                Orientation = NSUserInterfaceLayoutOrientation.Horizontal,
+                Alignment = NSLayoutAttribute.CenterY,
+                Distribution = NSStackViewDistribution.FillEqually,
+                Spacing = 6,
+                TranslatesAutoresizingMaskIntoConstraints = false,
+            };
+            secondaryRow.AddArrangedSubview(editBtn);
+            secondaryRow.AddArrangedSubview(testBtn);
+            secondaryRow.AddArrangedSubview(thirdBtn);
+            AddFill(col, secondaryRow);
+        }
 
         // ── 连接信息 ──
         col.AddArrangedSubview(Gap(18));

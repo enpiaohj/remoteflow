@@ -21,6 +21,7 @@ public sealed class UnifiedTopBar : NSView
     private readonly TelemetryChipButton _telemetryChip;
     private readonly TopPillMenuButton _qualityBtn;
     private readonly TopPillMenuButton _scaleBtn;
+    private readonly TopIconButton _fileTransferBtn;
     private readonly TopIconButton _moreBtn;
     private readonly TopIconButton _fullScreenBtn;
     private readonly NSView _toolsDivider;
@@ -32,6 +33,7 @@ public sealed class UnifiedTopBar : NSView
 
     private IFastStreamSessionController? _activeFastStream;
     private Action? _activeFullScreenAction;
+    private Action? _activeFileTransferAction;
 
     private readonly List<TabPill> _sessionTabs = new();
     private Guid _activeSessionId;
@@ -108,6 +110,8 @@ public sealed class UnifiedTopBar : NSView
         _telemetryChip = new TelemetryChipButton(ShowTelemetryPopover);
         _qualityBtn = new TopPillMenuButton("rectangle.inset.filled", "超清 · 60Hz", "切换画质档位", ShowQualityMenu);
         _scaleBtn = new TopPillMenuButton("arrow.left.and.right", "等比适应", "切换画面缩放模式", ShowScaleMenu);
+        _fileTransferBtn = new TopIconButton("folder", "独立文件传输（在新标签页打开）",
+            () => _activeFileTransferAction?.Invoke());
         _moreBtn = new TopIconButton("ellipsis", "更多高速画面操作", ShowFastStreamMoreMenu);
         _fullScreenBtn = new TopIconButton("arrow.up.left.and.arrow.down.right", "全屏显示（⌃⌘F）",
             () => { if (_activeFastStream is not null) _activeFastStream.RequestFullScreen(); else _activeFullScreenAction?.Invoke(); });
@@ -115,6 +119,8 @@ public sealed class UnifiedTopBar : NSView
         _toolsDivider.WidthAnchor.ConstraintEqualTo(1).Active = true;
         _toolsDivider.HeightAnchor.ConstraintEqualTo(14).Active = true;
 
+        _fileTransferBtn.WidthAnchor.ConstraintEqualTo(26).Active = true;
+        _fileTransferBtn.HeightAnchor.ConstraintEqualTo(26).Active = true;
         _moreBtn.WidthAnchor.ConstraintEqualTo(26).Active = true;
         _moreBtn.HeightAnchor.ConstraintEqualTo(26).Active = true;
         _fullScreenBtn.WidthAnchor.ConstraintEqualTo(26).Active = true;
@@ -133,6 +139,7 @@ public sealed class UnifiedTopBar : NSView
         _sessionToolsRow.AddArrangedSubview(_telemetryChip);
         _sessionToolsRow.AddArrangedSubview(_qualityBtn);
         _sessionToolsRow.AddArrangedSubview(_scaleBtn);
+        _sessionToolsRow.AddArrangedSubview(_fileTransferBtn);
         _sessionToolsRow.AddArrangedSubview(_moreBtn);
         _sessionToolsRow.AddArrangedSubview(_fullScreenBtn);
         _sessionToolsRow.AddArrangedSubview(_toolsDivider);
@@ -256,10 +263,16 @@ public sealed class UnifiedTopBar : NSView
     }
 
     /// <summary>切换当前视图（工作台 / 常规会话 / 高速画面）时更新标题栏右侧内嵌工具条与搜索框紧凑态。</summary>
-    public void SetActiveSessionTools(IFastStreamSessionController? fastStream, bool isSession, Action? onFullScreen)
+    public void SetActiveSessionTools(
+        IFastStreamSessionController? fastStream,
+        bool isSession,
+        Action? onFullScreen,
+        Action? onFileTransfer = null,
+        string? fileTransferToolTip = null)
     {
         _activeFastStream = fastStream;
         _activeFullScreenAction = onFullScreen;
+        _activeFileTransferAction = onFileTransfer;
 
         _cmdTrigger.SetCompact(isSession);
         _cmdTriggerWidth.Constant = isSession ? 26 : 224;
@@ -272,14 +285,20 @@ public sealed class UnifiedTopBar : NSView
         }
 
         var hasFast = fastStream is not null;
+        var hasTransfer = onFileTransfer is not null;
         if (!hasFast) _qualityPopover.Close();
         _telemetryChip.Hidden = !hasFast;
         _qualityBtn.Hidden = !hasFast;
         _scaleBtn.Hidden = !hasFast;
+        _fileTransferBtn.Hidden = !hasTransfer;
+        if (!string.IsNullOrWhiteSpace(fileTransferToolTip))
+        {
+            _fileTransferBtn.ToolTip = fileTransferToolTip;
+        }
         _moreBtn.Hidden = !hasFast;
         _fullScreenBtn.Hidden = !hasFast && onFullScreen is null;
-        _toolsDivider.Hidden = !hasFast && onFullScreen is null;
-        _sessionToolsRow.Hidden = !hasFast && onFullScreen is null;
+        _toolsDivider.Hidden = !hasFast && !hasTransfer && onFullScreen is null;
+        _sessionToolsRow.Hidden = !hasFast && !hasTransfer && onFullScreen is null;
         RefreshSessionTools();
     }
 
@@ -367,6 +386,7 @@ public sealed class UnifiedTopBar : NSView
         _telemetryChip.RefreshTheme();
         _qualityBtn.RefreshTheme();
         _scaleBtn.RefreshTheme();
+        _fileTransferBtn.RefreshTheme();
         _moreBtn.RefreshTheme();
         _fullScreenBtn.RefreshTheme();
         _cmdTrigger.RefreshTheme();
@@ -523,7 +543,7 @@ public sealed class UnifiedTopBar : NSView
                     SessionTabKind.MacStream => $"Mac 高速画面 · {title}",
                     SessionTabKind.Rdp => $"标准 RDP · {title}",
                     SessionTabKind.Vnc => $"标准 VNC · {title}",
-                    SessionTabKind.Sftp => $"SFTP 文件传输 · {title}",
+                    SessionTabKind.Sftp => $"文件传输 · {title}",
                     SessionTabKind.PowerShell => $"PowerShell · {title}",
                     _ => $"SSH 终端 · {title}",
                 };

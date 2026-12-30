@@ -543,6 +543,12 @@
                         </Button>
                         <Button Style="{StaticResource Session.BarButton}"
                                 Focusable="False"
+                                Content="{StaticResource Ui.FileTransfer}"
+                                ToolTip="{Binding FileTransferTabToolTip}"
+                                Command="{Binding OpenFileTransferTabCommand}"
+                                Visibility="{Binding CanOpenFileTransferTab, Converter={StaticResource BoolToVisibility}}" />
+                        <Button Style="{StaticResource Session.BarButton}"
+                                Focusable="False"
                                 Content="{StaticResource Ui.More}"
                                 ToolTip="更多会话操作"
                                 Click="OnPillStreamMoreClick" />

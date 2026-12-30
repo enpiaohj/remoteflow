@@ -967,8 +967,11 @@ public partial class ConnectionsPage : UserControl
                     item.Visibility = canManageSavedRow || row?.IsTransientP2pPeer == true || row?.IsWindowsDirectConnection == true ? Visibility.Collapsed : Visibility.Visible;
                     break;
                 case "filetransfer":
-                    item.Visibility = row?.IsTransientP2pPeer == true || row?.IsWindowsDirectConnection == true || row?.IsMacDirectConnection == true ? Visibility.Collapsed : Visibility.Visible;
-                    // VNC 协议本身没有文件传输通道：菜单项置灰并在提示里说明，而不是悄悄隐藏让人找不到。
+                    item.Visibility = row?.IsLocalSelfDevice == true ? Visibility.Collapsed : Visibility.Visible;
+                    item.Header = row?.Profile.FileTransfer.ResolveChannel(row.Profile) == FileTransferChannel.P2pFile
+                        ? "文件传输 (P2P)…"
+                        : "文件传输…";
+                    // 纯 VNC 协议本身没有文件传输通道：菜单项置灰并在提示里说明，而不是悄悄隐藏让人找不到。
                     item.IsEnabled = row?.SupportsFileTransfer != false;
                     item.ToolTip = row?.FileTransferHint;
                     break;

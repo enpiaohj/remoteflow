@@ -557,6 +557,11 @@ public sealed class ConnectionListPane : NSViewController
 
         if (conn.IsTransientP2pPeer)
         {
+            if (conn.SupportsFileTransfer)
+            {
+                menu.AddItem(NSMenuItem.SeparatorItem);
+                menu.AddItem(WinStyle.MenuItem("文件传输 (P2P)…", () => FileTransferRequested?.Invoke(this, conn), "folder"));
+            }
             menu.AddItem(NSMenuItem.SeparatorItem);
             menu.AddItem(WinStyle.MenuItem("保存到我的连接", () => RunAsync(() => _vm.SaveTransientP2pItemAsync(conn)), "plus.circle"));
             menu.AddItem(WinStyle.MenuItem("刷新托管设备", () => _ = _vm.RefreshOnlineP2pPeersAsync(), "arrow.clockwise"));
@@ -570,9 +575,16 @@ public sealed class ConnectionListPane : NSViewController
 
         // ── 3. 工具与辅助 ──
         menu.AddItem(NSMenuItem.SeparatorItem);
-        if (profile.Protocol == Core.Models.ProtocolType.Ssh)
+        if (conn.SupportsFileTransfer)
         {
-            menu.AddItem(WinStyle.MenuItem("文件传输 (SFTP)…", () => FileTransferRequested?.Invoke(this, conn), "folder"));
+            var transferLabel = profile.FileTransfer.ResolveChannel(profile) switch
+            {
+                Core.Models.FileTransferChannel.P2pFile => "文件传输 (P2P)…",
+                Core.Models.FileTransferChannel.Sftp => "文件传输 (SFTP)…",
+                Core.Models.FileTransferChannel.Smb => "文件传输 (SMB)…",
+                _ => "文件传输…",
+            };
+            menu.AddItem(WinStyle.MenuItem(transferLabel, () => FileTransferRequested?.Invoke(this, conn), "folder"));
         }
         menu.AddItem(WinStyle.MenuItem("测试连接…", () => RunConnItem(_vm.TestConnectionCommand, conn), "waveform.path.ecg"));
         if (_vm.SupportsWake && !string.IsNullOrWhiteSpace(profile.Network.MacAddress))

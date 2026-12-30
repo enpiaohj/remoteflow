@@ -330,7 +330,7 @@ public sealed class FlatListSource : NSTableViewDelegate
         {
             cell = new OpsRow { Identifier = id };
             cell.EditBtn = ActionIcon("pencil", "编辑连接");
-            cell.TransferBtn = ActionIcon("folder", "SFTP 文件传输");
+            cell.TransferBtn = ActionIcon("folder", "文件传输");
             cell.FavBtn = ActionIcon("star", "收藏 / 取消收藏");
             cell.MoreBtn = ActionIcon("ellipsis", "更多操作");
 
@@ -373,11 +373,11 @@ public sealed class FlatListSource : NSTableViewDelegate
         cell.Item = item;
         var hideReg = item.HideRegularConnectionActions;
         cell.EditBtn.Hidden = hideReg;
-        cell.TransferBtn.Hidden = hideReg;
-        var canTransfer = item.Profile.Protocol == Core.Models.ProtocolType.Ssh;
+        cell.TransferBtn.Hidden = item.IsLocalSelfDevice;
+        var canTransfer = item.SupportsFileTransfer;
         cell.TransferBtn.Enabled = canTransfer;
         cell.TransferBtn.AlphaValue = canTransfer ? 1f : 0.35f;
-        cell.TransferBtn.ToolTip = canTransfer ? "打开 SFTP 文件传输" : "仅 SSH 连接支持 SFTP 文件传输";
+        cell.TransferBtn.ToolTip = item.FileTransferHint;
 
         cell.FavBtn.Hidden = !item.CanFavorite;
         cell.FavBtn.Image = NSImage.GetSystemSymbol(item.IsFavorite ? "star.fill" : "star", null);

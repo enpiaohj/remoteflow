@@ -63,6 +63,8 @@ public sealed class MainWindowController : NSWindowController
     private readonly Dictionary<Guid, string> _sessionNames = new();
     /// <summary>会话 Id → 它连的那条连接，会话结束后用来把详情页切回该连接的信息卡。</summary>
     private readonly Dictionary<Guid, Guid> _sessionProfileIds = new();
+    /// <summary>会话 Id → 完整连接配置（供顶栏「文件传输」按钮直接复用，支持临时 P2P 托管设备）。</summary>
+    private readonly Dictionary<Guid, ConnectionProfile> _sessionProfiles = new();
 
     private NavSidebar.Item? _currentNav;
 
@@ -936,10 +938,28 @@ public sealed class MainWindowController : NSWindowController
         {
             _activeSessionId = id;
             _topBar.HighlightSession(id);
+            Action? onFileTransfer = null;
+            string? fileTransferTip = null;
+            if (view is not FileTransferPaneView
+                && _sessionProfiles.TryGetValue(id, out var sessionProfile)
+                && sessionProfile.FileTransfer.ResolveChannel(sessionProfile) is { } ch)
+            {
+                onFileTransfer = () => _ = OpenFileTransferForProfileAsync(sessionProfile);
+                fileTransferTip = ch switch
+                {
+                    FileTransferChannel.P2pFile => "独立文件传输（P2P 加密直传）· 在新标签页打开",
+                    FileTransferChannel.Sftp => "文件传输（SFTP）· 在新标签页打开",
+                    FileTransferChannel.Smb => "文件传输（SMB）· 在新标签页打开",
+                    _ => "文件传输",
+                };
+            }
+
             _topBar.SetActiveSessionTools(
                 view as IFastStreamSessionController,
                 isSession: true,
-                onFullScreen: ToggleScreenFullScreen);
+                onFullScreen: ToggleScreenFullScreen,
+                onFileTransfer: onFileTransfer,
+                fileTransferToolTip: fileTransferTip);
             ShowStage(view);
             SyncTabBarVisibility();
             SyncPill();
@@ -1172,25 +1192,45 @@ public sealed class MainWindowController : NSWindowController
     }
 
     private Task OpenFileTransferAsync(ConnectionItemViewModel conn)
+        => OpenFileTransferForProfileAsync(conn.Profile);
+
+    private Task OpenFileTransferForProfileAsync(ConnectionProfile profile)
     {
+        // 已打开该主机的文件传输标签页时直接聚焦，不重复建立连接。
+        foreach (var (existingId, existingView) in _sessionViews)
+        {
+            if (existingView is FileTransferPaneView
+                && _sessionProfileIds.TryGetValue(existingId, out var existingProfileId)
+                && existingProfileId == profile.Id)
+            {
+                ShowSessionStage(existingId);
+                return Task.CompletedTask;
+            }
+        }
+
         var connector = _services.GetRequiredService<RemoteFlow.Application.FileTransfer.IFileTransferConnector>();
         var dialogs = _services.GetRequiredService<RemoteFlow.Presentation.Services.IDialogService>();
         var ui = _services.GetRequiredService<IUiDispatcher>();
         var logger = _services.GetRequiredService<Microsoft.Extensions.Logging.ILogger<FileTransferPaneView>>();
 
+        var channel = profile.FileTransfer.ResolveChannel(profile);
+        var tabPrefix = channel == FileTransferChannel.P2pFile ? "文件传输" : "SFTP";
+        var tabTitle = $"{tabPrefix} · {profile.Name}";
+
         var ftVm = new FileTransferViewModel(
-            ct => connector.OpenAsync(conn.Profile, cancellationToken: ct),
+            ct => connector.OpenAsync(profile, cancellationToken: ct),
             dialogs,
             ui,
             logger,
-            $"SFTP · {conn.Name}");
+            $"文件传输 · {profile.Name}");
 
         var tabId = Guid.NewGuid();
         var view = new FileTransferPaneView(ftVm);
         _sessionViews[tabId] = view;
-        _sessionNames[tabId] = $"SFTP · {conn.Name}";
-        _sessionProfileIds[tabId] = conn.Id;
-        _topBar.AddSessionTab(tabId, $"SFTP · {conn.Name}", ProtocolType.Ssh, UnifiedTopBar.SessionTabKind.Sftp);
+        _sessionNames[tabId] = tabTitle;
+        _sessionProfileIds[tabId] = profile.Id;
+        _sessionProfiles[tabId] = profile;
+        _topBar.AddSessionTab(tabId, tabTitle, profile.Protocol, UnifiedTopBar.SessionTabKind.Sftp);
         SyncTabBarVisibility();
         SyncSessionsItem();
         ShowSessionStage(tabId);
@@ -1448,6 +1488,7 @@ public sealed class MainWindowController : NSWindowController
             _sessionViews[session.SessionId] = view;
             _sessionNames[session.SessionId] = name;
             _sessionProfileIds[session.SessionId] = profile.Id;
+            _sessionProfiles[session.SessionId] = profile;
 
             var tabKind = session switch
             {
@@ -1566,6 +1607,7 @@ public sealed class MainWindowController : NSWindowController
         }
 
         _sessionNames.Remove(id);
+        _sessionProfiles.Remove(id);
         var removedProfile = _sessionProfileIds.Remove(id, out var closedProfileId);
 
         // 全屏是「用户对当前这个会话」做的操作，不该被下一个会话继承：

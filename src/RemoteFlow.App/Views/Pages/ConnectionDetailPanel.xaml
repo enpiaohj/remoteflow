@@ -201,7 +201,7 @@
                                 Click="OnConnectMoreClick" />
                     </Grid>
 
-                    <!-- 高频动作行：编辑 / 测试 / 传输；Windows 点对点高速直连与本机展示行无需编辑 127.0.0.1 / DNS测试 / 文件传输，自动隐藏保持清爽 -->
+                    <!-- 高频动作行：编辑 / 测试 / 传输；Windows 点对点高速直连与本机展示行隐藏编辑/测试 -->
                     <Grid Margin="0,8,0,0"
                           Visibility="{Binding HideRegularConnectionActions, Converter={StaticResource InverseBoolToVisibility}}">
                         <Grid.ColumnDefinitions>
@@ -243,7 +243,7 @@
                                 <TextBlock Text="测试" VerticalAlignment="Center" />
                             </StackPanel>
                         </Button>
-                        <!-- VNC 协议没有文件传输通道：按钮置灰并在提示里说明原因，而不是隐藏 -->
+                        <!-- 纯 VNC 协议没有文件传输通道：按钮置灰并在提示里说明原因，而不是隐藏 -->
                         <Button Grid.Column="2"
                                 ToolTip="{Binding FileTransferHint}"
                                 Command="{Binding DataContext.OpenFileTransferCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
@@ -254,6 +254,25 @@
                             </StackPanel>
                         </Button>
                     </Grid>
+
+                    <!-- 点对点直连专属独立文件传输入口（不开启远程桌面，直接走 P2P 加密文件通道） -->
+                    <Button Margin="0,8,0,0"
+                            Style="{StaticResource Button.Secondary}"
+                            MinHeight="32"
+                            HorizontalContentAlignment="Center"
+                            ToolTip="{Binding FileTransferHint}"
+                            Visibility="{Binding ShowStandaloneFileTransferAction, Converter={StaticResource BoolToVisibility}}"
+                            Command="{Binding DataContext.OpenFileTransferCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                            CommandParameter="{Binding}">
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                            <Path Style="{StaticResource UiIcon}"
+                                  Width="13" Height="13" Margin="0,0,6,0"
+                                  VerticalAlignment="Center"
+                                  Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                  Data="{StaticResource Ui.FileTransfer}" />
+                            <TextBlock Text="独立文件传输（P2P 加密直传）" FontSize="12" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
                 </StackPanel>
             </Border>
 

@@ -427,10 +427,10 @@
                                Visibility="{Binding IsLocalSelfDevice, Converter={StaticResource InverseBoolToVisibility}}" />
                 </StackPanel>
 
-                <!-- 行内快捷入口「编辑 / 文件传输」：Windows 点对点直连与本机展示行无需编辑 127.0.0.1 或 SMB 文件传输，隐藏保持清爽；
-                     常规 VNC 保留置灰按钮并悬停解释原因。 -->
+                <!-- 行内快捷入口「编辑 / 文件传输」：Windows 点对点直连无需编辑 127.0.0.1（仅隐藏编辑按钮），
+                     文件传输按钮对所有非本机设备开放（含 P2P 直连与托管设备，纯 VNC 置灰并悬停说明原因）。 -->
                 <StackPanel Grid.Column="9" Grid.ColumnSpan="2" Orientation="Horizontal"
-                            Visibility="{Binding HideRegularConnectionActions, Converter={StaticResource InverseBoolToVisibility}}">
+                            Visibility="{Binding IsLocalSelfDevice, Converter={StaticResource InverseBoolToVisibility}}">
                     <StackPanel.Style>
                         <Style TargetType="StackPanel">
                             <Setter Property="Opacity" Value="1" />
@@ -449,6 +449,7 @@
                     </StackPanel.Style>
                     <Button Style="{StaticResource Button.Icon}" Width="26" Height="26" MinWidth="26" MinHeight="26"
                             Content="{StaticResource Ui.Edit}" ToolTip="编辑连接"
+                            Visibility="{Binding HideRegularConnectionActions, Converter={StaticResource InverseBoolToVisibility}}"
                             Command="{Binding DataContext.EditCommand, RelativeSource={RelativeSource AncestorType=ListBox}}"
                             CommandParameter="{Binding}" />
                     <Button Style="{StaticResource Button.Icon}" Width="26" Height="26" MinWidth="26" MinHeight="26"

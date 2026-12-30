@@ -71,6 +71,10 @@ public sealed partial class ConnectionItemViewModel(ConnectionProfile profile) :
         OnPropertyChanged(nameof(HasWinStreamJumpFallback));
         OnPropertyChanged(nameof(QuickActionText));
         OnPropertyChanged(nameof(DetailPrimaryActionText));
+        OnPropertyChanged(nameof(HideRegularConnectionActions));
+        OnPropertyChanged(nameof(SupportsFileTransfer));
+        OnPropertyChanged(nameof(FileTransferHint));
+        OnPropertyChanged(nameof(ShowStandaloneFileTransferAction));
         OnPropertyChanged(nameof(HasAgentVersionBadge));
         OnPropertyChanged(nameof(AgentVersionDisplay));
         OnPropertyChanged(nameof(IsAgentVersionOutdated));
@@ -200,8 +204,13 @@ public sealed partial class ConnectionItemViewModel(ConnectionProfile profile) :
     public bool IsWindowsDirectConnection =>
         !IsLocalSelfDevice && IsP2pConnection && Profile.Protocol == ProtocolType.Rdp && !Profile.Vmware.Enabled;
 
-    /// <summary>隐藏常规主机的编辑 / 传输 / 凭据区块（Windows 直连设备与本机展示行均无常规 IP/凭据编辑语义）。</summary>
+    /// <summary>隐藏常规主机的编辑 / 测试 / 凭据区块（Windows 直连设备与本机展示行均无常规 IP/凭据编辑语义）。</summary>
     public bool HideRegularConnectionActions => IsWindowsDirectConnection || IsLocalSelfDevice;
+
+    /// <summary>
+    /// 常规动作行隐藏但仍支持文件传输（如 Windows 点对点直连）时，在详情面板单独展示「独立文件传输」按钮。
+    /// </summary>
+    public bool ShowStandaloneFileTransferAction => HideRegularConnectionActions && SupportsFileTransfer;
 
     /// <summary>是否允许收藏（本机展示行与未保存的临时发现设备不显示收藏星标）。</summary>
     public bool CanFavorite => !IsLocalSelfDevice && !IsTransientP2pPeer;
@@ -321,16 +330,27 @@ public sealed partial class ConnectionItemViewModel(ConnectionProfile profile) :
     };
 
     /// <summary>
-    /// 该连接能否做文件传输（不建立会话）：VNC、Windows 点对点直连与本机展示行均无独立文件传输通道。
+    /// 该连接能否做独立文件传输（不建立远程会话）：支持 P2P 加密直传（含 Windows / Mac 点对点直连与托管设备）、
+    /// SSH (SFTP) 以及 RDP (SMB / SFTP)；仅本机展示行与未启用 P2P 的纯 VNC 不可用。
     /// </summary>
-    public bool SupportsFileTransfer => !IsLocalSelfDevice && !IsWindowsDirectConnection && Profile.FileTransfer.ResolveChannel(Profile.Protocol) is not null;
+    public bool SupportsFileTransfer => !IsLocalSelfDevice && Profile.FileTransfer.ResolveChannel(Profile) is not null;
 
     /// <summary>「文件传输」菜单项 / 按钮的悬停说明。</summary>
-    public string FileTransferHint => IsWindowsDirectConnection || IsLocalSelfDevice
-        ? "点对点高速直连暂不支持独立文件传输"
-        : SupportsFileTransfer
-            ? "打开文件传输窗口（不建立远程会话）"
-            : "VNC 协议本身不支持文件传输";
+    public string FileTransferHint
+    {
+        get
+        {
+            if (IsLocalSelfDevice)
+                return "当前为本机设备";
+            return Profile.FileTransfer.ResolveChannel(Profile) switch
+            {
+                FileTransferChannel.P2pFile => "打开独立文件传输（P2P 加密直传，不开启远程桌面）",
+                FileTransferChannel.Sftp => "打开文件传输窗口（SFTP，不建立远程会话）",
+                FileTransferChannel.Smb => "打开文件传输窗口（SMB 管理共享，不建立远程会话）",
+                _ => "纯 VNC 连接不支持文件传输（启用 P2P 托管后支持独立加密直传）",
+            };
+        }
+    }
 
     public string ProtocolIconKey => (IsLocalSelfDevice || IsWindowsDirectConnection || IsMacDirectConnection || IsMacManagedConnection)
         ? "ResourceIcon.Direct"
@@ -640,6 +660,10 @@ public sealed partial class ConnectionItemViewModel(ConnectionProfile profile) :
     {
         OnPropertyChanged(nameof(QuickActionText));
         OnPropertyChanged(nameof(DetailPrimaryActionText));
+        OnPropertyChanged(nameof(HideRegularConnectionActions));
+        OnPropertyChanged(nameof(SupportsFileTransfer));
+        OnPropertyChanged(nameof(FileTransferHint));
+        OnPropertyChanged(nameof(ShowStandaloneFileTransferAction));
         OnPropertyChanged(nameof(HasAgentVersionBadge));
         OnPropertyChanged(nameof(AgentVersionDisplay));
         OnPropertyChanged(nameof(IsAgentVersionOutdated));
@@ -863,6 +887,10 @@ public sealed partial class ConnectionItemViewModel(ConnectionProfile profile) :
     {
         OnPropertyChanged(nameof(QuickActionText));
         OnPropertyChanged(nameof(DetailPrimaryActionText));
+        OnPropertyChanged(nameof(HideRegularConnectionActions));
+        OnPropertyChanged(nameof(SupportsFileTransfer));
+        OnPropertyChanged(nameof(FileTransferHint));
+        OnPropertyChanged(nameof(ShowStandaloneFileTransferAction));
         OnPropertyChanged(nameof(ShowAvatarPresenceDot));
         OnPropertyChanged(nameof(AvatarPresenceBrushKey));
     }

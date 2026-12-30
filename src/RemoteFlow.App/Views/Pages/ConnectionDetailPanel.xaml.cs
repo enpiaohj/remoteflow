@@ -185,11 +185,13 @@ public partial class ConnectionDetailPanel : UserControl
             yield return new MenuItem { Header = "PowerShell 会话", Command = vm.OpenPowerShellCommand, CommandParameter = item }.WithIcon("Ui.ProtocolSsh");
         }
 
-        if (!item.IsTransientP2pPeer && !item.IsWindowsDirectConnection)
+        if (!item.IsLocalSelfDevice && item.SupportsFileTransfer)
         {
             yield return new MenuItem
             {
-                Header = "文件传输…",
+                Header = item.Profile.FileTransfer.ResolveChannel(item.Profile) == RemoteFlow.Core.Models.FileTransferChannel.P2pFile
+                    ? "文件传输 (P2P)…"
+                    : "文件传输…",
                 Command = vm.OpenFileTransferCommand,
                 CommandParameter = item,
                 ToolTip = item.FileTransferHint

@@ -273,6 +273,12 @@ public sealed partial class SessionToolsBar : UserControl
         switch (kind)
         {
             case "Stream":
+                if (tab.CanOpenFileTransferTab)
+                {
+                    yield return Item(tab.FileTransferTabToolTip, tab.OpenFileTransferTabCommand, "Ui.FileTransfer");
+                    yield return new Separator();
+                }
+
                 if (tab.IsWinStream)
                 {
                     yield return Item("发送 Ctrl+Alt+Del", tab.SendCtrlAltDeleteCommand, "Ui.Keyboard");
