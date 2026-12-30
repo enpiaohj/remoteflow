@@ -3523,21 +3523,20 @@ final class MacAdaptiveDisplayManager {
         lock.lock()
         defer { lock.unlock() }
 
-        // 16px 宽度对齐、2px 高度对齐，与硬件编码器宏块严格一致，零二次缩放模糊
-        let reqW = max(800, min(3840, (targetWidth + 8) & ~15))
-        let reqH = max(480, min(2160, (targetHeight + 1) & ~1))
+        // 严格向下 2px 偶像素对齐（绝不向上 +1 超出窗口），确保 1:1 原始像素永远 <= 本地容器、零滚动条
+        let reqW = max(800, min(3840, targetWidth & ~1))
+        let reqH = max(480, min(2160, targetHeight & ~1))
         let clampedScale = max(1.0, min(3.0, scaleFactor))
 
-        // 计算最优逻辑分辨率 + HiDPI：
-        // - 高分屏（scale >= 1.5 且视口足够大）：启用 HiDPI，逻辑尺寸按客户端缩放比折算，字号与本机一致且 2x 锐利
-        // - 标准 1x 屏或超出 2x 3840×2400 上限的宽屏：使用 1x 原生像素（1:1 零模糊）
+        // 计算最优逻辑分辨率 + HiDPI（确保物理输出像素 100% 等于客户端容器物理像素 reqW×reqH）：
+        // - 仅在真实 ~2x 高分屏（Retina / 4K 200%，scale >= 1.75）启用 2x HiDPI（log = req / 2，物理像素精确 = 2 × log = req）
+        // - 100% / 125% / 150% 缩放屏幕使用 1x 原生像素（物理像素精确 = req，彻底杜绝 1.5x → 2x 溢出出滚动条）
         var useHiDpi = false
         var logW = reqW
         var logH = reqH
-        if clampedScale >= 1.45 && reqW >= 1600 && reqH >= 900 {
-            let effScale = min(2.0, max(1.25, clampedScale))
-            let candW = max(1024, (Int((Double(reqW) / effScale).rounded()) + 1) & ~1)
-            let candH = max(600, (Int((Double(reqH) / effScale).rounded()) + 1) & ~1)
+        if clampedScale >= 1.75 && reqW >= 1920 && reqH >= 1080 {
+            let candW = max(960, (reqW / 2) & ~1)
+            let candH = max(540, (reqH / 2) & ~1)
             if candW <= 1920 && candH <= 1200 {
                 useHiDpi = true
                 logW = candW
@@ -4494,8 +4493,8 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
                 targetH = Int(Double(targetH) * vpRatio)
             }
         }
-        let alignedW = max(320, (targetW + 8) & ~15)
-        let alignedH = max(240, Int((Double(alignedW) * Double(nativeH) / Double(max(1, nativeW))).rounded()) & ~1)
+        let alignedW = adaptResolution ? max(320, targetW & ~1) : max(320, (targetW + 8) & ~15)
+        let alignedH = adaptResolution ? max(240, targetH & ~1) : max(240, Int((Double(alignedW) * Double(nativeH) / Double(max(1, nativeW))).rounded()) & ~1)
         return (min(nativeW, alignedW) & ~1, min(nativeH, alignedH) & ~1)
     }
 

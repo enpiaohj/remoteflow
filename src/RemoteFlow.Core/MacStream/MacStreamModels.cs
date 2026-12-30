@@ -10,7 +10,7 @@ public static class MacStreamProtocol
     /// 轻代理内置正式版本号：会话握手时与远端 Mac 轻代理回报的 agentBuild 比对，
     /// 落后时在会话顶部提醒一键更新。
     /// </summary>
-    public const string CurrentAgentBuild = "0.2.3-rc.4";
+    public const string CurrentAgentBuild = "0.2.3-rc.6";
 
     /// <summary>归一化 Mac 高速画面目标刷新率：0 = 自动跟随远端屏幕，其余支持 60 / 90 / 120 FPS。</summary>
     public static int NormalizeRefreshRate(int fps) => fps switch

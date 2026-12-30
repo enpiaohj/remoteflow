@@ -150,6 +150,8 @@ public sealed partial class SessionTabViewModel
         StreamTargetFps = WinStreamProtocol.NormalizeRefreshRate(Session.Profile.Rdp.WinStreamTargetFps);
         StreamSingleLayerHighRefresh = Session.Profile.Rdp.WinStreamSingleLayerHighRefresh;
         StreamAdaptResolution = Session.Profile.Rdp.WinStreamAdaptResolution;
+        if (StreamAdaptResolution)
+            VncScale = VncScaleMode.Original;
         WinStreamPatchStatusText = StreamSingleLayerHighRefresh
             ? "单层高刷真彩"
             : (WinStreamQuality == WinStreamQuality.Smooth ? "流畅档关闭" : "自动启用");
@@ -320,6 +322,8 @@ public sealed partial class SessionTabViewModel
     {
         var next = !StreamAdaptResolution;
         StreamAdaptResolution = next;
+        // 匹配本地显示分辨率与原始像素 1:1 联动：开启自动切 1:1 实现零重采样点对点显示，关闭自动恢复等比适应窗口。
+        SetVncScale(next ? VncScaleMode.Original : VncScaleMode.FitToWindow);
         if (Session is IWinStreamSessionControl winCtrl)
         {
             Session.Profile.Rdp.WinStreamAdaptResolution = next;

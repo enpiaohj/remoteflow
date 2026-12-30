@@ -561,8 +561,8 @@ public sealed class WinStreamSessionView : ContentControl, IDisposable
     {
         if (_disposed || _webView.ActualWidth < 100 || _webView.ActualHeight < 100) return;
         var dpi = VisualTreeHelper.GetDpi(_webView);
-        var physW = (int)Math.Round(_webView.ActualWidth * dpi.DpiScaleX);
-        var physH = (int)Math.Round(_webView.ActualHeight * dpi.DpiScaleY);
+        var physW = ((int)Math.Floor(_webView.ActualWidth * dpi.DpiScaleX)) & ~1;
+        var physH = ((int)Math.Floor(_webView.ActualHeight * dpi.DpiScaleY)) & ~1;
         if (physW >= 640 && physH >= 480)
         {
             _ = _session.SetClientViewportAsync(physW, physH, dpi.DpiScaleX);

@@ -160,6 +160,7 @@ public sealed class MacStreamSessionView : NSView, IFastStreamSessionController
     {
         _session = session;
         _logger = logger;
+        _fitMode = !session.AdaptResolution;
         TranslatesAutoresizingMaskIntoConstraints = false;
         WantsLayer = true;
         Layer!.BackgroundColor = NSColor.FromRgb(12 / 255f, 13 / 255f, 16 / 255f).CGColor;
@@ -346,9 +347,10 @@ public sealed class MacStreamSessionView : NSView, IFastStreamSessionController
     public void ToggleAdaptResolution()
     {
         var next = !_session.AdaptResolution;
+        SetFitMode(!next);
         var scale = Math.Min((double)(Window?.BackingScaleFactor ?? 1), 2.0);
-        var w = (int)Math.Round(_host.Bounds.Width * scale);
-        var h = (int)Math.Round(_host.Bounds.Height * scale);
+        var w = ((int)Math.Floor(_host.Bounds.Width * scale)) & ~1;
+        var h = ((int)Math.Floor(_host.Bounds.Height * scale)) & ~1;
         _ = _session.SetAdaptResolutionAsync(next, w >= 640 ? w : 0, h >= 480 ? h : 0, scale);
         AdaptResolutionToggled?.Invoke(next);
         SessionChromeUpdated?.Invoke();
@@ -372,8 +374,8 @@ public sealed class MacStreamSessionView : NSView, IFastStreamSessionController
     {
         if (_detached || _session.State != ConnectionState.Connected) return;
         var scale = Math.Min((double)(Window?.BackingScaleFactor ?? 1), 2.0);
-        var w = (int)Math.Round(_host.Bounds.Width * scale);
-        var h = (int)Math.Round(_host.Bounds.Height * scale);
+        var w = ((int)Math.Floor(_host.Bounds.Width * scale)) & ~1;
+        var h = ((int)Math.Floor(_host.Bounds.Height * scale)) & ~1;
         if (w < 320 || h < 240) return;
         if (Math.Abs(w - _lastReportedW) < 4 && Math.Abs(h - _lastReportedH) < 4) return;
         _lastReportedW = w;

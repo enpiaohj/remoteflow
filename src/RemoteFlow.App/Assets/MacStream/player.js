@@ -625,30 +625,43 @@
   }
 
   function layoutCanvas() {
-    const sw = Math.max(1, stage.clientWidth);
-    const sh = Math.max(1, stage.clientHeight);
+    const stageRect = stage.getBoundingClientRect();
+    const sw = Math.max(1, stageRect.width || stage.clientWidth);
+    const sh = Math.max(1, stageRect.height || stage.clientHeight);
+    const stageDpr = physicalOriginal ? window.devicePixelRatio || 1 : Math.min(window.devicePixelRatio || 1, 2);
     let cssW = sw, cssH = sh;
+    let isRealOverflow = false;
     if (scaleMode === 'original' && videoW > 0 && videoH > 0) {
-      // Windows 高速画面 1:1：一个视频像素对应一个本机物理像素，而不是一个 CSS 像素。
+      // 高速画面 1:1：一个视频像素严格对应一个本机物理像素（而非 CSS 像素）。
       const scale = physicalOriginal ? window.devicePixelRatio || 1 : 1;
       cssW = videoW / scale;
       cssH = videoH / scale;
-    } else if (scaleMode !== 'stretch' && videoW > 0 && videoH > 0) {
-      const videoAspect = videoW / videoH;
-      const boxAspect = sw / sh;
-      if (boxAspect > videoAspect) {
-        cssH = sh;
-        cssW = Math.max(1, Math.round(sh * videoAspect));
-      } else {
-        cssW = sw;
-        cssH = Math.max(1, Math.round(sw / videoAspect));
-      }
-      // 像素级对齐：若 fit 计算出的物理尺寸与源视频仅差 <= 2px（如 125% DPI 下 2558×1288 vs 2559×1289），
-      // 精确吸附到 videoW / dpr × videoH / dpr，消除亚像素双线性重采样导致的字体发虚！
-      const fitDpr = physicalOriginal ? window.devicePixelRatio || 1 : Math.min(window.devicePixelRatio || 1, 2);
-      if (Math.abs(cssW * fitDpr - videoW) <= 2 && Math.abs(cssH * fitDpr - videoH) <= 2) {
-        cssW = videoW / fitDpr;
-        cssH = videoH / fitDpr;
+      // 仅当远端画面真正超出容器 > 2px 逻辑像素时才允许出现滚动条；
+      // 彻底免疫 125%/150% DPI 亚像素小数（如 2560/1.5=1706.67 vs 1706）或 1~2px 偶像素对齐差误触 17px 滚动条！
+      isRealOverflow = (cssW > sw + 2) || (cssH > sh + 2);
+      stage.style.overflow = isRealOverflow ? 'auto' : 'hidden';
+      stage.style.alignItems = isRealOverflow ? 'flex-start' : 'center';
+      stage.style.justifyContent = isRealOverflow ? 'flex-start' : 'center';
+    } else {
+      stage.style.overflow = 'hidden';
+      stage.style.alignItems = 'center';
+      stage.style.justifyContent = 'center';
+      if (scaleMode !== 'stretch' && videoW > 0 && videoH > 0) {
+        const videoAspect = videoW / videoH;
+        const boxAspect = sw / sh;
+        if (boxAspect > videoAspect) {
+          cssH = sh;
+          cssW = Math.max(1, Math.round(sh * videoAspect));
+        } else {
+          cssW = sw;
+          cssH = Math.max(1, Math.round(sw / videoAspect));
+        }
+        // 像素级对齐：若 fit 计算出的物理尺寸与源视频仅差 <= 2px（如 125% DPI 下 2558×1288 vs 2559×1289），
+        // 精确吸附到 videoW / dpr × videoH / dpr，消除亚像素双线性重采样导致的字体发虚！
+        if (Math.abs(cssW * stageDpr - videoW) <= 2 && Math.abs(cssH * stageDpr - videoH) <= 2) {
+          cssW = videoW / stageDpr;
+          cssH = videoH / stageDpr;
+        }
       }
     }
     if (viewportBox) {
@@ -663,10 +676,7 @@
     // 物理尺寸（canvas.width/height）只能在 worker 内的 OffscreenCanvas 上设置；
     // 在这里设置会抛 InvalidStateError 并中断前端脚本（v0.51.0-rc.8/rc.9 教训）。
 
-    const stageDpr = physicalOriginal ? window.devicePixelRatio || 1 : Math.min(window.devicePixelRatio || 1, 2);
-    const stagePhysW = Math.round(sw * stageDpr);
-    const stagePhysH = Math.round(sh * stageDpr);
-    const isOverflow = scaleMode === 'original' && hasFirstFrame && (videoW > stagePhysW + 2 || videoH > stagePhysH + 2);
+    const isOverflow = scaleMode === 'original' && hasFirstFrame && isRealOverflow;
     if (overflowToast) {
       overflowToast.classList.toggle('show', isOverflow && !overflowToastDismissed);
     }

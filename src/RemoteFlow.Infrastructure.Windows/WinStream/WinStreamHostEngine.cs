@@ -1495,9 +1495,11 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
                     {
                         var (encW, encH) = ComputeTargetSize(
                             srcW, srcH,
-                            profileMaxW, profileMaxH,
-                            clientW, clientH,
-                            keepNative: _quality == WinStreamQuality.Ultra);
+                            _adaptResolution ? Math.Max(profileMaxW, 3840) : profileMaxW,
+                            _adaptResolution ? Math.Max(profileMaxH, 2160) : profileMaxH,
+                            _adaptResolution ? 0 : clientW,
+                            _adaptResolution ? 0 : clientH,
+                            keepNative: _quality == WinStreamQuality.Ultra || _adaptResolution);
                         var gpuDevice = gpuHeld && capture is not null ? capture.D3DDeviceForEncoder : IntPtr.Zero;
                         // 静止而视口变动时等下一张实际采集帧再切尺寸，不用旧尺寸纹理喂新编码器。
                         if (reuseGpu && encoder is not null)

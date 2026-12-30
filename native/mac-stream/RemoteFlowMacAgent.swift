@@ -38,7 +38,7 @@ struct AgentConfig: Codable {
 }
 
 let kAgentVersion = "0.2.3"
-let kAgentBuild = "0.2.3-rc.4"
+let kAgentBuild = "0.2.3-rc.6"
 
 struct ClientHello: Codable {
     var token: String
@@ -1511,9 +1511,9 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
             }
         }
 
-        // 宽度 16 像素对齐、高度 2 像素对齐，避免奇数宏块裁剪触发 Windows D3D11/NVDEC 解码错误。
-        let alignedW = max(320, (targetW + 8) & ~15)
-        let alignedH = max(240, Int((Double(alignedW) * Double(nativeH) / Double(max(1, nativeW))).rounded()) & ~1)
+        // 匹配本地显示分辨率时严格 2px 偶像素对齐，避免 16px 凑整在 1:1 模式下引入 6~14px 残差缩放。
+        let alignedW = adaptResolution ? max(320, targetW & ~1) : max(320, (targetW + 8) & ~15)
+        let alignedH = adaptResolution ? max(240, targetH & ~1) : max(240, Int((Double(alignedW) * Double(nativeH) / Double(max(1, nativeW))).rounded()) & ~1)
         return (min(nativeW, alignedW) & ~1, min(nativeH, alignedH) & ~1)
     }
 

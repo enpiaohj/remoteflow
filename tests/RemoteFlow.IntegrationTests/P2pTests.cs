@@ -1186,7 +1186,14 @@ public sealed class P2pTests
         Assert.Equal("ResourceIcon.Direct", macTab.KindIconKey);
         Assert.Equal("设备识别码", macTab.HostLabelText);
         Assert.Equal(expectedCode, macTab.HostPortLine);
+        Assert.True(macTab.StreamAdaptResolution);
+        Assert.Equal(VncScaleMode.Original, macTab.VncScale);
+        macTab.ToggleStreamAdaptResolution();
+        Assert.False(macTab.StreamAdaptResolution);
         Assert.Equal(VncScaleMode.FitToWindow, macTab.VncScale);
+        macTab.ToggleStreamAdaptResolution();
+        Assert.True(macTab.StreamAdaptResolution);
+        Assert.Equal(VncScaleMode.Original, macTab.VncScale);
         Assert.DoesNotContain("127.0.0.1", macTab.TabToolTip, StringComparison.Ordinal);
         Assert.DoesNotContain("未提供账号", macTab.TabToolTip, StringComparison.Ordinal);
 
