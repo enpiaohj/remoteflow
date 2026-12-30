@@ -7,6 +7,62 @@
 
 ---
 
+## [0.53.4] — 2026-12-30
+
+面向 **Windows / Mac 双端高速画面传输与跨平台剪贴板文件同步（含 Mac 轻代理正式版 `v0.2.3`）** 的核心体验与稳定性正式版：默认开启「匹配本地显示分辨率」并与「原始像素 1:1」自动联动实现零滚动条点对点清晰显示；彻底修复 Mac 虚拟显示器（`CGVirtualDisplay`）Obj-C/Swift ARC 引用计数泄漏支持无限次热切换；全链路重构 Windows ↔ macOS 双向剪贴板复制文件（支持 200 MB+ 大文件高速稳定传输、实时接收进度提示与第三方远控占位文件隔离），并修复 Windows 虚拟屏重复切换、特权服务命名管道抢占与 WASAPI 音频异常刷屏。同时同步发布 **macOS 桌面端正式版 `macos-v0.11.1`**（Build `33`，含 Apple Silicon `arm64` DMG）。
+
+### Added
+- **「匹配本地显示分辨率」默认启用并与「原始像素 1:1」自动联动（双端 + Mac 轻代理 `v0.2.3`）**：
+  - `WinStreamAdaptResolution` / `MacStream.AdaptResolution` 默认开启并按设备持久化记忆，开启时自动切换至 **原始像素 1:1** 零重采样渲染，关闭时恢复 **等比适应窗口**；统一采用微软规范中文术语文案。
+  - 双端视口严格向下取偶（`Floor & ~1`），Mac 轻代理采用 2px 偶像素对齐与分 DPI HiDPI 策略（仅 `scale >= 1.75` 启用 2× HiDPI），`player.js` 增加亚像素容错彻底消除 1:1 模式偶发滚动条。
+- **剪贴板大文件双向实时进度提示**：
+  - `ClipboardFileBatchReceiver` 新增 `ProgressChanged` 事件并转发至 `FileTransferNoticeReceived`，传输或接收 ≥2 MB 文件时每推进 10% 通过 Toast 实时展示进度与已传/总大小（MB）。
+
+### Fixed
+- **全链路修复 Windows ↔ macOS 双向剪贴板复制文件与大文件（200 MB+）传输稳定性**：
+  - 修复 Mac 轻代理 `MacP2pMuxStream.send` 并发交织撕裂 JSON 字节流与 120ms 假流控打爆窗口断连的根因：新增整条消息串行锁 `sendLock` 与 `NSCondition` 严格阻塞式滑动窗口；双端 P2P 滑动窗口同步提升至 `192`（乱序窗口 `512`、单 tick 重传上限 `32`），分块调整为 64 KB 并为 Mac 端收发循环套用 `autoreleasepool`，实测 200 MB+ 文件高速稳定传输不掉线。
+  - 修复 `WinStreamSession` / `WinStreamHostEngine` / `MacStreamSession` 控制流 2 秒写超时中途截断撕裂 JSON 帧及静默丢块问题，改用无短超时原子行写入，控制流读取缓冲统一提升至 4 MB；双端接收器（`ClipboardFileBatchReceiver` / `MacClipboardFileBatchReceiver`）补齐 `ExpectedSize` 字节完整性校验与 60 秒陈旧批次自动淘汰。
+  - 全链路屏蔽第三方远控软件周期写入剪贴板的 0 字节隐藏占位文件（如网易 UU 远程 `.uuremote_aeaww*`、ToDesk / 向日葵 / RustDesk / Parsec 等），彻底杜绝传输大文件中途被误取消及剪贴板被覆盖。
+  - Windows 客户端 `StreamClipboardSyncTracker.ApplyRemoteFiles` 改用原生 Win32 `CF_HDROP` + `Preferred DropEffect (DROPEFFECT_COPY)` 带 10 次重试直接写入（文本/图片 5 次重试），告别 WPF OLE 偶发被占静默失败贴出旧文件；同步修复多标签页切换后后台收完大文件被静默丢弃的问题，并引入基于文件头尾 4KB 哈希的稳定内容摘要与跨会话来源标记彻底防双高速会话乒乓反射。
+- **修复 Mac 虚拟显示器（`CGVirtualDisplay`）ARC 引用计数泄漏与单模式精确激活（Mac 轻代理 `v0.2.3`）**：
+  - 改用 `Unmanaged<AnyObject>` + `.takeRetainedValue()` 配平 Obj-C `alloc`/`init*` 所有权，彻底解决断连后虚拟显示器滞留不销毁导致二次适配失败的问题；仅传递唯一目标分辨率模式并安全兼容无头 Mac 拓扑。
+- **修复公网超清无损补丁死循环与 Windows 被控端稳定性**：
+  - 修复 Mac 轻代理公网 `220KB` 预算下将未收敛续传块误判为切窗导致的无限 `wipe` 死循环；修复 `WinStreamVirtualDisplayManager` 刷新率不匹配时每秒重复调用 `ChangeDisplaySettingsExW` 引起的画面抖动；修复 Windows 特权服务命名管道抢占异常刷屏与 WASAPI 无设备每秒报错，并统一桌面模式双端远端指针形状同步。
+
+### Verification
+- Build：`dotnet build RemoteFlow.slnx -c Release`（0 警告、0 错误）；`swiftc -O` 编译 `RemoteFlowAgent` `v0.2.3`（0 警告、0 错误）；`node --check player.js` 通过。
+- Tests：`RemoteFlow.Core.Tests` 201 通过；`RemoteFlow.IntegrationTests` 1,074 通过 / 5 跳过；`RemoteFlow.IntegrationTests.Mac` 10 通过。
+- 未执行：`RemoteFlow.IntegrationTests.Windows`、Windows 本机启动冒烟（本次构建机为 macOS arm64）。
+
+### Artifacts
+- `RemoteFlow-v0.53.4-win-x64.exe`
+  - Size：221,423,020 bytes
+  - SHA-256：`BF9D79DD4624198FFA80A1C7BB26525DF392114FF5E48E0593E32781E36CF4A1`
+- `RemoteFlow-v0.53.4-win-x64.zip`（内含同一份 EXE）
+  - Size：93,318,069 bytes
+  - SHA-256：`579BEFF11EA98C2A3D87B091138CE72D20068E74120B4FFBD23F7EE90B5F35D7`
+- `RemoteFlow-MacAgent-v0.2.3.command`（Mac 轻代理脱机安装 / 原地升级脚本）
+  - Size：616,272 bytes
+  - SHA-256：`BA2CEBCF0320E1F343B2F3ABA068DD2BA57270E7344630E5C5269F4171C32A80`
+- `RemoteFlow-v0.53.4-source.zip`（白名单源码快照，见 GitHub Release `v0.53.4`）
+
+---
+
+## [macOS 0.11.1] — 2026-12-30
+
+macOS 桌面端（Apple Silicon `arm64`，Build `33`）补齐双端高速画面双向剪贴板文件/图片同步、Finder 原生拖拽传文件与同步进度浮层，默认启用「匹配本地显示分辨率」并与「原始像素 1:1」自动联动，同时全面升级 P2P 滑动窗口吞吐（提速约 4 倍）、全链路屏蔽第三方远控剪贴板占位文件并附带 **Mac 轻代理正式版 `v0.2.3`**。完整说明见 [releases/macos-v0.11.1/CHANGELOG.md](releases/macos-v0.11.1/CHANGELOG.md)。
+
+### Artifacts
+- `RemoteFlow-v0.11.1-macos-arm64.dmg`
+  - Size：78,006,566 bytes
+  - SHA-256：`6F5E241D79A7ECE5F7E11B7E3C6DB75C65F3DFC3D7171C90221A6013EA5F29F9`
+- `RemoteFlow-MacAgent-v0.2.3.command`
+  - Size：616,272 bytes
+  - SHA-256：`BA2CEBCF0320E1F343B2F3ABA068DD2BA57270E7344630E5C5269F4171C32A80`
+- `RemoteFlow-macos-v0.11.1-source.zip`（白名单源码快照，见 GitHub Release `macos-v0.11.1`）
+
+---
+
 ## [0.53.3] — 2026-12-30
 
 面向 **Windows / Mac 双端高速画面传输（含 Windows 内建高速被控服务与 Mac 轻代理 `v0.2.2`）** 的刷新稳定性与无损补丁一致性专项正式版：彻底根治跨窗口切换时 256×256 旧窗口残影贴片钉死在屏幕中央的问题、修复 Mac 轻代理内外网补丁预算倒挂导致的百波截屏风暴、补齐双端 6 波熔断退避与客户端离屏缓存强一致协议，并解决 macOS 双进程抢答 P2P Offer 冲突。同时同步发布 **macOS 桌面端正式版 `macos-v0.11.0`**（独立版本线，含 Apple Silicon `arm64` DMG）。
