@@ -761,17 +761,10 @@
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
 
-                <!-- 总进度细条（有活跃任务时） -->
-                <ProgressBar Grid.Row="0" Height="2.5" BorderThickness="0"
-                             Value="{Binding FileTransfer.TotalProgressPercent, Mode=OneWay}" Maximum="100"
-                             Background="Transparent" Foreground="{DynamicResource Brand.Default}"
-                             Visibility="{Binding FileTransfer.HasActiveTransfers, Converter={StaticResource BoolToVisibility}}" />
-
                 <!-- 队列顶栏：汇总速率/剩余时间 + 折叠开关 -->
-                <Grid Grid.Row="1" Margin="14,8,10,8">
+                <Grid Grid.Row="0" Margin="14,8,10,8">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
@@ -804,7 +797,7 @@
                 </Grid>
 
                 <!-- 队列明细 -->
-                <ScrollViewer x:Name="QueueScroll" Grid.Row="2" MaxHeight="185"
+                <ScrollViewer x:Name="QueueScroll" Grid.Row="1" MaxHeight="185"
                               VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                               BorderBrush="{DynamicResource Stroke.Subtle}" BorderThickness="0,1,0,0">
                     <ItemsControl ItemsSource="{Binding FileTransfer.Transfers}">
