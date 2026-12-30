@@ -1190,11 +1190,11 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
                                 _virtualDisplayActivatedForAdapt = true;
                                 lastVirtualDisplayRequestMs = nowMs;
                                 activeBroker.ActivateVirtualDisplay(normW, normH, desiredHz);
-                                _ = SendControlJsonAsync(new { t = "notice", msg = $"物理屏不支持 {normW}×{normH}，已启用虚拟屏适配本机分辨率" });
+                                _ = SendControlJsonAsync(new { t = "notice", msg = $"当前物理显示器不支持 {normW}×{normH}，已启用虚拟显示器匹配本地显示分辨率" });
                             }
                             else
                             {
-                                _ = SendControlJsonAsync(new { t = "notice", msg = $"物理屏不支持 {normW}×{normH}（安装后台锁屏服务后可自动启用任意分辨率虚拟屏）" });
+                                _ = SendControlJsonAsync(new { t = "notice", msg = $"当前物理显示器不支持 {normW}×{normH}，安装后台服务后可自动启用虚拟显示器" });
                             }
                         }
                         else if (!_adaptResolution)
@@ -1216,7 +1216,7 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
                             {
                                 _qualityChanged = true;
                                 _idrRequested = true;
-                                _ = SendControlJsonAsync(new { t = "notice", msg = "已还原远端 Windows 原始分辨率" });
+                                _ = SendControlJsonAsync(new { t = "notice", msg = "已恢复远程 Windows 原始显示设置" });
                             }
                         }
                     }

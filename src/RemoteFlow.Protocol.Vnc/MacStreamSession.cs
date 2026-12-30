@@ -111,7 +111,7 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl,
     /// <summary>远端 Mac 轻代理实际协商的采集帧率上限（受物理屏幕刷新率夹紧，如 60Hz 屏返回 60）。</summary>
     public int NegotiatedMaxFps { get; private set; }
     public bool SingleLayerHighRefresh { get; private set; }
-    public bool AdaptResolution { get; private set; }
+    public bool AdaptResolution { get; private set; } = true;
     public long UdpFecRecovered => (_udpReceiver?.FecRecoveredCount ?? 0) + _p2pAssembler.FecRecoveredCount;
     public long UdpLostFrames => (_udpReceiver?.LostFrameCount ?? 0) + _p2pAssembler.LostFrameCount;
 

@@ -79,8 +79,8 @@ public sealed class RdpOptions
     /// <summary>Windows 高速画面单层高刷真彩模式（高码率单层直出、关闭双层 PNG 补丁切换，动静零闪烁）。</summary>
     public bool WinStreamSingleLayerHighRefresh { get; set; }
 
-    /// <summary>Windows 高速画面自动适配本机显示器/窗口分辨率（断开或关闭后自动还原远端原始分辨率）。</summary>
-    public bool WinStreamAdaptResolution { get; set; }
+    /// <summary>Windows 高速画面自动匹配本地显示分辨率（默认开启；关闭或断开连接后自动恢复远程原始显示设置）。</summary>
+    public bool WinStreamAdaptResolution { get; set; } = true;
 
     /// <summary>本次连接是否经 RD 网关。</summary>
     [System.Text.Json.Serialization.JsonIgnore]

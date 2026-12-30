@@ -58,7 +58,7 @@ public sealed partial class SessionTabViewModel
     private bool _streamSingleLayerHighRefresh;
 
     [ObservableProperty]
-    private bool _streamAdaptResolution;
+    private bool _streamAdaptResolution = true;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(GameMouseLabel))]

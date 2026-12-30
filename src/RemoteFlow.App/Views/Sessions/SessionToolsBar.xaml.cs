@@ -219,10 +219,10 @@ public sealed partial class SessionToolsBar : UserControl
 
         var adaptRes = new MenuItem
         {
-            Header = "适配本机分辨率",
+            Header = "匹配本地显示分辨率",
             IsCheckable = true,
             IsChecked = tab.StreamAdaptResolution,
-            ToolTip = "将远端显示器分辨率自动匹配为当前窗口/屏幕尺寸（物理屏不支持时自动启用虚拟屏）；关闭或断开连接后自动还原。",
+            ToolTip = "自动将远程会话的显示分辨率调整为当前窗口或显示器尺寸（物理显示器不支持时将自动启用虚拟显示器）。关闭此选项或断开连接后，远程设备将自动恢复原始显示设置。",
         };
         adaptRes.Click += (_, _) => tab.ToggleStreamAdaptResolution();
         yield return adaptRes;

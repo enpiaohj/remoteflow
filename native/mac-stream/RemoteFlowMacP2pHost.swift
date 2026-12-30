@@ -3587,7 +3587,7 @@ final class MacAdaptiveDisplayManager {
             if alreadyMatched {
                 let tag = useHiDpi ? " HiDPI" : ""
                 macP2pLog("adaptive display: physical mode already matched \(matched.width)x\(matched.height)\(tag) (display=\(physMainID))")
-                return MacAdaptiveDisplayResult(targetDisplayID: physMainID, changed: false, summary: "已匹配物理显示 \(matched.width)×\(matched.height)\(tag)")
+                return MacAdaptiveDisplayResult(targetDisplayID: physMainID, changed: false, summary: "已匹配物理显示分辨率：\(matched.width)×\(matched.height)\(tag)")
             }
 
             let err = CGDisplaySetDisplayMode(physMainID, matched, nil)
@@ -3595,7 +3595,7 @@ final class MacAdaptiveDisplayManager {
                 Thread.sleep(forTimeInterval: 0.18)
                 let tag = useHiDpi ? " HiDPI" : ""
                 macP2pLog("adaptive display: switched physical display \(physMainID) -> \(matched.width)x\(matched.height)\(tag) (px=\(matched.pixelWidth)x\(matched.pixelHeight))")
-                return MacAdaptiveDisplayResult(targetDisplayID: physMainID, changed: true, summary: "已适配本机分辨率：\(matched.width)×\(matched.height)\(tag)")
+                return MacAdaptiveDisplayResult(targetDisplayID: physMainID, changed: true, summary: "远程显示分辨率已调整为 \(matched.width)×\(matched.height)\(tag)")
             }
             macP2pLog("adaptive display: CGDisplaySetDisplayMode failed (err=\(err.rawValue)), falling back to CGVirtualDisplay")
         }
@@ -3613,7 +3613,7 @@ final class MacAdaptiveDisplayManager {
             appliedHiDpi = useHiDpi
             let tag = useHiDpi ? " HiDPI" : ""
             macP2pLog("adaptive display: virtual display \(vid) active -> \(logW)x\(logH)\(tag) (mirrorPhys=\(mirroredPhysicalID))")
-            return MacAdaptiveDisplayResult(targetDisplayID: vid, changed: true, summary: "已适配本机分辨率：\(logW)×\(logH)\(tag)（原生虚拟屏）")
+            return MacAdaptiveDisplayResult(targetDisplayID: vid, changed: true, summary: "远程显示分辨率已调整为 \(logW)×\(logH)\(tag)（虚拟显示器）")
         }
 
         macP2pLog("adaptive display: both physical and virtual display adaptation unavailable for \(logW)x\(logH)")
@@ -4341,7 +4341,7 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
                     let restored = MacAdaptiveDisplayManager.shared.restore(owner: adaptiveDisplayOwner)
                     preferredDisplayID = nil
                     if restored || toggled {
-                        sendCtlJson(["t": "notice", "msg": "已还原远端 Mac 原始分辨率"])
+                        sendCtlJson(["t": "notice", "msg": "已恢复远程 Mac 原始显示设置"])
                         needRestart = true
                     }
                 }
@@ -4357,7 +4357,7 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
                 if let sc = obj["scale"] as? Double, sc >= 0.5, sc <= 4.0 { clientScaleFactor = sc }
                 if let ar = obj["adaptRes"] as? Bool { adaptResolution = ar }
                 if adaptResolution && (abs(vw - prevW) >= 16 || abs(vh - prevH) >= 16 || preferredDisplayID == nil) {
-                    scheduleAdaptiveDisplayResize()
+                    scheduleAdaptiveDisplayResize(delay: (prevW == 0 || preferredDisplayID == nil) ? 0.08 : 0.45)
                 }
             }
         case "restart":
@@ -4499,7 +4499,7 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
         return (min(nativeW, alignedW) & ~1, min(nativeH, alignedH) & ~1)
     }
 
-    private func scheduleAdaptiveDisplayResize() {
+    private func scheduleAdaptiveDisplayResize(delay: Double = 0.45) {
         pendingViewportWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self = self, !self.closed, self.adaptResolution else { return }
@@ -4518,7 +4518,7 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
             }
         }
         pendingViewportWork = work
-        queue.asyncAfter(deadline: .now() + 0.45, execute: work)
+        queue.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func startCaptureAndReplyHello(retryCount: Int = 0) {

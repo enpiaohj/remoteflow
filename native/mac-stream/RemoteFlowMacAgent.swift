@@ -38,7 +38,7 @@ struct AgentConfig: Codable {
 }
 
 let kAgentVersion = "0.2.3"
-let kAgentBuild = "0.2.3-rc.3"
+let kAgentBuild = "0.2.3-rc.4"
 
 struct ClientHello: Codable {
     var token: String
@@ -1517,7 +1517,7 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
         return (min(nativeW, alignedW) & ~1, min(nativeH, alignedH) & ~1)
     }
 
-    private func scheduleAdaptiveDisplayResize() {
+    private func scheduleAdaptiveDisplayResize(delay: Double = 0.45) {
         pendingViewportWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self = self, !self.closed, self.adaptResolution else { return }
@@ -1536,7 +1536,7 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
             }
         }
         pendingViewportWork = work
-        queue.asyncAfter(deadline: .now() + 0.45, execute: work)
+        queue.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func startCaptureAndReplyHello(retryCount: Int = 0) {
@@ -2447,7 +2447,7 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
                     let restored = MacAdaptiveDisplayManager.shared.restore(owner: adaptiveDisplayOwner)
                     preferredDisplayID = nil
                     if restored || toggled {
-                        sendEvent(["t": "notice", "msg": "已还原远端 Mac 原始分辨率"])
+                        sendEvent(["t": "notice", "msg": "已恢复远程 Mac 原始显示设置"])
                         needRestart = true
                     }
                 }
@@ -2465,7 +2465,7 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
                 if let sc = msg.scale, sc >= 0.5, sc <= 4.0 { clientScaleFactor = sc }
                 if let ar = msg.adaptRes { adaptResolution = ar }
                 if adaptResolution && (abs(vw - prevW) >= 16 || abs(vh - prevH) >= 16 || preferredDisplayID == nil) {
-                    scheduleAdaptiveDisplayResize()
+                    scheduleAdaptiveDisplayResize(delay: (prevW == 0 || preferredDisplayID == nil) ? 0.08 : 0.45)
                 }
             }
         case "restart":

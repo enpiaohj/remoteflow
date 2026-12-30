@@ -592,7 +592,10 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
             _noticeBanner.Hidden = false;
             _noticeAutoHideTimer?.Invalidate();
             _noticeAutoHideTimer = null;
-            if (notice.Contains("分辨率", StringComparison.Ordinal) || notice.Contains("虚拟屏", StringComparison.Ordinal))
+            if (notice.Contains("分辨率", StringComparison.Ordinal)
+                || notice.Contains("显示设置", StringComparison.Ordinal)
+                || notice.Contains("虚拟显示器", StringComparison.Ordinal)
+                || notice.Contains("虚拟屏", StringComparison.Ordinal))
             {
                 _noticeAutoHideTimer = NSTimer.CreateScheduledTimer(4.0, _ =>
                 {

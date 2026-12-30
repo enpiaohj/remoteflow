@@ -1084,8 +1084,8 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
         {
             if (enabled) ReportContainerPhysicalViewport();
             ShowToast(enabled
-                ? "正在适配本机分辨率（断开自动还原）…"
-                : "正在还原远端 Mac 原始分辨率…");
+                ? "已启用匹配本地显示分辨率，正在调整远程显示设置…"
+                : "已关闭匹配本地显示分辨率，正在恢复远程原始显示设置…");
         }
     }
 
@@ -1103,7 +1103,10 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
         if (_disposed) return;
         _logger.LogInformation("MacStream 远端通知：{Message}", message);
         if (!string.IsNullOrWhiteSpace(message)
-            && (message.Contains("分辨率", StringComparison.Ordinal) || message.Contains("虚拟屏", StringComparison.Ordinal)))
+            && (message.Contains("分辨率", StringComparison.Ordinal)
+                || message.Contains("显示设置", StringComparison.Ordinal)
+                || message.Contains("虚拟显示器", StringComparison.Ordinal)
+                || message.Contains("虚拟屏", StringComparison.Ordinal)))
         {
             Dispatcher.BeginInvoke(() => { if (!_disposed && IsVisible) ShowToast(message); });
         }

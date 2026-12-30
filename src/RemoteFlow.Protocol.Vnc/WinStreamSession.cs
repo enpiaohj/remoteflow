@@ -480,7 +480,7 @@ public sealed class WinStreamSession : IRemoteSession, IWinStreamSessionControl,
 
     public int TargetFps { get; private set; }
     public bool SingleLayerHighRefresh { get; private set; }
-    public bool AdaptResolution { get; private set; }
+    public bool AdaptResolution { get; private set; } = true;
 
     public Task SetRefreshRateAsync(int targetFps, CancellationToken ct = default)
     {

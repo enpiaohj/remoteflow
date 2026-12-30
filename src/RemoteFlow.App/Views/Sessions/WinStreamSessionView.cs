@@ -473,8 +473,8 @@ public sealed class WinStreamSessionView : ContentControl, IDisposable
         {
             if (enabled) ReportContainerPhysicalViewport();
             ShowToast(enabled
-                ? "正在适配本机分辨率（断开自动还原）…"
-                : "正在还原远端原始分辨率…");
+                ? "已启用匹配本地显示分辨率，正在调整远程显示设置…"
+                : "已关闭匹配本地显示分辨率，正在恢复远程原始显示设置…");
         }
     }
 

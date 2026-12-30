@@ -23,7 +23,7 @@ public interface IMacStreamSessionControl
     Task SetAudioMutedAsync(bool muted, CancellationToken ct = default) => Task.CompletedTask;
     int TargetFps => 0;
     bool SingleLayerHighRefresh => false;
-    bool AdaptResolution => false;
+    bool AdaptResolution => true;
     Task SetRefreshRateAsync(int targetFps) => Task.CompletedTask;
     Task SetSingleLayerHighRefreshAsync(bool enabled) => Task.CompletedTask;
     Task SetAdaptResolutionAsync(bool enabled, int targetWidth = 0, int targetHeight = 0, double scaleFactor = 1.0) => Task.CompletedTask;

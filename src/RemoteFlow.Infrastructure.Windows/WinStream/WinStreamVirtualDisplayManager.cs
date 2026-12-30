@@ -943,7 +943,7 @@ public static class WinStreamVirtualDisplayManager
                     && cur.dmPelsHeight == matched.dmPelsHeight
                     && (cur.dmDisplayFrequency == matched.dmDisplayFrequency || targetHz <= 0))
                 {
-                    summary = $"已匹配物理显示 {matched.dmPelsWidth}×{matched.dmPelsHeight}@{matched.dmDisplayFrequency}Hz";
+                    summary = $"已匹配物理显示分辨率：{matched.dmPelsWidth}×{matched.dmPelsHeight} @ {matched.dmDisplayFrequency} Hz";
                     return true;
                 }
 
@@ -962,7 +962,7 @@ public static class WinStreamVirtualDisplayManager
                 }
 
                 changed = true;
-                summary = $"已适配本机分辨率：{matched.dmPelsWidth}×{matched.dmPelsHeight}@{matched.dmDisplayFrequency}Hz";
+                summary = $"远程显示分辨率已调整为 {matched.dmPelsWidth}×{matched.dmPelsHeight} @ {matched.dmDisplayFrequency} Hz";
                 log?.Invoke($"已临时切换物理显示器 {deviceName} -> {matched.dmPelsWidth}×{matched.dmPelsHeight}@{matched.dmDisplayFrequency}Hz（原始 {_savedPhysicalMode.Value.Width}×{_savedPhysicalMode.Value.Height}）。");
                 return true;
             }
