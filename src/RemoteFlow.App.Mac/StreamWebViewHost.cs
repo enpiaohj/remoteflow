@@ -58,11 +58,12 @@ public interface IFastStreamSessionController
 /// </summary>
 internal sealed class StreamWebViewHost : NSView
 {
-    private readonly WKWebView _webView;
+    private readonly FileDropWKWebView _webView;
     private readonly MessageBridge _bridge;
     private bool _tornDown;
 
     public event Action<JsonElement>? MessageReceived;
+    public event Action<IReadOnlyList<string>>? FilesDropped;
 
     public StreamWebViewHost()
     {
@@ -117,7 +118,7 @@ internal sealed class StreamWebViewHost : NSView
         config.UserContentController.AddUserScript(
             new WKUserScript(new NSString(shimJs), WKUserScriptInjectionTime.AtDocumentStart, isForMainFrameOnly: true));
 
-        _webView = new WKWebView(new CGRect(0, 0, 800, 500), config)
+        _webView = new FileDropWKWebView(new CGRect(0, 0, 800, 500), config, paths => FilesDropped?.Invoke(paths))
         {
             TranslatesAutoresizingMaskIntoConstraints = false,
         };
@@ -167,6 +168,40 @@ internal sealed class StreamWebViewHost : NSView
             _webView.StopLoading();
         }
         catch { }
+    }
+
+    private sealed class FileDropWKWebView : WKWebView
+    {
+        private readonly Action<IReadOnlyList<string>> _onFilesDropped;
+
+        public FileDropWKWebView(CGRect frame, WKWebViewConfiguration config, Action<IReadOnlyList<string>> onFilesDropped)
+            : base(frame, config)
+        {
+            _onFilesDropped = onFilesDropped;
+            RegisterForDraggedTypes([StreamClipboardSyncTracker.PasteboardTypeFileUrl, "NSFilenamesPboardType"]);
+        }
+
+        public override NSDragOperation DraggingEntered(INSDraggingInfo sender)
+            => StreamClipboardSyncTracker.ExtractFilePaths(sender.DraggingPasteboard).Count > 0
+                ? NSDragOperation.Copy
+                : base.DraggingEntered(sender);
+
+        public override NSDragOperation DraggingUpdated(INSDraggingInfo sender)
+            => StreamClipboardSyncTracker.ExtractFilePaths(sender.DraggingPasteboard).Count > 0
+                ? NSDragOperation.Copy
+                : base.DraggingUpdated(sender);
+
+        public override bool PerformDragOperation(INSDraggingInfo sender)
+        {
+            var paths = StreamClipboardSyncTracker.ExtractFilePaths(sender.DraggingPasteboard);
+            var files = paths.Where(p => !Directory.Exists(p) && File.Exists(p)).ToList();
+            if (files.Count > 0)
+            {
+                _onFilesDropped(files);
+                return true;
+            }
+            return base.PerformDragOperation(sender);
+        }
     }
 
     private sealed class MessageBridge(StreamWebViewHost owner) : NSObject, IWKScriptMessageHandler

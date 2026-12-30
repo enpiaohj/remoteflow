@@ -29,12 +29,16 @@ public sealed class MacStreamSessionView : NSView, IFastStreamSessionController
     private readonly NSTextField _statusLabel;
     private readonly NSButton _reconnectBtn;
     private readonly NSButton _fallbackVncOverlayBtn;
+    private readonly NSView _toastPill;
+    private readonly NSTextField _toastLabel;
 
+    private readonly StreamClipboardSyncTracker _clipboardSync = new();
+    private readonly SemaphoreSlim _clipFileSendGate = new(1, 1);
+    private CancellationTokenSource? _clipFileSendCts;
     private NSTimer? _clipboardTimer;
     private NSTimer? _firstFrameTimer;
     private NSTimer? _resizeTimer;
-    private string _lastClipboardText = string.Empty;
-    private nint _lastObservedPasteboardCount = -1;
+    private NSTimer? _toastTimer;
     private bool _playerReady;
     private bool _playerStarted;
     private bool _firstFrameSeen;
@@ -254,9 +258,35 @@ public sealed class MacStreamSessionView : NSView, IFastStreamSessionController
             overlayCol.BottomAnchor.ConstraintEqualTo(_overlayCard.BottomAnchor),
         });
 
+        // ── 底部居中轻量 Toast 浮层（文件同步进度 / 粘贴就绪提示，3 秒自动消失）──
+        _toastPill = new NSView { TranslatesAutoresizingMaskIntoConstraints = false, WantsLayer = true, Hidden = true };
+        _toastPill.Layer!.CornerRadius = 16;
+        _toastPill.Layer.BackgroundColor = NSColor.FromRgba(17 / 255f, 24 / 255f, 39 / 255f, 0.92f).CGColor;
+        _toastPill.Layer.BorderWidth = 1;
+        _toastPill.Layer.BorderColor = NSColor.White.ColorWithAlphaComponent(0.14f).CGColor;
+        _toastLabel = new NSTextField
+        {
+            StringValue = string.Empty,
+            Bordered = false, Editable = false, Selectable = false, DrawsBackground = false,
+            Font = NSFont.SystemFontOfSize(12),
+            TextColor = NSColor.White,
+            LineBreakMode = NSLineBreakMode.TruncatingTail,
+            MaximumNumberOfLines = 1,
+            TranslatesAutoresizingMaskIntoConstraints = false,
+        };
+        _toastPill.AddSubview(_toastLabel);
+        NSLayoutConstraint.ActivateConstraints(new[]
+        {
+            _toastLabel.LeadingAnchor.ConstraintEqualTo(_toastPill.LeadingAnchor, 14),
+            _toastLabel.TrailingAnchor.ConstraintEqualTo(_toastPill.TrailingAnchor, -14),
+            _toastLabel.TopAnchor.ConstraintEqualTo(_toastPill.TopAnchor, 6),
+            _toastLabel.BottomAnchor.ConstraintEqualTo(_toastPill.BottomAnchor, -6),
+        });
+
         AddSubview(_host);
         AddSubview(_permBanner);
         AddSubview(_overlayCard);
+        AddSubview(_toastPill);
 
         NSLayoutConstraint.ActivateConstraints(new[]
         {
@@ -271,20 +301,28 @@ public sealed class MacStreamSessionView : NSView, IFastStreamSessionController
 
             _overlayCard.CenterXAnchor.ConstraintEqualTo(_host.CenterXAnchor),
             _overlayCard.CenterYAnchor.ConstraintEqualTo(_host.CenterYAnchor),
+
+            _toastPill.CenterXAnchor.ConstraintEqualTo(_host.CenterXAnchor),
+            _toastPill.BottomAnchor.ConstraintEqualTo(_host.BottomAnchor, -22),
+            _toastPill.WidthAnchor.ConstraintLessThanOrEqualTo(_host.WidthAnchor, 0.85f),
         });
 
         _host.MessageReceived += OnFrontendMessage;
+        _host.FilesDropped += OnHostFilesDropped;
         _session.StateChanged += OnStateChanged;
         _session.ConnectNoticeChanged += OnConnectNoticeChanged;
         _session.VideoSizeUpdated += OnVideoSizeUpdated;
         _session.PatchMessageReceived += OnPatchMessage;
         _session.CursorShapeReceived += OnCursorShapeReceived;
         _session.ClipboardTextReceived += OnRemoteClipboardText;
+        _session.ClipboardImageReceived += OnRemoteClipboardImage;
+        _session.ClipboardFilesReceived += OnRemoteClipboardFiles;
+        _session.FileTransferNoticeReceived += OnFileTransferNotice;
         _session.PermissionsUpdated += OnPermissionsUpdated;
         _session.NoticeRaised += OnNoticeRaised;
         _session.StatsUpdated += OnStatsUpdated;
 
-        _clipboardTimer = NSTimer.CreateRepeatingTimer(TimeSpan.FromMilliseconds(750), _ => PollLocalClipboard());
+        _clipboardTimer = NSTimer.CreateRepeatingTimer(TimeSpan.FromMilliseconds(250), _ => TryPushLocalClipboard());
         NSRunLoop.Main.AddTimer(_clipboardTimer, NSRunLoopMode.Common);
 
         if (_session.State == ConnectionState.Connected)
@@ -313,14 +351,22 @@ public sealed class MacStreamSessionView : NSView, IFastStreamSessionController
         _resizeTimer = null;
         _noticeAutoHideTimer?.Invalidate();
         _noticeAutoHideTimer = null;
+        _toastTimer?.Invalidate();
+        _toastTimer = null;
+        var prevClipCts = Interlocked.Exchange(ref _clipFileSendCts, null);
+        try { prevClipCts?.Cancel(); prevClipCts?.Dispose(); } catch { }
 
         _host.MessageReceived -= OnFrontendMessage;
+        _host.FilesDropped -= OnHostFilesDropped;
         _session.StateChanged -= OnStateChanged;
         _session.ConnectNoticeChanged -= OnConnectNoticeChanged;
         _session.VideoSizeUpdated -= OnVideoSizeUpdated;
         _session.PatchMessageReceived -= OnPatchMessage;
         _session.CursorShapeReceived -= OnCursorShapeReceived;
         _session.ClipboardTextReceived -= OnRemoteClipboardText;
+        _session.ClipboardImageReceived -= OnRemoteClipboardImage;
+        _session.ClipboardFilesReceived -= OnRemoteClipboardFiles;
+        _session.FileTransferNoticeReceived -= OnFileTransferNotice;
         _session.PermissionsUpdated -= OnPermissionsUpdated;
         _session.NoticeRaised -= OnNoticeRaised;
         _session.StatsUpdated -= OnStatsUpdated;
@@ -555,6 +601,10 @@ public sealed class MacStreamSessionView : NSView, IFastStreamSessionController
                 NSApplication.SharedApplication.BeginInvokeOnMainThread(TryStartPlayer);
                 break;
 
+            case "syncClipboardNow":
+                NSApplication.SharedApplication.BeginInvokeOnMainThread(() => TryPushLocalClipboard(force: true));
+                break;
+
             case "ctrl":
                 if (msg.TryGetProperty("data", out var dataEl))
                     _ = _session.SendControlJsonAsync(dataEl.GetRawText());
@@ -629,39 +679,139 @@ public sealed class MacStreamSessionView : NSView, IFastStreamSessionController
     private void OnCursorShapeReceived(string b64, int hx, int hy)
         => _host.PostJson(new { type = "cursor", b64, hx, hy });
 
+    private void ShowToast(string message)
+    {
+        if (_detached || string.IsNullOrWhiteSpace(message)) return;
+        NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+        {
+            if (_detached) return;
+            _toastLabel.StringValue = message;
+            _toastPill.Hidden = false;
+            _toastTimer?.Invalidate();
+            _toastTimer = NSTimer.CreateScheduledTimer(3.2, _ =>
+            {
+                if (!_detached) _toastPill.Hidden = true;
+            });
+        });
+    }
+
+    private void OnHostFilesDropped(IReadOnlyList<string> files)
+    {
+        if (_detached || files.Count == 0 || _session.State != ConnectionState.Connected) return;
+        if (_session.Profile.Vnc.ViewOnly)
+        {
+            ShowToast("仅查看模式不允许向远端传输文件");
+            return;
+        }
+        ShowToast(files.Count == 1
+            ? $"正在发送到 Mac 桌面：{Path.GetFileName(files[0])}"
+            : $"正在发送 {files.Count} 个文件到 Mac 桌面…");
+        _ = Task.Run(async () =>
+        {
+            foreach (var p in files)
+            {
+                if (_detached) break;
+                try
+                {
+                    await _session.SendFileToRemoteDesktopAsync(p, progress => ShowToast(progress)).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    _logger?.LogWarning(ex, "MacStream (macOS) 拖拽文件发送失败：{File}", p);
+                    ShowToast($"发送文件失败：{ex.Message}");
+                }
+            }
+        });
+    }
+
     private void OnRemoteClipboardText(string text)
     {
         if (string.IsNullOrEmpty(text)) return;
         NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
         {
             if (_detached || Hidden || Window is null) return;
-            _lastClipboardText = text;
-            var pb = NSPasteboard.GeneralPasteboard;
-            pb.ClearContents();
-            pb.WriteObjects([(NSString)text]);
-            _lastObservedPasteboardCount = pb.ChangeCount;
-            WinStreamSessionView.SharedRemotePasteboardChangeCount = pb.ChangeCount;
+            _clipboardSync.ApplyRemoteText(text);
         });
     }
 
-    private void PollLocalClipboard()
+    private void OnRemoteClipboardImage(byte[] png)
     {
-        if (_detached || Hidden || Window is null || !Window.IsKeyWindow || _session.State != ConnectionState.Connected) return;
-        var pb = NSPasteboard.GeneralPasteboard;
-        var curCount = pb.ChangeCount;
-        if (curCount == _lastObservedPasteboardCount) return;
-        if (curCount == WinStreamSessionView.SharedRemotePasteboardChangeCount)
+        if (png is not { Length: > 32 }) return;
+        NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
         {
-            _lastObservedPasteboardCount = curCount;
+            if (_detached || Hidden || Window is null) return;
+            _clipboardSync.ApplyRemoteImagePng(png);
+        });
+    }
+
+    private void OnRemoteClipboardFiles(IReadOnlyList<string> paths)
+    {
+        if (_detached || paths.Count == 0) return;
+        NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+        {
+            if (_detached || Hidden || Window is null) return;
+            _clipboardSync.ApplyRemoteFiles(paths);
+            ShowToast(paths.Count == 1
+                ? $"已从远端同步文件“{Path.GetFileName(paths[0])}”到本机剪贴板，可直接粘贴。"
+                : $"已从远端同步 {paths.Count} 个文件到本机剪贴板，可直接粘贴。");
+        });
+    }
+
+    private void OnFileTransferNotice(string message) => ShowToast(message);
+
+    private void TryPushLocalClipboard(bool force = false)
+    {
+        if (_detached || Hidden || Window is null || (!force && !Window.IsKeyWindow)
+            || _session.State != ConnectionState.Connected || _session.Profile.Vnc.ViewOnly)
             return;
-        }
-        _lastObservedPasteboardCount = curCount;
-        var text = pb.GetStringForType(NSPasteboard.NSPasteboardTypeString);
-        if (!string.IsNullOrEmpty(text) && text != _lastClipboardText)
+
+        var (text, png, files) = _clipboardSync.TryTakeLocalUpdate(force);
+        if (files is { Count: > 0 })
         {
-            _lastClipboardText = text;
+            StartClipboardFileSend(files);
+        }
+        else if (!string.IsNullOrEmpty(text))
+        {
             _ = _session.SendClipboardTextAsync(text);
         }
+        else if (png is { Length: > 0 })
+        {
+            _ = _session.SendClipboardImagePngAsync(png);
+        }
+    }
+
+    private void StartClipboardFileSend(IReadOnlyList<string> files)
+    {
+        var nextCts = new CancellationTokenSource();
+        var prev = Interlocked.Exchange(ref _clipFileSendCts, nextCts);
+        try { prev?.Cancel(); prev?.Dispose(); } catch { }
+        var ct = nextCts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await _clipFileSendGate.WaitAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    await _session.SendClipboardFilesAsync(files, p => ShowToast(p), ct).ConfigureAwait(false);
+                }
+                finally
+                {
+                    _clipFileSendGate.Release();
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                _clipboardSync.InvalidateLastSyncedFiles(files);
+            }
+            catch (Exception ex)
+            {
+                _clipboardSync.InvalidateLastSyncedFiles(files);
+                _logger?.LogWarning(ex, "MacStream (macOS) 剪贴板文件同步失败");
+                ShowToast($"剪贴板文件同步失败：{ex.Message}");
+            }
+        }, CancellationToken.None);
     }
 
     private void OnStatsUpdated(MacStreamStats stats)

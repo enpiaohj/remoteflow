@@ -96,13 +96,32 @@ internal sealed class StreamClipboardSyncTracker
         _lastSyncedDigest = digest;
         try
         {
+            var dataObj = new DataObject();
             var sc = new StringCollection();
             foreach (var f in files) sc.Add(f.FullName);
-            Clipboard.SetFileDropList(sc);
+            dataObj.SetFileDropList(sc);
+            // 显式标记 DROPEFFECT_COPY (1)，确保从 Temp\RemoteFlowClipboard 粘贴到同盘目录时始终执行复制而非移动。
+            var dropEffect = new MemoryStream(BitConverter.GetBytes(1));
+            dataObj.SetData("Preferred DropEffect", dropEffect);
+            Clipboard.SetDataObject(dataObj, copy: true);
             var seq = GetClipboardSequenceNumber();
             _lastObservedSeq = seq;
             _hasObservedSeq = true;
             RecordSharedRemoteApply(seq, digest);
+        }
+        catch { }
+    }
+
+    /// <summary>当文件同步因网络异常或中途取消未完成时，撤销上次已记摘要，允许用户下次按 Ctrl+V / Cmd+V 重试。</summary>
+    public void InvalidateLastSyncedFiles(IReadOnlyList<string> filePaths)
+    {
+        try
+        {
+            var files = ClipboardFileSender.FilterRegularFiles(filePaths);
+            if (files.Count == 0) return;
+            var digest = ClipboardFileSender.ComputeFilesDigest(files);
+            if (string.Equals(_lastSyncedDigest, digest, StringComparison.Ordinal))
+                _lastSyncedDigest = null;
         }
         catch { }
     }

@@ -23,6 +23,7 @@ internal static class WinStreamHostClipboard
     private const uint GmemMoveable = 0x0002;
     private const uint GmemZeroInit = 0x0040;
     private static readonly uint CfPng = RegisterClipboardFormatW("PNG");
+    private static readonly uint CfPreferredDropEffect = RegisterClipboardFormatW("Preferred DropEffect");
 
     public static uint GetSequenceNumber() => GetClipboardSequenceNumber();
 
@@ -311,6 +312,26 @@ internal static class WinStreamHostClipboard
             {
                 GlobalFree(hMem);
                 return false;
+            }
+            // 显式写入 Preferred DropEffect = DROPEFFECT_COPY (1)，防止同盘粘贴时资源管理器把暂存文件「移动」走导致二次粘贴失败。
+            if (CfPreferredDropEffect != 0)
+            {
+                var hEffect = GlobalAlloc(GmemMoveable | GmemZeroInit, (UIntPtr)4);
+                if (hEffect != IntPtr.Zero)
+                {
+                    var effPtr = GlobalLock(hEffect);
+                    if (effPtr != IntPtr.Zero)
+                    {
+                        Marshal.WriteInt32(effPtr, 0, 1); // DROPEFFECT_COPY
+                        GlobalUnlock(hEffect);
+                        if (SetClipboardData(CfPreferredDropEffect, hEffect) == IntPtr.Zero)
+                            GlobalFree(hEffect);
+                    }
+                    else
+                    {
+                        GlobalFree(hEffect);
+                    }
+                }
             }
             return true;
         }

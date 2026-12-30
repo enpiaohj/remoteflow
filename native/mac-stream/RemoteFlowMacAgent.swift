@@ -38,7 +38,7 @@ struct AgentConfig: Codable {
 }
 
 let kAgentVersion = "0.2.3"
-let kAgentBuild = "0.2.3-rc.7"
+let kAgentBuild = "0.2.3-rc.8"
 
 struct ClientHello: Codable {
     var token: String
@@ -1162,6 +1162,10 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
     private let audioQueue = DispatchQueue(label: "cn.remoteflow.mac-agent.audio", qos: .userInteractive)
     private let fileReceiver = MacHostFileReceiver()
     private let clipFileReceiver = MacClipboardFileBatchReceiver()
+    private let clipFileSender = MacClipboardFileSendCoordinator()
+    private let clipboardLock = NSLock()
+    private var lastClipboardDigest = ""
+    private let fileTxPermits = DispatchSemaphore(value: 4)
     private let audioEncoder = MacImaAdpcmEncoder()
     private var audioEnabled = true
     private var lastClipboardChangeCount = NSPasteboard.general.changeCount
@@ -1267,6 +1271,8 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
             _ = MacAdaptiveDisplayManager.shared.restore(owner: self.adaptiveDisplayOwner)
             self.preferredDisplayID = nil
             self.fileReceiver.disposeAll()
+            self.clipFileSender.cancel()
+            self.clipFileReceiver.abortAll()
             if self.hasSleepAssertion {
                 IOPMAssertionRelease(self.sleepAssertionID)
                 self.hasSleepAssertion = false
@@ -1927,6 +1933,21 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
         sendRaw(makePacket(type: .serverEvent, timestampUs: nowMicros(), payload: data))
     }
 
+    /// 带轻量在途背压的事件发送（供大文件分块同步专用，防止数百 MB 分块一次性涌入 NWConnection 内存）。
+    private func sendEventThrottled(_ dict: [String: Any]) {
+        guard !closed, let data = try? JSONSerialization.data(withJSONObject: dict) else { return }
+        _ = fileTxPermits.wait(timeout: .now() + 5.0)
+        if closed {
+            fileTxPermits.signal()
+            return
+        }
+        let packet = makePacket(type: .serverEvent, timestampUs: nowMicros(), payload: data)
+        connection.send(content: packet, completion: .contentProcessed { [weak self] err in
+            self?.fileTxPermits.signal()
+            if err != nil { self?.stop() }
+        })
+    }
+
     private func startTimers() {
         if statsTimer != nil { return }
         // 256×256 无损静态 RGB 补丁定时器运行在独立低优先级 patchQueue（对标 Windows 后台补丁任务），绝不阻塞鼠标/键盘控制队列。
@@ -1944,17 +1965,37 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
             guard let self = self, !self.closed else { return }
             if MacUnicodeTextInjector.isSuppressingClipboardSync() { return }
             let pb = NSPasteboard.general
-            if pb.changeCount != self.lastClipboardChangeCount {
-                self.lastClipboardChangeCount = pb.changeCount
-                let filePaths = macPasteboardExtractFilePaths()
-                if !filePaths.isEmpty {
-                    macSendClipboardFilesAsync(filePaths) { [weak self] obj in
-                        self?.sendEvent(obj)
+            self.clipboardLock.lock()
+            let curCount = pb.changeCount
+            if curCount == self.lastClipboardChangeCount {
+                self.clipboardLock.unlock()
+                return
+            }
+            self.lastClipboardChangeCount = curCount
+            let prevDigest = self.lastClipboardDigest
+            self.clipboardLock.unlock()
+
+            let filePaths = macPasteboardExtractFilePaths()
+            if !filePaths.isEmpty {
+                let dig = macComputeFilesDigest(filePaths)
+                if dig != prevDigest {
+                    self.clipboardLock.lock(); self.lastClipboardDigest = dig; self.clipboardLock.unlock()
+                    self.clipFileSender.send(filePaths) { [weak self] obj in
+                        self?.sendEventThrottled(obj)
                     }
-                } else if let str = pb.string(forType: .string), !str.isEmpty, str.utf8.count <= 256 * 1024 {
+                }
+            } else if let str = pb.string(forType: .string), !str.isEmpty, str.utf8.count <= 256 * 1024 {
+                let dig = "T:\(str)"
+                if dig != prevDigest {
+                    self.clipboardLock.lock(); self.lastClipboardDigest = dig; self.clipboardLock.unlock()
                     self.sendEvent(["t": "clip", "s": str])
-                } else if let png = macPasteboardExtractPng() {
-                    self.sendEvent(["t": "clip_img", "d": png.base64EncodedString()])
+                }
+            } else if let png = macPasteboardExtractPng() {
+                let b64 = png.base64EncodedString()
+                let dig = "I:\(png.count):\(b64.prefix(32))"
+                if dig != prevDigest {
+                    self.clipboardLock.lock(); self.lastClipboardDigest = dig; self.clipboardLock.unlock()
+                    self.sendEvent(["t": "clip_img", "d": b64])
                 }
             }
         }
@@ -2322,20 +2363,26 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
             }
         case "clip":
             if let s = msg.s {
+                clipboardLock.lock()
+                lastClipboardDigest = "T:\(s)"
                 let pb = NSPasteboard.general
                 pb.clearContents()
                 pb.setString(s, forType: .string)
                 lastClipboardChangeCount = pb.changeCount
+                clipboardLock.unlock()
             }
         case "clip_img":
             if let obj = try? JSONSerialization.jsonObject(with: payload) as? [String: Any],
                let b64 = obj["d"] as? String,
                let png = Data(base64Encoded: b64),
                png.count <= 2 * 1024 * 1024 {
+                clipboardLock.lock()
+                lastClipboardDigest = "I:\(png.count):\(b64.prefix(32))"
                 let pb = NSPasteboard.general
                 pb.clearContents()
                 pb.setData(png, forType: .png)
                 lastClipboardChangeCount = pb.changeCount
+                clipboardLock.unlock()
             }
         case "clip_file_begin":
             if let obj = try? JSONSerialization.jsonObject(with: payload) as? [String: Any] {
@@ -2355,9 +2402,13 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
             if let obj = try? JSONSerialization.jsonObject(with: payload) as? [String: Any],
                let fid = obj["id"] as? String {
                 let bid = (obj["batch"] as? String) ?? ""
-                if let completed = clipFileReceiver.finish(batchId: bid, fileId: fid),
-                   let newCount = macPasteboardWriteFiles(completed) {
-                    lastClipboardChangeCount = newCount
+                if let completed = clipFileReceiver.finish(batchId: bid, fileId: fid) {
+                    clipboardLock.lock()
+                    lastClipboardDigest = macComputeFilesDigest(completed)
+                    if let newCount = macPasteboardWriteFiles(completed) {
+                        lastClipboardChangeCount = newCount
+                    }
+                    clipboardLock.unlock()
                 }
             }
         case "file_begin":
@@ -2730,7 +2781,12 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
     private func injectUnicodeText(_ text: String) {
         releaseAllModifiers(forceAll: false)
         MacUnicodeTextInjector.inject(text, eventSource: eventSource) { [weak self] newCount in
-            self?.queue.async { self?.lastClipboardChangeCount = newCount }
+            self?.queue.async {
+                guard let self = self else { return }
+                self.clipboardLock.lock()
+                self.lastClipboardChangeCount = newCount
+                self.clipboardLock.unlock()
+            }
         }
     }
 

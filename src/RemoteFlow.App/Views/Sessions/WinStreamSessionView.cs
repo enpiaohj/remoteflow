@@ -394,8 +394,16 @@ public sealed class WinStreamSessionView : ContentControl, IDisposable
                     _clipFileSendGate.Release();
                 }
             }
-            catch (OperationCanceledException) { }
-            catch { }
+            catch (OperationCanceledException)
+            {
+                _clipboardSync.InvalidateLastSyncedFiles(files);
+            }
+            catch (Exception ex)
+            {
+                _clipboardSync.InvalidateLastSyncedFiles(files);
+                _logger.LogWarning(ex, "WinStream 剪贴板文件同步失败");
+                _ = Dispatcher.BeginInvoke(() => { if (!_disposed) ShowToast($"剪贴板文件同步失败：{ex.Message}"); });
+            }
         }, CancellationToken.None);
     }
 

@@ -458,7 +458,7 @@ public sealed class WinStreamSession : IRemoteSession, IWinStreamSessionControl,
                     len = remain;
                     if (!string.IsNullOrWhiteSpace(line)) HandleRemoteControlJsonText(line);
                 }
-                if (ms.Length > 512 * 1024) ms.SetLength(0);
+                if (ms.Length > 4 * 1024 * 1024) ms.SetLength(0);
             }
         }
         catch (Exception ex)
@@ -557,7 +557,7 @@ public sealed class WinStreamSession : IRemoteSession, IWinStreamSessionControl,
     {
         if (IsViewOnly || State != ConnectionState.Connected || filePaths is not { Count: > 0 })
             return Task.CompletedTask;
-        return ClipboardFileSender.SendFilesAsync(filePaths, (obj, token) => SendControlJsonAsync(obj, token), onProgress, ct);
+        return ClipboardFileSender.SendFilesAsync(filePaths, (obj, token) => SendReliableControlJsonAsync(obj, token), onProgress, ct);
     }
 
     /// <summary>经当前端到端加密可靠控制流将本地文件分块发送到远端桌面（单文件上限 2 GB）。</summary>
@@ -576,7 +576,7 @@ public sealed class WinStreamSession : IRemoteSession, IWinStreamSessionControl,
 
         var id = Guid.NewGuid().ToString("N")[..12];
         onProgress?.Invoke($"正在发送“{info.Name}”到远端桌面…");
-        await SendControlJsonAsync(new { t = "file_begin", id, name = info.Name, size = info.Length }, ct).ConfigureAwait(false);
+        await SendReliableControlJsonAsync(new { t = "file_begin", id, name = info.Name, size = info.Length }, ct).ConfigureAwait(false);
 
         var buf = new byte[96 * 1024];
         long sent = 0;
@@ -587,7 +587,7 @@ public sealed class WinStreamSession : IRemoteSession, IWinStreamSessionControl,
             var n = await fs.ReadAsync(buf.AsMemory(), ct).ConfigureAwait(false);
             if (n <= 0) break;
             var b64 = Convert.ToBase64String(buf, 0, n);
-            await SendControlJsonAsync(new { t = "file_chunk", id, d = b64 }, ct).ConfigureAwait(false);
+            await SendReliableControlJsonAsync(new { t = "file_chunk", id, d = b64 }, ct).ConfigureAwait(false);
             sent += n;
             if (info.Length > 256 * 1024)
             {
@@ -599,7 +599,7 @@ public sealed class WinStreamSession : IRemoteSession, IWinStreamSessionControl,
                 }
             }
         }
-        await SendControlJsonAsync(new { t = "file_end", id }, ct).ConfigureAwait(false);
+        await SendReliableControlJsonAsync(new { t = "file_end", id }, ct).ConfigureAwait(false);
     }
 
     /// <summary>把客户端视口上限（物理像素）转发给被控端；被控端编码尺寸取画质档位与该上限的较小者。</summary>
@@ -1181,7 +1181,9 @@ public sealed class WinStreamSession : IRemoteSession, IWinStreamSessionControl,
                     var frame = new byte[json.Length + 1];
                     json.CopyTo(frame, 0);
                     frame[^1] = (byte)'\n';
-                    await stream.WriteAsync(frame, wcts.Token).ConfigureAwait(false);
+                    // 一旦持锁进入流写入，严格使用会话生命周期 token 原子写完一整行 JSON，
+                    // 绝不用短超时中途取消导致只发出半行字节撕裂后续控制消息！
+                    await stream.WriteAsync(frame, _lifecycleCts.Token).ConfigureAwait(false);
                 }
                 finally { _controlWriteLock.Release(); }
             }
@@ -1198,6 +1200,31 @@ public sealed class WinStreamSession : IRemoteSession, IWinStreamSessionControl,
         buf[0] = (byte)P2pPacketType.MediaControl;
         json.CopyTo(buf.AsSpan(1));
         await SendRawSafeAsync(buf, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 可靠大载荷控制发送（用于剪贴板文件与拖拽文件分块）：
+    /// 绝不因 2 秒短超时静默丢块；等锁阶段响应调用方取消，一旦拿到写锁即原子写完一整行 JSON 避免撕裂字节流。
+    /// </summary>
+    private async Task SendReliableControlJsonAsync(object payload, CancellationToken ct)
+    {
+        if (!HasActiveTransport || _disposed || _closing)
+            throw new IOException("WinStream 控制通道已关闭。");
+        var stream = _controlStream ?? throw new IOException("WinStream 可靠控制流未就绪，无法可靠传输文件。");
+        var json = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload));
+        using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(_lifecycleCts.Token, ct);
+        await _controlWriteLock.WaitAsync(waitCts.Token).ConfigureAwait(false);
+        try
+        {
+            var frame = new byte[json.Length + 1];
+            json.CopyTo(frame, 0);
+            frame[^1] = (byte)'\n';
+            await stream.WriteAsync(frame, _lifecycleCts.Token).ConfigureAwait(false);
+        }
+        finally
+        {
+            _controlWriteLock.Release();
+        }
     }
 
     private async Task SendRawSafeAsync(byte[] payload, CancellationToken ct = default)

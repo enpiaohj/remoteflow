@@ -563,11 +563,11 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl,
     {
         if (Profile.Vnc.ViewOnly || State != ConnectionState.Connected || filePaths is not { Count: > 0 })
             return Task.CompletedTask;
-        return ClipboardFileSender.SendFilesAsync(filePaths, (obj, _) =>
+        return ClipboardFileSender.SendFilesAsync(filePaths, (obj, token) =>
         {
             var json = JsonSerializer.Serialize(obj);
-            if (_p2pCtlStream is not null) return WriteP2pControlLineSafeAsync(json);
-            return WritePacketSafeAsync(TypeClientControl, NowMicros(), Encoding.UTF8.GetBytes(json));
+            if (_p2pCtlStream is not null) return WriteP2pControlLineReliableAsync(json, token);
+            return WritePacketReliableAsync(TypeClientControl, NowMicros(), Encoding.UTF8.GetBytes(json), token);
         }, onProgress, ct);
     }
 
@@ -584,16 +584,16 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl,
             return;
         }
 
-        Task SendJsonAsync(object obj)
+        Task SendJsonAsync(object obj, CancellationToken token)
         {
             var json = JsonSerializer.Serialize(obj);
-            if (_p2pCtlStream is not null) return WriteP2pControlLineSafeAsync(json);
-            return WritePacketSafeAsync(TypeClientControl, NowMicros(), Encoding.UTF8.GetBytes(json));
+            if (_p2pCtlStream is not null) return WriteP2pControlLineReliableAsync(json, token);
+            return WritePacketReliableAsync(TypeClientControl, NowMicros(), Encoding.UTF8.GetBytes(json), token);
         }
 
         var id = Guid.NewGuid().ToString("N")[..12];
         onProgress?.Invoke($"正在发送“{info.Name}”到 Mac 桌面…");
-        await SendJsonAsync(new { t = "file_begin", id, name = info.Name, size = info.Length }).ConfigureAwait(false);
+        await SendJsonAsync(new { t = "file_begin", id, name = info.Name, size = info.Length }, ct).ConfigureAwait(false);
 
         var buf = new byte[96 * 1024];
         long sent = 0;
@@ -604,7 +604,7 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl,
             var n = await fs.ReadAsync(buf.AsMemory(), ct).ConfigureAwait(false);
             if (n <= 0) break;
             var b64 = Convert.ToBase64String(buf, 0, n);
-            await SendJsonAsync(new { t = "file_chunk", id, d = b64 }).ConfigureAwait(false);
+            await SendJsonAsync(new { t = "file_chunk", id, d = b64 }, ct).ConfigureAwait(false);
             sent += n;
             if (info.Length > 256 * 1024)
             {
@@ -616,7 +616,7 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl,
                 }
             }
         }
-        await SendJsonAsync(new { t = "file_end", id }).ConfigureAwait(false);
+        await SendJsonAsync(new { t = "file_end", id }, ct).ConfigureAwait(false);
     }
 
     public Task SetQualityAsync(MacStreamQuality quality)
@@ -986,7 +986,7 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl,
                     ms.SetLength(remain);
                     len = remain;
                 }
-                if (ms.Length > 1024 * 1024) ms.SetLength(0);
+                if (ms.Length > 4 * 1024 * 1024) ms.SetLength(0);
             }
         }
         catch (Exception ex) when (!_closing && !_disposed)
@@ -1068,6 +1068,49 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl,
             finally { _writeLock.Release(); }
         }
         catch { }
+    }
+
+    private async Task WriteP2pControlLineReliableAsync(string json, CancellationToken ct)
+    {
+        var stream = _p2pCtlStream;
+        if (stream is null || _closing || _disposed)
+            throw new IOException("MacStream P2P 控制流已关闭。");
+        var line = Encoding.UTF8.GetBytes(json + "\n");
+        using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(_lifecycleCts.Token, ct);
+        await _writeLock.WaitAsync(waitCts.Token).ConfigureAwait(false);
+        try
+        {
+            // 持锁期间必须用会话生命周期 token 原子写完一整行，避免中途取消撕裂控制字节流。
+            await stream.WriteAsync(line, _lifecycleCts.Token).ConfigureAwait(false);
+        }
+        finally { _writeLock.Release(); }
+    }
+
+    private async Task WritePacketReliableAsync(byte type, long tsUs, byte[] payload, CancellationToken ct)
+    {
+        if (_closing || _disposed || _ssl is null)
+            throw new IOException("MacStream TLS 连接已关闭。");
+        using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(_lifecycleCts.Token, ct);
+        var total = 13 + payload.Length;
+        var frame = ArrayPool<byte>.Shared.Rent(total);
+        try
+        {
+            frame[0] = type;
+            BinaryPrimitives.WriteUInt32BigEndian(frame.AsSpan(1, 4), (uint)payload.Length);
+            BinaryPrimitives.WriteInt64BigEndian(frame.AsSpan(5, 8), tsUs);
+            payload.CopyTo(frame.AsSpan(13));
+
+            await _writeLock.WaitAsync(waitCts.Token).ConfigureAwait(false);
+            try
+            {
+                await _ssl.WriteAsync(frame.AsMemory(0, total), _lifecycleCts.Token).ConfigureAwait(false);
+            }
+            finally { _writeLock.Release(); }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(frame);
+        }
     }
 
     private async Task ReadLoopAsync(SslStream ssl, CancellationToken ct)

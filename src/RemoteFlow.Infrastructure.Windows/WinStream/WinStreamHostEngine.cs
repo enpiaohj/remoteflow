@@ -45,6 +45,8 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
         private readonly WinStreamHostFileReceiver _fileReceiver = new();
         private readonly RemoteFlow.Core.Sessions.ClipboardFileBatchReceiver _clipFileReceiver =
             new(WinStreamHostClipboard.ResolveClipboardStagingRoot());
+        private readonly SemaphoreSlim _clipFileSendGate = new(1, 1);
+        private CancellationTokenSource? _clipFileSendCts;
         private volatile WinStreamBrokerClient? _broker;
         private readonly CancellationTokenSource _cts = new();
         private readonly Task _captureTask;
@@ -202,7 +204,7 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
                         len = remain;
                         if (line.Length > 0) HandleMediaControlJson(line);
                     }
-                    if (ms.Length > 512 * 1024) ms.SetLength(0); // 防御性：异常超长弃行。
+                    if (ms.Length > 4 * 1024 * 1024) ms.SetLength(0); // 防御性：异常超长弃行。
                 }
             }
             catch (Exception ex)
@@ -830,8 +832,7 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
                     var dig = WinStreamHostClipboard.ComputeFilesDigest(clipFiles);
                     if (string.Equals(dig, _lastClipDigest, StringComparison.Ordinal)) return;
                     _lastClipDigest = dig;
-                    _ = Task.Run(() => RemoteFlow.Core.Sessions.ClipboardFileSender.SendFilesAsync(
-                        clipFiles, (obj, _) => SendControlJsonAsync(obj).AsTask()));
+                    StartClipboardFileSend(clipFiles, dig);
                 };
             }
 
@@ -1961,8 +1962,7 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
                                     {
                                         _lastClipDigest = dig;
                                         _logger.LogInformation("WinStream 同步被控端剪贴板文件到主控端：{Count} 个（会话 {SessionId}）", clipFiles.Count, _sessionId);
-                                        _ = Task.Run(() => RemoteFlow.Core.Sessions.ClipboardFileSender.SendFilesAsync(
-                                            clipFiles, (obj, _) => SendControlJsonAsync(obj).AsTask()));
+                                        StartClipboardFileSend(clipFiles, dig);
                                     }
                                 }
                                 else if (!string.IsNullOrEmpty(clipText))
@@ -2116,7 +2116,8 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
                         var frame = new byte[json.Length + 1];
                         json.CopyTo(frame, 0);
                         frame[^1] = (byte)'\n';
-                        await stream.WriteAsync(frame, wcts.Token).ConfigureAwait(false);
+                        // 持锁后使用会话生命周期 token 原子写完一整行 JSON，绝不在写到一半时被 2 秒超时截断撕裂控制流！
+                        await stream.WriteAsync(frame, _cts.Token).ConfigureAwait(false);
                     }
                     finally { _controlWriteLock.Release(); }
                 }
@@ -2135,6 +2136,63 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
             {
                 _logger?.LogDebug(ex, "WinStream 控制数据报发送失败（会话 {SessionId}）", _sessionId);
             }
+        }
+
+        /// <summary>
+        /// 可靠大载荷控制发送（供被控端剪贴板文件分块同步使用）：
+        /// 取消 2 秒短超时避免静默丢块；等锁阶段响应单次传输取消，持锁后原子写完一整行 JSON。
+        /// </summary>
+        private async Task SendReliableControlJsonAsync(object payload, CancellationToken ct)
+        {
+            if (_disposed || _cts.IsCancellationRequested)
+                throw new IOException("WinStream 被控会话已关闭。");
+            var stream = _controlStream ?? throw new IOException("WinStream 可靠控制流未就绪。");
+            var json = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload));
+            using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token, ct);
+            await _controlWriteLock.WaitAsync(waitCts.Token).ConfigureAwait(false);
+            try
+            {
+                var frame = new byte[json.Length + 1];
+                json.CopyTo(frame, 0);
+                frame[^1] = (byte)'\n';
+                await stream.WriteAsync(frame, _cts.Token).ConfigureAwait(false);
+            }
+            finally { _controlWriteLock.Release(); }
+        }
+
+        private void StartClipboardFileSend(IReadOnlyList<string> clipFiles, string digest)
+        {
+            var nextCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+            var prev = Interlocked.Exchange(ref _clipFileSendCts, nextCts);
+            try { prev?.Cancel(); prev?.Dispose(); } catch { }
+            var ct = nextCts.Token;
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await _clipFileSendGate.WaitAsync(ct).ConfigureAwait(false);
+                    try
+                    {
+                        await RemoteFlow.Core.Sessions.ClipboardFileSender.SendFilesAsync(
+                            clipFiles,
+                            (obj, token) => SendReliableControlJsonAsync(obj, token),
+                            onProgress: null,
+                            ct: ct).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        _clipFileSendGate.Release();
+                    }
+                }
+                catch (OperationCanceledException) { }
+                catch (Exception ex)
+                {
+                    if (string.Equals(_lastClipDigest, digest, StringComparison.Ordinal))
+                        _lastClipDigest = null;
+                    _logger.LogWarning(ex, "WinStream 被控端剪贴板文件同步失败（会话 {SessionId}）", _sessionId);
+                }
+            }, CancellationToken.None);
         }
 
         /// <summary>
@@ -2392,7 +2450,10 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
             {
                 try { stream.Dispose(); } catch { }
             }
+            var clipCts = Interlocked.Exchange(ref _clipFileSendCts, null);
+            try { clipCts?.Cancel(); clipCts?.Dispose(); } catch { }
             _fileReceiver.Dispose();
+            _clipFileReceiver.Dispose();
             _injector.ReleaseAllInputs();
             _cts.Dispose();
         }

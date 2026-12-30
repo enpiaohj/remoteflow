@@ -29,11 +29,12 @@ public sealed class ClipboardFileBatchReceiver : IDisposable
         public List<string> CompletedPaths { get; } = new(expectedCount);
     }
 
-    private sealed class ActiveFile(string batchId, string tempPath, string finalPath, FileStream stream)
+    private sealed class ActiveFile(string batchId, string tempPath, string finalPath, long expectedSize, FileStream stream)
     {
         public string BatchId { get; } = batchId;
         public string TempPath { get; } = tempPath;
         public string FinalPath { get; } = finalPath;
+        public long ExpectedSize { get; } = expectedSize;
         public FileStream Stream { get; } = stream;
         public long WrittenBytes { get; set; }
     }
@@ -87,7 +88,7 @@ public sealed class ClipboardFileBatchReceiver : IDisposable
             try
             {
                 var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 64 * 1024);
-                _activeFiles[fileId] = new ActiveFile(batchId, tempPath, finalPath, fs);
+                _activeFiles[fileId] = new ActiveFile(batchId, tempPath, finalPath, expectedSize, fs);
                 batch.TotalBytes += expectedSize;
                 return true;
             }
@@ -135,10 +136,16 @@ public sealed class ClipboardFileBatchReceiver : IDisposable
         lock (_lock)
         {
             if (!_activeFiles.Remove(fileId, out var af)) return null;
+            var completeSizeOk = af.WrittenBytes == af.ExpectedSize;
             try
             {
                 af.Stream.Flush();
                 af.Stream.Dispose();
+                if (!completeSizeOk)
+                {
+                    try { File.Delete(af.TempPath); } catch { }
+                    return null;
+                }
                 if (File.Exists(af.FinalPath)) File.Delete(af.FinalPath);
                 File.Move(af.TempPath, af.FinalPath);
             }

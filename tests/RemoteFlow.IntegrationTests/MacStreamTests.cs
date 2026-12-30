@@ -511,6 +511,27 @@ public sealed class MacStreamTests
         }
     }
 
+    [Fact]
+    public void ClipboardFileBatchReceiver_rejects_truncated_file_on_size_mismatch()
+    {
+        var staging = Path.Combine(Path.GetTempPath(), "rf-clip-trunc-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var receiver = new ClipboardFileBatchReceiver(staging);
+            Assert.True(receiver.Begin("batch-bad", "f0", "demo.bin", expectedSize: 10, batchCount: 1));
+            Assert.True(receiver.AppendChunk("f0", Convert.ToBase64String("12345"u8.ToArray())));
+            var done = receiver.End("batch-bad", "f0");
+
+            Assert.Null(done);
+            var batchDir = Path.Combine(staging, "batch-bad");
+            Assert.Empty(Directory.GetFiles(batchDir));
+        }
+        finally
+        {
+            try { Directory.Delete(staging, recursive: true); } catch { }
+        }
+    }
+
     private sealed class StubMacStreamSecretStore : IMacStreamSecretStore
     {
         public Task SaveAsync(Guid connectionId, MacStreamSecret secret, CancellationToken ct = default) => Task.CompletedTask;

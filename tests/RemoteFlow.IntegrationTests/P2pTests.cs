@@ -1411,6 +1411,11 @@ public sealed class P2pTests
         Assert.Contains("performMacAgentSelfRestart", mainSwift, StringComparison.Ordinal);
         Assert.Contains("performMacAgentSelfRestart", p2pSwift, StringComparison.Ordinal);
         Assert.Contains("MacClipboardFileBatchReceiver", p2pSwift, StringComparison.Ordinal);
+        Assert.Contains("MacClipboardFileSendCoordinator", p2pSwift, StringComparison.Ordinal);
+        Assert.Contains("private let sendLock = NSLock()", p2pSwift, StringComparison.Ordinal);
+        Assert.Contains("entry.written == entry.expectedSize", p2pSwift, StringComparison.Ordinal);
+        Assert.Contains("lastClipboardDigest", mainSwift, StringComparison.Ordinal);
+        Assert.Contains("sendEventThrottled", mainSwift, StringComparison.Ordinal);
         Assert.Contains("macPasteboardExtractFilePaths", p2pSwift, StringComparison.Ordinal);
         Assert.Equal(1, p2pSwift.Split("func registerExtraSocket(").Length - 1);
         Assert.DoesNotContain("RLIM_INFINITY", mainSwift, StringComparison.Ordinal);

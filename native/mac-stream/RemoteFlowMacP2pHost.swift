@@ -2387,6 +2387,10 @@ final class MacP2pMuxStream {
     let streamId: UInt32
     private weak var mux: MacP2pReliableMux?
     private let lock = NSLock()
+    // 串行化整条应用层消息的发送（如 130KB 的 clip_file_chunk JSON 行）：
+    // 防止后台文件发送线程与主控队列 stat/pong/cur 并发进入 send() 时在 1180B 分片间隙互相交织撕裂 JSON 字节流！
+    // 锁顺序严格固定为 sendLock -> lock，接收/ACK/重传永不获取 sendLock，零死锁风险。
+    private let sendLock = NSLock()
     private var nextSendSeq: UInt32 = 1
     private var nextExpectedRecvSeq: UInt32 = 1
     private var reorder: [UInt32: Data] = [:]
@@ -2405,6 +2409,8 @@ final class MacP2pMuxStream {
 
     func send(_ data: Data) {
         guard !data.isEmpty else { return }
+        sendLock.lock()
+        defer { sendLock.unlock() }
         let chunkMax = 1180
         var offset = 0
         var burst = 0
@@ -3095,17 +3101,25 @@ func macPasteboardExtractPng(maxBytes: Int = 2 * 1024 * 1024) -> Data? {
 
 func macPasteboardExtractFilePaths(maxFiles: Int = 50, maxTotalBytes: Int64 = 2 * 1024 * 1024 * 1024) -> [String] {
     let pb = NSPasteboard.general
+    var rawPaths: [String] = []
     let opts: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
-    guard let objs = pb.readObjects(forClasses: [NSURL.self], options: opts) as? [URL], !objs.isEmpty else {
-        return []
+    if let objs = pb.readObjects(forClasses: [NSURL.self], options: opts) as? [URL], !objs.isEmpty {
+        for url in objs where url.isFileURL {
+            rawPaths.append(url.standardizedFileURL.path)
+        }
     }
+    if rawPaths.isEmpty,
+       let legacy = pb.propertyList(forType: NSPasteboard.PasteboardType("NSFilenamesPboardType")) as? [String] {
+        rawPaths.append(contentsOf: legacy)
+    }
+    guard !rawPaths.isEmpty else { return [] }
     let fm = FileManager.default
+    var seen = Set<String>()
     var out: [String] = []
     var total: Int64 = 0
-    for url in objs {
+    for path in rawPaths {
         if out.count >= maxFiles { break }
-        guard url.isFileURL else { continue }
-        let path = url.path
+        guard !path.isEmpty, seen.insert(path).inserted else { continue }
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: path, isDirectory: &isDir), !isDir.boolValue else { continue }
         guard let attrs = try? fm.attributesOfItem(atPath: path),
@@ -3231,35 +3245,61 @@ enum MacUnicodeTextInjector {
     }
 }
 
-func macSendClipboardFilesAsync(_ paths: [String], sendJson: @escaping ([String: Any]) -> Void) {
-    guard !paths.isEmpty else { return }
-    let pathsSnap = paths
-    DispatchQueue.global(qos: .utility).async {
-        let fm = FileManager.default
-        let valid = pathsSnap.compactMap { p -> (path: String, name: String, size: Int64)? in
-            var isDir: ObjCBool = false
-            guard fm.fileExists(atPath: p, isDirectory: &isDir), !isDir.boolValue,
-                  let attrs = try? fm.attributesOfItem(atPath: p),
-                  let sz = (attrs[.size] as? NSNumber)?.int64Value else { return nil }
-            return (p, (p as NSString).lastPathComponent, sz)
-        }
-        guard !valid.isEmpty else { return }
-        let batchId = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12)
-        let batchStr = String(batchId)
-        for (idx, item) in valid.enumerated() {
-            let fileId = "\(batchStr)-\(idx)"
-            sendJson([
-                "t": "clip_file_begin",
-                "batch": batchStr,
-                "id": fileId,
-                "name": item.name,
-                "size": item.size,
-                "index": idx,
-                "count": valid.count,
-            ])
-            if let fh = FileHandle(forReadingAtPath: item.path) {
+final class MacClipboardFileSendCoordinator {
+    private let serialQueue = DispatchQueue(label: "cn.remoteflow.mac-agent.clip-file-tx", qos: .utility)
+    private let genLock = NSLock()
+    private var generation: UInt64 = 0
+
+    func cancel() {
+        genLock.lock()
+        generation &+= 1
+        genLock.unlock()
+    }
+
+    private func isActive(_ token: UInt64) -> Bool {
+        genLock.lock()
+        let ok = (generation == token)
+        genLock.unlock()
+        return ok
+    }
+
+    func send(_ paths: [String], sendJson: @escaping ([String: Any]) -> Void) {
+        guard !paths.isEmpty else { return }
+        genLock.lock()
+        generation &+= 1
+        let myGen = generation
+        genLock.unlock()
+
+        let pathsSnap = paths
+        serialQueue.async { [weak self] in
+            guard let self = self, self.isActive(myGen) else { return }
+            let fm = FileManager.default
+            let valid = pathsSnap.compactMap { p -> (path: String, name: String, size: Int64)? in
+                var isDir: ObjCBool = false
+                guard fm.fileExists(atPath: p, isDirectory: &isDir), !isDir.boolValue,
+                      let attrs = try? fm.attributesOfItem(atPath: p),
+                      let sz = (attrs[.size] as? NSNumber)?.int64Value else { return nil }
+                return (p, (p as NSString).lastPathComponent, sz)
+            }
+            guard !valid.isEmpty else { return }
+            let batchId = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12)
+            let batchStr = String(batchId)
+            for (idx, item) in valid.enumerated() {
+                if !self.isActive(myGen) { return }
+                let fileId = "\(batchStr)-\(idx)"
+                sendJson([
+                    "t": "clip_file_begin",
+                    "batch": batchStr,
+                    "id": fileId,
+                    "name": item.name,
+                    "size": item.size,
+                    "index": idx,
+                    "count": valid.count,
+                ])
+                guard let fh = FileHandle(forReadingAtPath: item.path) else { return }
                 defer { try? fh.close() }
                 while true {
+                    if !self.isActive(myGen) { return }
                     let chunk = fh.readData(ofLength: 96 * 1024)
                     if chunk.isEmpty { break }
                     sendJson([
@@ -3267,16 +3307,21 @@ func macSendClipboardFilesAsync(_ paths: [String], sendJson: @escaping ([String:
                         "id": fileId,
                         "d": chunk.base64EncodedString(),
                     ])
-                    usleep(500)
                 }
+                if !self.isActive(myGen) { return }
+                sendJson([
+                    "t": "clip_file_end",
+                    "batch": batchStr,
+                    "id": fileId,
+                ])
             }
-            sendJson([
-                "t": "clip_file_end",
-                "batch": batchStr,
-                "id": fileId,
-            ])
         }
     }
+}
+
+func macSendClipboardFilesAsync(_ paths: [String], sendJson: @escaping ([String: Any]) -> Void) {
+    let coordinator = MacClipboardFileSendCoordinator()
+    coordinator.send(paths, sendJson: sendJson)
 }
 
 func macComputeFilesDigest(_ paths: [String]) -> String {
@@ -3298,7 +3343,7 @@ final class MacClipboardFileBatchReceiver {
     private let lock = NSLock()
     private let rootDir: String
     private var batches: [String: (dir: String, expected: Int, total: Int64, done: [String], lastActivity: Date)] = [:]
-    private var active: [String: (batchId: String, tempPath: String, finalPath: String, fh: FileHandle, written: Int64)] = [:]
+    private var active: [String: (batchId: String, tempPath: String, finalPath: String, fh: FileHandle, expectedSize: Int64, written: Int64)] = [:]
     private var cleanedOnce = false
 
     init() {
@@ -3373,7 +3418,7 @@ final class MacClipboardFileBatchReceiver {
               let fh = FileHandle(forWritingAtPath: tempPath) else { return false }
         b.total += expectedSize
         batches[batchId] = b
-        active[fileId] = (batchId: batchId, tempPath: tempPath, finalPath: finalPath, fh: fh, written: 0)
+        active[fileId] = (batchId: batchId, tempPath: tempPath, finalPath: finalPath, fh: fh, expectedSize: expectedSize, written: 0)
         return true
     }
 
@@ -3403,6 +3448,10 @@ final class MacClipboardFileBatchReceiver {
         guard let entry = active.removeValue(forKey: fileId) else { return nil }
         try? entry.fh.close()
         let fm = FileManager.default
+        guard entry.written == entry.expectedSize else {
+            try? fm.removeItem(atPath: entry.tempPath)
+            return nil
+        }
         try? fm.removeItem(atPath: entry.finalPath)
         do {
             try fm.moveItem(atPath: entry.tempPath, toPath: entry.finalPath)
@@ -3886,6 +3935,7 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
     private let audioQueue = DispatchQueue(label: "cn.remoteflow.mac-p2p.audio", qos: .userInteractive)
     private let fileReceiver = MacHostFileReceiver()
     private let clipFileReceiver = MacClipboardFileBatchReceiver()
+    private let clipFileSender = MacClipboardFileSendCoordinator()
     private let audioEncoder = MacImaAdpcmEncoder()
     private var audioEnabled = true
 
@@ -4135,6 +4185,8 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
             _ = MacAdaptiveDisplayManager.shared.restore(owner: self.adaptiveDisplayOwner)
             self.preferredDisplayID = nil
             self.fileReceiver.disposeAll()
+            self.clipFileSender.cancel()
+            self.clipFileReceiver.abortAll()
             if self.hasSleepAssertion {
                 IOPMAssertionRelease(self.sleepAssertionID)
                 self.hasSleepAssertion = false
@@ -4159,7 +4211,7 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
             lineBuffer.removeSubrange(0...nl)
             if !line.isEmpty { handleControlJson(line) }
         }
-        if lineBuffer.count > 512 * 1024 { lineBuffer.removeAll() }
+        if lineBuffer.count > 4 * 1024 * 1024 { lineBuffer.removeAll() }
     }
 
     private func handleControlJson(_ data: Data) {
@@ -5032,7 +5084,7 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
                 let dig = macComputeFilesDigest(filePaths)
                 if dig != prevDigest {
                     self.clipboardLock.lock(); self.lastClipboardDigest = dig; self.clipboardLock.unlock()
-                    macSendClipboardFilesAsync(filePaths) { [weak self] obj in
+                    self.clipFileSender.send(filePaths) { [weak self] obj in
                         self?.sendCtlJson(obj)
                     }
                 }
@@ -5495,7 +5547,12 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
     private func injectUnicodeText(_ text: String) {
         releaseAllModifiers(forceAll: false)
         MacUnicodeTextInjector.inject(text, eventSource: eventSource) { [weak self] newCount in
-            self?.queue.async { self?.lastClipboardChangeCount = newCount }
+            self?.queue.async {
+                guard let self = self else { return }
+                self.clipboardLock.lock()
+                self.lastClipboardChangeCount = newCount
+                self.clipboardLock.unlock()
+            }
         }
     }
 
