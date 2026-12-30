@@ -47,6 +47,8 @@ public sealed class WinStreamSessionView : ContentControl, IDisposable
     private readonly DispatcherTimer _viewportResizeTimer;
     private readonly DispatcherTimer _clipboardTimer;
     private readonly StreamClipboardSyncTracker _clipboardSync = new();
+    private readonly SemaphoreSlim _clipFileSendGate = new(1, 1);
+    private CancellationTokenSource? _clipFileSendCts;
     private readonly WaveOutAudioPlayer _audioPlayer = new();
     private readonly short[] _audioDecodePcm = new short[WinStreamAudioCodec.FrameInterleavedShorts];
 
@@ -363,11 +365,37 @@ public sealed class WinStreamSessionView : ContentControl, IDisposable
             return;
         var (text, png, files) = _clipboardSync.TryTakeLocalUpdate(force);
         if (files is { Count: > 0 })
-            _ = Task.Run(() => _session.SendClipboardFilesAsync(files, p => Dispatcher.BeginInvoke(() => { if (!_disposed) ShowToast(p); })));
+        {
+            StartClipboardFileSend(files);
+        }
         else if (!string.IsNullOrEmpty(text))
             _ = _session.SendClipboardTextAsync(text);
         else if (png is { Length: > 0 })
             _ = _session.SendClipboardImagePngAsync(png);
+    }
+
+    private void StartClipboardFileSend(IReadOnlyList<string> files)
+    {
+        var prev = Interlocked.Exchange(ref _clipFileSendCts, new CancellationTokenSource());
+        try { prev?.Cancel(); prev?.Dispose(); } catch { }
+        var ct = _clipFileSendCts!.Token;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await _clipFileSendGate.WaitAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    await _session.SendClipboardFilesAsync(files, p => Dispatcher.BeginInvoke(() => { if (!_disposed) ShowToast(p); }), ct).ConfigureAwait(false);
+                }
+                finally
+                {
+                    _clipFileSendGate.Release();
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch { }
+        }, CancellationToken.None);
     }
 
     private void OnClipboardFilesReceived(IReadOnlyList<string> paths)

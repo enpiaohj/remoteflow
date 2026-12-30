@@ -34,6 +34,7 @@ public sealed class MacStreamSessionView : NSView, IFastStreamSessionController
     private NSTimer? _firstFrameTimer;
     private NSTimer? _resizeTimer;
     private string _lastClipboardText = string.Empty;
+    private nint _lastObservedPasteboardCount = -1;
     private bool _playerReady;
     private bool _playerStarted;
     private bool _firstFrameSeen;
@@ -596,19 +597,31 @@ public sealed class MacStreamSessionView : NSView, IFastStreamSessionController
     private void OnRemoteClipboardText(string text)
     {
         if (string.IsNullOrEmpty(text)) return;
-        _lastClipboardText = text;
         NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
         {
+            if (_detached || Hidden || Window is null) return;
+            _lastClipboardText = text;
             var pb = NSPasteboard.GeneralPasteboard;
             pb.ClearContents();
             pb.WriteObjects([(NSString)text]);
+            _lastObservedPasteboardCount = pb.ChangeCount;
+            WinStreamSessionView.SharedRemotePasteboardChangeCount = pb.ChangeCount;
         });
     }
 
     private void PollLocalClipboard()
     {
-        if (_detached || _session.State != ConnectionState.Connected) return;
-        var text = NSPasteboard.GeneralPasteboard.GetStringForType(NSPasteboard.NSPasteboardTypeString);
+        if (_detached || Hidden || Window is null || !Window.IsKeyWindow || _session.State != ConnectionState.Connected) return;
+        var pb = NSPasteboard.GeneralPasteboard;
+        var curCount = pb.ChangeCount;
+        if (curCount == _lastObservedPasteboardCount) return;
+        if (curCount == WinStreamSessionView.SharedRemotePasteboardChangeCount)
+        {
+            _lastObservedPasteboardCount = curCount;
+            return;
+        }
+        _lastObservedPasteboardCount = curCount;
+        var text = pb.GetStringForType(NSPasteboard.NSPasteboardTypeString);
         if (!string.IsNullOrEmpty(text) && text != _lastClipboardText)
         {
             _lastClipboardText = text;

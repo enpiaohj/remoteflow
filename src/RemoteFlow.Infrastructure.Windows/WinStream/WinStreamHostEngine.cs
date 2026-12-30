@@ -1329,13 +1329,12 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
                     }
 
                     // 硬件光标同步（对标 UU 远程）：向主控端推送 DXGI / OS 原始光标形状 PNG 与实时位置，
-                    // 让「游戏鼠标模式」在打开菜单/背包/策略界面时精确呈现游戏内指针，FPS 转视角时自动隐藏。
+                    // 桌面模式同步真实光标形状（输入框 I 型、手型、缩放箭头），游戏鼠标模式精准呈现游戏内指针。
                     if (capture is not null && !usingBrokerCapture)
                     {
                         var curNowMs = sw.ElapsedMilliseconds;
-                        // 游戏模式下用 Win32 GetCursorInfo 兜底刷新实时位置与初始/软件光标形状：
-                        // 即使刚进入游戏模式时 DXGI 未发生形状变化（PointerShapeBufferSize == 0），也能 16ms 内呈现真实游戏指针。
-                        if (_gameModeCursorPush)
+                        // 首次连接尚未有形状，或处于游戏模式时用 Win32 GetCursorInfo 兜底刷新实时位置与初始/软件光标形状。
+                        if (_gameModeCursorPush || capture.LatestCursorShape is null)
                         {
                             capture.RefreshCursorFromOs(forceShape: capture.LatestCursorShape is null);
                         }

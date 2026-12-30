@@ -33,7 +33,9 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
     private NSTimer? _clipboardTimer;
     private NSTimer? _firstFrameTimer;
     private NSTimer? _resizeTimer;
+    internal static nint SharedRemotePasteboardChangeCount = -1;
     private string _lastClipboardText = string.Empty;
+    private nint _lastObservedPasteboardCount = -1;
     private bool _playerReady;
     private bool _playerStarted;
     private bool _firstFrameSeen;
@@ -584,19 +586,33 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
     private void OnRemoteClipboardText(string text)
     {
         if (string.IsNullOrEmpty(text)) return;
-        _lastClipboardText = text;
         NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
         {
+            // 多高速会话并行打开时，仅当前前台可见会话可写入本机剪贴板，避免后台会话覆盖前台会话。
+            if (_detached || Hidden || Window is null) return;
+            _lastClipboardText = text;
             var pb = NSPasteboard.GeneralPasteboard;
             pb.ClearContents();
             pb.WriteObjects([(NSString)text]);
+            _lastObservedPasteboardCount = pb.ChangeCount;
+            SharedRemotePasteboardChangeCount = pb.ChangeCount;
         });
     }
 
     private void PollLocalClipboard()
     {
-        if (_detached || _session.State != ConnectionState.Connected) return;
-        var text = NSPasteboard.GeneralPasteboard.GetStringForType(NSPasteboard.NSPasteboardTypeString);
+        if (_detached || Hidden || Window is null || !Window.IsKeyWindow || _session.State != ConnectionState.Connected) return;
+        var pb = NSPasteboard.GeneralPasteboard;
+        var curCount = pb.ChangeCount;
+        if (curCount == _lastObservedPasteboardCount) return;
+        // 另一个远端高速会话刚刚写入本机剪贴板的内容，绝不在后台轮询里自动反手广播给本会话。
+        if (curCount == SharedRemotePasteboardChangeCount)
+        {
+            _lastObservedPasteboardCount = curCount;
+            return;
+        }
+        _lastObservedPasteboardCount = curCount;
+        var text = pb.GetStringForType(NSPasteboard.NSPasteboardTypeString);
         if (!string.IsNullOrEmpty(text) && text != _lastClipboardText)
         {
             _lastClipboardText = text;

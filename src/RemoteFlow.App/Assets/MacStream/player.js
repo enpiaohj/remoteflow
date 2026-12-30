@@ -9,6 +9,70 @@
     + '<path d="M2 2 L2 19 L7 14.5 L10.5 22 L13.2 20.8 L9.8 13.5 L16.5 13.5 Z" fill="#ffffff" stroke="#000000" stroke-width="1.6" stroke-linejoin="round"/>'
     + '</svg>');
   let remoteCursorState = { hasShape: false, w: 24, h: 24, hx: 2, hy: 2, x: 0.5, y: 0.5, v: false };
+  const cssCursorCache = new Map();
+  let cssCursorApplySeq = 0;
+
+  // 统一桌面 CSS 光标渲染：
+  // 1) 兼容 MacStream 与 WinStream 非游戏桌面模式，悬停输入框/链接/窗口边框实时呈现远端真实指针；
+  // 2) Chromium / WebView2 要求 CSS cursor 位图 <= 32x32 且热点 0<=hx<w, 0<=hy<h，
+  //    对 Windows 150%/200% DPI 发来的 48x48/64x64 高分光标自动同比缩放到 32x32 逻辑像素并缓存，彻底消除巨型模糊指针或热点偏移。
+  function applyRemoteCssCursor(b64, rawHx, rawHy, rawW, rawH) {
+    if (!b64 || viewOnly || gameMouseMode) return;
+    const mySeq = ++cssCursorApplySeq;
+    const w = (rawW | 0) > 0 ? (rawW | 0) : 0;
+    const h = (rawH | 0) > 0 ? (rawH | 0) : 0;
+    const hx0 = Math.max(0, rawHx | 0);
+    const hy0 = Math.max(0, rawHy | 0);
+    const cacheKey = `${w}x${h}:${hx0},${hy0}:${b64.length}:${b64.slice(0, 24)}:${b64.slice(-16)}`;
+    const cached = cssCursorCache.get(cacheKey);
+    if (cached) {
+      canvas.style.cursor = cached;
+      return;
+    }
+
+    if (w > 0 && h > 0 && w <= 32 && h <= 32) {
+      const chx = Math.min(w - 1, hx0);
+      const chy = Math.min(h - 1, hy0);
+      const val = `url("data:image/png;base64,${b64}") ${chx} ${chy}, default`;
+      if (cssCursorCache.size > 32) cssCursorCache.clear();
+      cssCursorCache.set(cacheKey, val);
+      canvas.style.cursor = val;
+      return;
+    }
+
+    const img = new Image();
+    img.onload = () => {
+      if (mySeq !== cssCursorApplySeq || viewOnly || gameMouseMode) return;
+      const iw = img.naturalWidth || w || 32;
+      const ih = img.naturalHeight || h || 32;
+      if (iw <= 0 || ih <= 0) return;
+      let val;
+      if (iw <= 32 && ih <= 32) {
+        const chx = Math.min(iw - 1, hx0);
+        const chy = Math.min(ih - 1, hy0);
+        val = `url("data:image/png;base64,${b64}") ${chx} ${chy}, default`;
+      } else {
+        const scale = Math.min(1, 32 / Math.max(iw, ih));
+        const dw = Math.max(8, Math.min(32, Math.round(iw * scale)));
+        const dh = Math.max(8, Math.min(32, Math.round(ih * scale)));
+        const c = document.createElement('canvas');
+        c.width = dw;
+        c.height = dh;
+        const cctx = c.getContext('2d');
+        if (!cctx) return;
+        cctx.imageSmoothingEnabled = true;
+        cctx.imageSmoothingQuality = 'high';
+        cctx.drawImage(img, 0, 0, dw, dh);
+        const chx = Math.max(0, Math.min(dw - 1, Math.round(hx0 * dw / iw)));
+        const chy = Math.max(0, Math.min(dh - 1, Math.round(hy0 * dh / ih)));
+        val = `url("${c.toDataURL('image/png')}") ${chx} ${chy}, default`;
+      }
+      if (cssCursorCache.size > 32) cssCursorCache.clear();
+      cssCursorCache.set(cacheKey, val);
+      canvas.style.cursor = val;
+    };
+    img.src = `data:image/png;base64,${b64}`;
+  }
 
   function renderRemoteCursor() {
     if (!remoteCursorEl) return;
@@ -1078,9 +1142,9 @@
             remoteCursorState.hasShape = true;
             renderRemoteCursor();
           }
-          // Mac 桌面模式下保持原生光标形状同步；Windows 游戏模式则由 #remote-cursor 在隐藏本地指针时合成显示。
-          if (ctrlToCmd && !viewOnly) {
-            canvas.style.cursor = `url("data:image/png;base64,${msg.b64}") ${remoteCursorState.hx} ${remoteCursorState.hy}, default`;
+          // 桌面模式下（MacStream 与 WinStream 均支持）同步原生硬件光标形状；游戏模式则由 #remote-cursor 合成。
+          if (!viewOnly && !gameMouseMode) {
+            applyRemoteCssCursor(msg.b64, remoteCursorState.hx, remoteCursorState.hy, msg.w | 0, msg.h | 0);
           }
           return;
         }
@@ -1096,6 +1160,11 @@
           canvasWipeSeq = 0;
           supersededPatchSeq = 0;
           clearPatchOverlay(0);
+          cssCursorApplySeq++;
+          remoteCursorState.hasShape = false;
+          remoteCursorState.v = false;
+          canvas.style.cursor = 'default';
+          renderRemoteCursor();
           viewOnly = !!msg.viewOnly;
           physicalOriginal = !!msg.physicalOriginal;
           if (typeof msg.nativeKeyboard === 'boolean') nativeKeyboard = msg.nativeKeyboard;
@@ -1132,10 +1201,8 @@
             }
           }
         } else if (msg.type === 'cursor') {
-          if (!viewOnly && msg.b64) {
-            const hx = Math.max(0, msg.hx | 0);
-            const hy = Math.max(0, msg.hy | 0);
-            canvas.style.cursor = `url("data:image/png;base64,${msg.b64}") ${hx} ${hy}, default`;
+          if (!viewOnly && !gameMouseMode && msg.b64) {
+            applyRemoteCssCursor(msg.b64, msg.hx | 0, msg.hy | 0, msg.w | 0, msg.h | 0);
           }
         } else if (msg.type === 'scale') {
           applyScaleMode(msg.scaleMode);

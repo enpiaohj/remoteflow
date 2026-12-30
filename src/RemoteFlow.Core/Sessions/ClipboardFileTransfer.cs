@@ -25,6 +25,7 @@ public sealed class ClipboardFileBatchReceiver : IDisposable
         public string DirPath { get; } = dirPath;
         public int ExpectedCount { get; } = expectedCount;
         public long TotalBytes { get; set; }
+        public DateTime LastActivityUtc { get; set; } = DateTime.UtcNow;
         public List<string> CompletedPaths { get; } = new(expectedCount);
     }
 
@@ -68,6 +69,7 @@ public sealed class ClipboardFileBatchReceiver : IDisposable
 
             if (!_batches.TryGetValue(batchId, out var batch))
             {
+                EvictStaleBatchesLocked(forceOneIfFull: _batches.Count >= 4);
                 if (_batches.Count >= 4) return false;
                 var safeBatch = SanitizeToken(batchId);
                 var batchDir = Path.Combine(_stagingRoot, safeBatch);
@@ -75,6 +77,7 @@ public sealed class ClipboardFileBatchReceiver : IDisposable
                 batch = new BatchState(batchDir, batchCount);
                 _batches[batchId] = batch;
             }
+            batch.LastActivityUtc = DateTime.UtcNow;
 
             if (batch.CompletedPaths.Count + 1 > batch.ExpectedCount) return false;
             if (batch.TotalBytes + expectedSize > MaxBatchTotalBytes) return false;
@@ -114,6 +117,8 @@ public sealed class ClipboardFileBatchReceiver : IDisposable
             {
                 af.Stream.Write(bytes, 0, bytes.Length);
                 af.WrittenBytes += bytes.Length;
+                if (_batches.TryGetValue(af.BatchId, out var b))
+                    b.LastActivityUtc = DateTime.UtcNow;
                 return true;
             }
             catch
@@ -161,6 +166,28 @@ public sealed class ClipboardFileBatchReceiver : IDisposable
         {
             try { af.Stream.Dispose(); } catch { }
             try { File.Delete(af.TempPath); } catch { }
+        }
+    }
+
+    private void EvictStaleBatchesLocked(bool forceOneIfFull)
+    {
+        var cutoff = DateTime.UtcNow.AddSeconds(-60);
+        var staleIds = _batches
+            .Where(kv => kv.Value.LastActivityUtc < cutoff)
+            .Select(kv => kv.Key)
+            .ToList();
+        if (staleIds.Count == 0 && forceOneIfFull && _batches.Count >= 4)
+        {
+            var oldest = _batches.OrderBy(kv => kv.Value.LastActivityUtc).First().Key;
+            staleIds.Add(oldest);
+        }
+        foreach (var bid in staleIds)
+        {
+            var fileIds = _activeFiles.Where(kv => string.Equals(kv.Value.BatchId, bid, StringComparison.Ordinal))
+                .Select(kv => kv.Key)
+                .ToList();
+            foreach (var fid in fileIds) AbortFileLocked(fid);
+            _batches.Remove(bid);
         }
     }
 
@@ -262,12 +289,37 @@ public static class ClipboardFileSender
         return list;
     }
 
+    /// <summary>
+    /// 计算与落盘时间无关的稳定文件集合摘要（文件名 + 长度 + 头尾 4KB 内容采样）：
+    /// 同一份文件在 MacMini ↔ 本机暂存 ↔ Windows 之间中转时，修改时间 mtime 会变化但内容摘要恒定，
+    /// 彻底杜绝双高速会话之间把同一文件当成“新文件”来回反射复制冲突！
+    /// </summary>
     public static string ComputeFilesDigest(IReadOnlyList<FileInfo> files)
     {
         var sb = new StringBuilder();
+        var sampleBuf = new byte[4096];
         foreach (var f in files)
         {
-            sb.Append(f.Name).Append('|').Append(f.Length).Append('|').Append(f.LastWriteTimeUtc.Ticks).Append('\n');
+            sb.Append(f.Name).Append('|').Append(f.Length).Append('|');
+            try
+            {
+                if (f.Length > 0 && f.Exists)
+                {
+                    using var fs = new FileStream(f.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                    var headLen = fs.Read(sampleBuf, 0, (int)Math.Min(sampleBuf.Length, f.Length));
+                    if (headLen > 0)
+                        sb.Append(Convert.ToHexString(SHA256.HashData(sampleBuf.AsSpan(0, headLen))));
+                    if (f.Length > sampleBuf.Length)
+                    {
+                        fs.Seek(-sampleBuf.Length, SeekOrigin.End);
+                        var tailLen = fs.Read(sampleBuf, 0, sampleBuf.Length);
+                        if (tailLen > 0)
+                            sb.Append(':').Append(Convert.ToHexString(SHA256.HashData(sampleBuf.AsSpan(0, tailLen))));
+                    }
+                }
+            }
+            catch { }
+            sb.Append('\n');
         }
         return "F:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString())));
     }

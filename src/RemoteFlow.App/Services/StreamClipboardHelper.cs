@@ -14,13 +14,23 @@ namespace RemoteFlow.App.Services;
 /// 高速画面（WinStream / MacStream）共用的本机 WPF 剪贴板双向同步助手：
 /// • 支持常规文件（最多 50 个 / 总计 ≤2GB）、UTF-8 文本（≤256KB）与截图 PNG 图片（≤2MB）；
 /// • 先比对 Win32 GetClipboardSequenceNumber() 实现近零开销 250ms 实时轮询；
-/// • 通过 SHA-256 摘要防回环（收到远端剪贴板写入本机后，不会再反射回远端）。
+/// • 通过「进程级远端来源会话标记 + 稳定内容 SHA-256 摘要」彻底防双高速会话冲突：
+///   1）会话 A（如 MacMini）同步到本机剪贴板的内容，切换到会话 B（如 Windows）浏览时绝不自动反射轰炸给 B；
+///   2）仅当用户在 B 中主动按 Ctrl+V / Cmd+V（force=true）或用户在本机新复制内容时，才按需推送给 B；
+///   3）在源会话 A 内按 Ctrl+V / Cmd+V 时识别来源为自己，绝不把本机暂存副本反向传回覆盖源机剪贴板。
 /// </summary>
 internal sealed class StreamClipboardSyncTracker
 {
     public const int MaxTextBytes = 256 * 1024;
     public const int MaxImageBytes = 2 * 1024 * 1024;
 
+    private static readonly object SharedLock = new();
+    private static uint _sharedRemoteAppliedSeq;
+    private static bool _hasSharedRemoteAppliedSeq;
+    private static string? _sharedRemoteAppliedDigest;
+    private static Guid _sharedRemoteSourceOwner;
+
+    private readonly Guid _ownerId = Guid.NewGuid();
     private string? _lastSyncedDigest;
     private uint _lastObservedSeq;
     private bool _hasObservedSeq;
@@ -28,15 +38,29 @@ internal sealed class StreamClipboardSyncTracker
     [DllImport("user32.dll")]
     private static extern uint GetClipboardSequenceNumber();
 
+    private void RecordSharedRemoteApply(uint seq, string digest)
+    {
+        lock (SharedLock)
+        {
+            _sharedRemoteAppliedSeq = seq;
+            _hasSharedRemoteAppliedSeq = true;
+            _sharedRemoteAppliedDigest = digest;
+            _sharedRemoteSourceOwner = _ownerId;
+        }
+    }
+
     public void ApplyRemoteText(string text)
     {
         if (string.IsNullOrEmpty(text)) return;
-        _lastSyncedDigest = "T:" + ComputeDigest(Encoding.UTF8.GetBytes(text));
+        var digest = "T:" + ComputeDigest(Encoding.UTF8.GetBytes(text));
+        _lastSyncedDigest = digest;
         try
         {
             ClipboardText.TryCopy(text);
-            _lastObservedSeq = GetClipboardSequenceNumber();
+            var seq = GetClipboardSequenceNumber();
+            _lastObservedSeq = seq;
             _hasObservedSeq = true;
+            RecordSharedRemoteApply(seq, digest);
         }
         catch { }
     }
@@ -44,7 +68,8 @@ internal sealed class StreamClipboardSyncTracker
     public void ApplyRemoteImagePng(byte[] pngBytes)
     {
         if (pngBytes is null || pngBytes.Length < 32 || pngBytes.Length > MaxImageBytes) return;
-        _lastSyncedDigest = "I:" + ComputeDigest(pngBytes);
+        var digest = "I:" + ComputeDigest(pngBytes);
+        _lastSyncedDigest = digest;
         try
         {
             using var ms = new MemoryStream(pngBytes, writable: false);
@@ -54,8 +79,10 @@ internal sealed class StreamClipboardSyncTracker
                 var frame = decoder.Frames[0];
                 frame.Freeze();
                 Clipboard.SetImage(frame);
-                _lastObservedSeq = GetClipboardSequenceNumber();
+                var seq = GetClipboardSequenceNumber();
+                _lastObservedSeq = seq;
                 _hasObservedSeq = true;
+                RecordSharedRemoteApply(seq, digest);
             }
         }
         catch { }
@@ -65,14 +92,17 @@ internal sealed class StreamClipboardSyncTracker
     {
         var files = ClipboardFileSender.FilterRegularFiles(stagedPaths);
         if (files.Count == 0) return;
-        _lastSyncedDigest = ClipboardFileSender.ComputeFilesDigest(files);
+        var digest = ClipboardFileSender.ComputeFilesDigest(files);
+        _lastSyncedDigest = digest;
         try
         {
             var sc = new StringCollection();
             foreach (var f in files) sc.Add(f.FullName);
             Clipboard.SetFileDropList(sc);
-            _lastObservedSeq = GetClipboardSequenceNumber();
+            var seq = GetClipboardSequenceNumber();
+            _lastObservedSeq = seq;
             _hasObservedSeq = true;
+            RecordSharedRemoteApply(seq, digest);
         }
         catch { }
     }
@@ -81,6 +111,36 @@ internal sealed class StreamClipboardSyncTracker
     public (string? Text, byte[]? ImagePng, IReadOnlyList<string>? FilePaths) TryTakeLocalUpdate(bool force = false)
     {
         var curSeq = GetClipboardSequenceNumber();
+
+        bool isFromAnyRemote;
+        bool isFromSelfRemote;
+        string? sharedDigest;
+        lock (SharedLock)
+        {
+            isFromAnyRemote = _hasSharedRemoteAppliedSeq && curSeq == _sharedRemoteAppliedSeq;
+            isFromSelfRemote = isFromAnyRemote && _sharedRemoteSourceOwner == _ownerId;
+            sharedDigest = _sharedRemoteAppliedDigest;
+        }
+
+        // 本机剪贴板里的内容正是当前会话自己刚从远端同步下来的：即使按下 Ctrl+V / Cmd+V (force=true) 也绝不反射回传覆盖源机！
+        if (isFromSelfRemote)
+        {
+            _lastObservedSeq = curSeq;
+            _hasObservedSeq = true;
+            if (!string.IsNullOrEmpty(sharedDigest)) _lastSyncedDigest = sharedDigest;
+            return (null, null, null);
+        }
+
+        // 非主动粘贴（定时轮询 / 切换标签页获焦）时，若剪贴板内容是另一个远端会话同步下来的，绝不自动反手轰炸给当前会话，
+        // 避免同时开 Windows + MacMini 两个高速标签时在一端复制文件自动触发另一端文件上传冲突！
+        // （当用户切到另一端并主动按 Ctrl+V / Cmd+V 时 force=true，将精准按需同步一次。）
+        if (!force && isFromAnyRemote)
+        {
+            _lastObservedSeq = curSeq;
+            _hasObservedSeq = true;
+            return (null, null, null);
+        }
+
         if (!force && _hasObservedSeq && curSeq == _lastObservedSeq)
             return (null, null, null);
 

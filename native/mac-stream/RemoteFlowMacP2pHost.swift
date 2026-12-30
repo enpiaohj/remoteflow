@@ -3278,17 +3278,50 @@ func macSendClipboardFilesAsync(_ paths: [String], sendJson: @escaping ([String:
     }
 }
 
+func macComputeFilesDigest(_ paths: [String]) -> String {
+    let fm = FileManager.default
+    var parts: [String] = []
+    for p in paths {
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: p, isDirectory: &isDir), !isDir.boolValue,
+              let attrs = try? fm.attributesOfItem(atPath: p),
+              let sz = (attrs[.size] as? NSNumber)?.int64Value else { continue }
+        parts.append("\((p as NSString).lastPathComponent)|\(sz)")
+    }
+    return "F:" + parts.joined(separator: "\n")
+}
+
 final class MacClipboardFileBatchReceiver {
     private static let maxFiles = 50
     private static let maxTotalBytes: Int64 = 2 * 1024 * 1024 * 1024
     private let lock = NSLock()
     private let rootDir: String
-    private var batches: [String: (dir: String, expected: Int, total: Int64, done: [String])] = [:]
+    private var batches: [String: (dir: String, expected: Int, total: Int64, done: [String], lastActivity: Date)] = [:]
     private var active: [String: (batchId: String, tempPath: String, finalPath: String, fh: FileHandle, written: Int64)] = [:]
     private var cleanedOnce = false
 
     init() {
         rootDir = (NSTemporaryDirectory() as NSString).appendingPathComponent("RemoteFlowClipboard")
+    }
+
+    private func evictStaleBatchesLocked(forceOneIfFull: Bool) {
+        let cutoff = Date().addingTimeInterval(-60)
+        var staleIds = batches.filter { $0.value.lastActivity < cutoff }.map { $0.key }
+        if staleIds.isEmpty && forceOneIfFull && batches.count >= 4 {
+            if let oldest = batches.min(by: { $0.value.lastActivity < $1.value.lastActivity })?.key {
+                staleIds.append(oldest)
+            }
+        }
+        for bid in staleIds {
+            let fids = active.filter { $0.value.batchId == bid }.map { $0.key }
+            for fid in fids {
+                if let entry = active.removeValue(forKey: fid) {
+                    try? entry.fh.close()
+                    try? FileManager.default.removeItem(atPath: entry.tempPath)
+                }
+            }
+            batches.removeValue(forKey: bid)
+        }
     }
 
     func begin(batchId: String, fileId: String, rawName: String, expectedSize: Int64, count: Int) -> Bool {
@@ -3321,15 +3354,17 @@ final class MacClipboardFileBatchReceiver {
 
         var batch = batches[batchId]
         if batch == nil {
+            evictStaleBatchesLocked(forceOneIfFull: batches.count >= 4)
             guard batches.count < 4 else { return false }
             let cleanBatch = String(batchId.filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" })
             let dir = (rootDir as NSString).appendingPathComponent(cleanBatch.isEmpty ? UUID().uuidString : cleanBatch)
             try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
-            batch = (dir: dir, expected: count, total: 0, done: [])
+            batch = (dir: dir, expected: count, total: 0, done: [], lastActivity: Date())
         }
         guard var b = batch, b.done.count + 1 <= b.expected, b.total + expectedSize <= Self.maxTotalBytes else {
             return false
         }
+        b.lastActivity = Date()
 
         let finalPath = uniquePath(dir: b.dir, fileName: safeName)
         let tempPath = finalPath + ".rfpart"
@@ -3355,6 +3390,10 @@ final class MacClipboardFileBatchReceiver {
         entry.fh.write(data)
         entry.written += Int64(data.count)
         active[fileId] = entry
+        if var b = batches[entry.batchId] {
+            b.lastActivity = Date()
+            batches[entry.batchId] = b
+        }
     }
 
     func finish(batchId: String, fileId: String) -> [String]? {
@@ -3506,7 +3545,9 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
     private var leftButtonDown = false
     private var rightButtonDown = false
     private var activeModKeys: Set<CGKeyCode> = []
+    private let clipboardLock = NSLock()
     private var lastClipboardChangeCount = NSPasteboard.general.changeCount
+    private var lastClipboardDigest = ""
     private var clipboardTimer: DispatchSourceTimer?
     private var statsTimer: DispatchSourceTimer?
     private var cursorTimer: DispatchSourceTimer?
@@ -3768,17 +3809,23 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
             }
         case "clip":
             if let s = obj["s"] as? String {
+                clipboardLock.lock()
+                lastClipboardDigest = "T:\(s)"
                 let pb = NSPasteboard.general
                 pb.clearContents()
                 pb.setString(s, forType: .string)
                 lastClipboardChangeCount = pb.changeCount
+                clipboardLock.unlock()
             }
         case "clip_img":
             if let b64 = obj["d"] as? String, let png = Data(base64Encoded: b64), png.count <= 2 * 1024 * 1024 {
+                clipboardLock.lock()
+                lastClipboardDigest = "I:\(png.count):\(b64.prefix(32))"
                 let pb = NSPasteboard.general
                 pb.clearContents()
                 pb.setData(png, forType: .png)
                 lastClipboardChangeCount = pb.changeCount
+                clipboardLock.unlock()
             }
         case "clip_file_begin":
             let bid = (obj["batch"] as? String) ?? ""
@@ -3794,9 +3841,13 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
         case "clip_file_end":
             if let fid = obj["id"] as? String {
                 let bid = (obj["batch"] as? String) ?? ""
-                if let completed = clipFileReceiver.finish(batchId: bid, fileId: fid),
-                   let newCount = macPasteboardWriteFiles(completed) {
-                    lastClipboardChangeCount = newCount
+                if let completed = clipFileReceiver.finish(batchId: bid, fileId: fid) {
+                    clipboardLock.lock()
+                    lastClipboardDigest = macComputeFilesDigest(completed)
+                    if let newCount = macPasteboardWriteFiles(completed) {
+                        lastClipboardChangeCount = newCount
+                    }
+                    clipboardLock.unlock()
                 }
             }
         case "file_begin":
@@ -4435,17 +4486,37 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
             guard let self = self, !self.closed else { return }
             if MacUnicodeTextInjector.isSuppressingClipboardSync() { return }
             let pb = NSPasteboard.general
-            if pb.changeCount != self.lastClipboardChangeCount {
-                self.lastClipboardChangeCount = pb.changeCount
-                let filePaths = macPasteboardExtractFilePaths()
-                if !filePaths.isEmpty {
+            self.clipboardLock.lock()
+            let curCount = pb.changeCount
+            if curCount == self.lastClipboardChangeCount {
+                self.clipboardLock.unlock()
+                return
+            }
+            self.lastClipboardChangeCount = curCount
+            let prevDigest = self.lastClipboardDigest
+            self.clipboardLock.unlock()
+
+            let filePaths = macPasteboardExtractFilePaths()
+            if !filePaths.isEmpty {
+                let dig = macComputeFilesDigest(filePaths)
+                if dig != prevDigest {
+                    self.clipboardLock.lock(); self.lastClipboardDigest = dig; self.clipboardLock.unlock()
                     macSendClipboardFilesAsync(filePaths) { [weak self] obj in
                         self?.sendCtlJson(obj)
                     }
-                } else if let str = pb.string(forType: .string), !str.isEmpty, str.utf8.count <= 256 * 1024 {
+                }
+            } else if let str = pb.string(forType: .string), !str.isEmpty, str.utf8.count <= 256 * 1024 {
+                let dig = "T:\(str)"
+                if dig != prevDigest {
+                    self.clipboardLock.lock(); self.lastClipboardDigest = dig; self.clipboardLock.unlock()
                     self.sendCtlJson(["t": "clip", "s": str])
-                } else if let png = macPasteboardExtractPng() {
-                    self.sendCtlJson(["t": "clip_img", "d": png.base64EncodedString()])
+                }
+            } else if let png = macPasteboardExtractPng() {
+                let b64 = png.base64EncodedString()
+                let dig = "I:\(png.count):\(b64.prefix(32))"
+                if dig != prevDigest {
+                    self.clipboardLock.lock(); self.lastClipboardDigest = dig; self.clipboardLock.unlock()
+                    self.sendCtlJson(["t": "clip_img", "d": b64])
                 }
             }
         }
@@ -4695,7 +4766,8 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         DispatchQueue.main.async { [weak self] in
             guard let self = self, !self.closed else { return }
-            let cur = NSCursor.currentSystem ?? NSCursor.arrow
+            let rawCur = NSCursor.currentSystem ?? NSCursor.arrow
+            let cur = (rawCur.image.size.width >= 4 && rawCur.image.size.height >= 4) ? rawCur : NSCursor.arrow
             let img = cur.image
             let srcW = max(1.0, Double(img.size.width))
             let srcH = max(1.0, Double(img.size.height))
@@ -4710,12 +4782,26 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
                 img.draw(in: NSRect(x: 0, y: 0, width: lw, height: lh), from: NSRect(origin: .zero, size: img.size), operation: .copy, fraction: 1.0, respectFlipped: true, hints: nil)
             }
             NSGraphicsContext.restoreGraphicsState()
-            guard let png = rep.representation(using: .png, properties: [:]), png != self.lastCursorPng else { return }
+            // 防止后台 LSUIElement 进程偶发采集到全透明空光标图像导致客户端指针隐身消失。
+            var hasVisiblePixel = false
+            if let dataPtr = rep.bitmapData {
+                let rowBytes = rep.bytesPerRow
+                outer: for y in 0..<lh {
+                    let row = dataPtr.advanced(by: y * rowBytes)
+                    for x in 0..<lw {
+                        if row[x * 4 + 3] >= 16 {
+                            hasVisiblePixel = true
+                            break outer
+                        }
+                    }
+                }
+            }
+            guard hasVisiblePixel, let png = rep.representation(using: .png, properties: [:]), png != self.lastCursorPng else { return }
             self.lastCursorPng = png
             let hx = max(0, min(lw - 1, Int((Double(cur.hotSpot.x) * Double(lw) / srcW).rounded())))
             let hy = max(0, min(lh - 1, Int((Double(cur.hotSpot.y) * Double(lh) / srcH).rounded())))
             let b64 = png.base64EncodedString()
-            self.queue.async { [weak self] in self?.sendCtlJson(["t": "cur", "b64": b64, "hx": hx, "hy": hy]) }
+            self.queue.async { [weak self] in self?.sendCtlJson(["t": "cur", "b64": b64, "hx": hx, "hy": hy, "w": lw, "h": lh]) }
         }
     }
 

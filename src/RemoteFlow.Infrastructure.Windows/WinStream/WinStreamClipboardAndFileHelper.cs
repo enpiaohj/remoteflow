@@ -322,19 +322,8 @@ internal static class WinStreamHostClipboard
     }
 
     public static string ComputeFilesDigest(IReadOnlyList<string> paths)
-    {
-        var sb = new StringBuilder();
-        foreach (var p in paths)
-        {
-            try
-            {
-                var fi = new FileInfo(p);
-                sb.Append(fi.Name).Append('|').Append(fi.Length).Append('|').Append(fi.LastWriteTimeUtc.Ticks).Append('\n');
-            }
-            catch { }
-        }
-        return "F:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString())));
-    }
+        => RemoteFlow.Core.Sessions.ClipboardFileSender.ComputeFilesDigest(
+            RemoteFlow.Core.Sessions.ClipboardFileSender.FilterRegularFiles(paths));
 
     /// <summary>
     /// 在 Session 0（LocalSystem 服务）下解析当前登录控制台用户的 Profile 目录，确保桌面拖拽与剪贴板暂存文件落到真实用户目录下且用户可读。
