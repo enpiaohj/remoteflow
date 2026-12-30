@@ -201,9 +201,11 @@ public sealed class WinStreamSessionView : ContentControl, IDisposable
         _firstFrameWatch = new DispatcherTimer { Interval = FirstFrameTimeout };
         _firstFrameWatch.Tick += OnFirstFrameWatchTick;
 
-        _clipboardTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+        // 事件驱动（WM_CLIPBOARDUPDATE）为主 + 1s 轻量兜底，避免高频轮询抢占本机剪贴板锁。
+        _clipboardTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1000) };
         _clipboardTimer.Tick += (_, _) => TryPushLocalClipboard();
         _clipboardTimer.Start();
+        SettingsPageViewModel.SettingsSaved += OnGlobalSettingsSaved;
 
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
@@ -364,7 +366,8 @@ public sealed class WinStreamSessionView : ContentControl, IDisposable
     {
         if (_disposed || !IsVisible || _session.State != ConnectionState.Connected || _session.Profile.Vnc.ViewOnly)
             return;
-        var (text, png, files) = _clipboardSync.TryTakeLocalUpdate(force);
+        var isForeground = _hostWindow?.IsActive == true;
+        var (text, png, files) = _clipboardSync.TryTakeLocalUpdate(force, isForeground);
         if (files is { Count: > 0 })
         {
             StartClipboardFileSend(files);
@@ -903,6 +906,15 @@ public sealed class WinStreamSessionView : ContentControl, IDisposable
         }
     }
 
+    private const int WmClipboardUpdate = 0x031D;
+    private bool _clipboardListenerAdded;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool AddClipboardFormatListener(IntPtr hwnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool RemoveClipboardFormatListener(IntPtr hwnd);
+
     private void AttachHostWindowHooks()
     {
         var win = Window.GetWindow(this);
@@ -910,12 +922,14 @@ public sealed class WinStreamSessionView : ContentControl, IDisposable
         DetachHostWindowHooks();
 
         _hostWindow = win;
+        _hostWindow.Activated += OnHostWindowActivated;
         _hostWindow.Deactivated += OnHostWindowDeactivated;
         _hostWindow.StateChanged += OnHostWindowStateChanged;
         _hwndSource = PresentationSource.FromVisual(win) as HwndSource;
         if (_hwndSource is not null)
         {
             _hwndSource.AddHook(WndProcHook);
+            _clipboardListenerAdded = AddClipboardFormatListener(_hwndSource.Handle);
             _rawInput.AttachWindow(_hwndSource.Handle);
             _keyboardHook.AttachWindow(_hwndSource.Handle);
             SyncKeyboardHookActiveState();
@@ -930,17 +944,29 @@ public sealed class WinStreamSessionView : ContentControl, IDisposable
     {
         if (_hwndSource is not null)
         {
+            if (_clipboardListenerAdded)
+            {
+                try { RemoveClipboardFormatListener(_hwndSource.Handle); } catch { }
+                _clipboardListenerAdded = false;
+            }
             _hwndSource.RemoveHook(WndProcHook);
             _hwndSource = null;
         }
         if (_hostWindow is not null)
         {
+            _hostWindow.Activated -= OnHostWindowActivated;
             _hostWindow.Deactivated -= OnHostWindowDeactivated;
             _hostWindow.StateChanged -= OnHostWindowStateChanged;
             _hostWindow = null;
         }
         _rawInput.DetachWindow();
         _keyboardHook.DetachWindow();
+    }
+
+    private void OnHostWindowActivated(object? sender, EventArgs e)
+    {
+        if (!_disposed && IsVisible)
+            TryPushLocalClipboard();
     }
 
     private void OnHostWindowDeactivated(object? sender, EventArgs e)
@@ -961,6 +987,8 @@ public sealed class WinStreamSessionView : ContentControl, IDisposable
 
     private IntPtr WndProcHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
+        if (msg == WmClipboardUpdate && !_disposed)
+            Dispatcher.BeginInvoke(() => TryPushLocalClipboard());
         if (_rawInput.ProcessWindowMessage(msg, wParam, lParam))
             handled = true;
         return IntPtr.Zero;
@@ -1237,7 +1265,15 @@ public sealed class WinStreamSessionView : ContentControl, IDisposable
             scaleMode = MapScaleMode(_viewModel.VncScale),
             expectedWidth = _session.RemoteWidth,
             expectedHeight = _session.RemoteHeight,
+            decoderMode = StreamDecoderRuntime.ToWireMode(),
         });
+    }
+
+    private void OnGlobalSettingsSaved(object? sender, EventArgs e)
+    {
+        if (_disposed) return;
+        var mode = StreamDecoderRuntime.ToWireMode();
+        Dispatcher.BeginInvoke(() => PostToPlayer(new { type = "decoderMode", mode }));
     }
 
     private void OnFirstFrameWatchTick(object? sender, EventArgs e)
@@ -1268,6 +1304,7 @@ public sealed class WinStreamSessionView : ContentControl, IDisposable
         _viewportResizeTimer.Stop();
         _firstFrameWatch.Stop();
         _clipboardTimer.Stop();
+        SettingsPageViewModel.SettingsSaved -= OnGlobalSettingsSaved;
         _audioPlayer.Dispose();
         _webView.SizeChanged -= OnWebViewSizeChanged;
         _webView.GotFocus -= OnWebViewGotFocus;

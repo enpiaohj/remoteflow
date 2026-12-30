@@ -35,6 +35,27 @@ internal sealed class StreamClipboardSyncTracker
     private string? _lastSyncedDigest;
     private nint _lastObservedCount = -1;
     private bool _hasObservedCount;
+    private bool _hasPendingLargeLocalFiles;
+
+    /// <summary>
+    /// 构造时记录当前 <see cref="NSPasteboard"/> 变更计数基线：
+    /// 新建/重连会话时不把连接前已留在剪贴板里的历史大文件自动推给远端，仅同步连接后的新复制或显式粘贴。
+    /// </summary>
+    public StreamClipboardSyncTracker()
+    {
+        CaptureBaseline();
+    }
+
+    public void CaptureBaseline()
+    {
+        try
+        {
+            _lastObservedCount = NSPasteboard.GeneralPasteboard.ChangeCount;
+            _hasObservedCount = true;
+            _hasPendingLargeLocalFiles = false;
+        }
+        catch { }
+    }
 
     private void RecordSharedRemoteApply(nint changeCount, string digest)
     {
@@ -122,10 +143,11 @@ internal sealed class StreamClipboardSyncTracker
     }
 
     /// <summary>检查本机剪贴板是否有新内容（文件优先，其次文本与 PNG 图片）。</summary>
-    public (string? Text, byte[]? ImagePng, IReadOnlyList<string>? FilePaths) TryTakeLocalUpdate(bool force = false)
+    public (string? Text, byte[]? ImagePng, IReadOnlyList<string>? FilePaths) TryTakeLocalUpdate(bool force = false, bool? isForegroundActive = null)
     {
         var pb = NSPasteboard.GeneralPasteboard;
         var curCount = pb.ChangeCount;
+        var foreground = isForegroundActive ?? NSApplication.SharedApplication.Active;
 
         bool isFromAnyRemote;
         bool isFromSelfRemote;
@@ -142,6 +164,7 @@ internal sealed class StreamClipboardSyncTracker
         {
             _lastObservedCount = curCount;
             _hasObservedCount = true;
+            _hasPendingLargeLocalFiles = false;
             if (!string.IsNullOrEmpty(sharedDigest)) _lastSyncedDigest = sharedDigest;
             return (null, null, null);
         }
@@ -151,11 +174,15 @@ internal sealed class StreamClipboardSyncTracker
         {
             _lastObservedCount = curCount;
             _hasObservedCount = true;
+            _hasPendingLargeLocalFiles = false;
             return (null, null, null);
         }
 
         if (!force && _hasObservedCount && curCount == _lastObservedCount)
-            return (null, null, null);
+        {
+            if (!(_hasPendingLargeLocalFiles && foreground))
+                return (null, null, null);
+        }
 
         try
         {
@@ -163,11 +190,30 @@ internal sealed class StreamClipboardSyncTracker
             var rawPaths = ExtractFilePaths(pb);
             if (rawPaths.Count > 0)
             {
-                _lastObservedCount = curCount;
-                _hasObservedCount = true;
                 var regularFiles = ClipboardFileSender.FilterRegularFiles(rawPaths);
+                if (!force && regularFiles.Count > 0 && regularFiles.All(f => ClipboardFileSender.IsRemoteFlowStagingPath(f.FullName)))
+                {
+                    // 跳过 RemoteFlow 自身剪贴板暂存目录回环文件（仅 force=true 显式粘贴跨会话时放行）。
+                    _lastObservedCount = curCount;
+                    _hasObservedCount = true;
+                    _hasPendingLargeLocalFiles = false;
+                    return (null, null, null);
+                }
+
                 if (regularFiles.Count > 0)
                 {
+                    var totalBytes = ClipboardFileSender.ComputeTotalBytes(regularFiles);
+                    if (!force && !foreground && totalBytes > ClipboardFileSender.LargeFileThresholdBytes)
+                    {
+                        _lastObservedCount = curCount;
+                        _hasObservedCount = true;
+                        _hasPendingLargeLocalFiles = true;
+                        return (null, null, null);
+                    }
+
+                    _lastObservedCount = curCount;
+                    _hasObservedCount = true;
+                    _hasPendingLargeLocalFiles = false;
                     var digest = ClipboardFileSender.ComputeFilesDigest(regularFiles);
                     if (!string.Equals(digest, _lastSyncedDigest, StringComparison.Ordinal))
                     {
@@ -175,9 +221,16 @@ internal sealed class StreamClipboardSyncTracker
                         return (null, null, regularFiles.Select(f => f.FullName).ToList());
                     }
                 }
+                else
+                {
+                    _lastObservedCount = curCount;
+                    _hasObservedCount = true;
+                    _hasPendingLargeLocalFiles = false;
+                }
                 // 剪贴板包含文件 URL（即使全是文件夹被过滤）时，绝不回落读取 Finder 附带的文件名文本！
                 return (null, null, null);
             }
+            _hasPendingLargeLocalFiles = false;
 
             // 2. 纯文本（≤256KB）
             var text = pb.GetStringForType(PasteboardTypeString);

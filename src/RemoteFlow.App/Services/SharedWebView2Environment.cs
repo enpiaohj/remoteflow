@@ -71,8 +71,9 @@ public sealed class SharedWebView2Environment
                 Directory.CreateDirectory(userDataFolder);
                 _environmentUserDataFolder = userDataFolder;
                 // 防止 Windows 效率模式或焦点切换对 WebView2 高刷 requestAnimationFrame 降频节流（对齐原生渲染器稳帧表现）。
+                // 若用户启用「兼容模式」，额外关闭 Chromium 混合 D3D11 解码器封装以规避双显卡/老旧核显退化卡顿。
                 var envOptions = new CoreWebView2EnvironmentOptions(
-                    additionalBrowserArguments: "--disable-background-timer-throttling --disable-renderer-backgrounding");
+                    additionalBrowserArguments: BuildBrowserArguments(RemoteFlow.Core.Models.StreamDecoderRuntime.CurrentMode));
                 _environmentTask = CoreWebView2Environment.CreateAsync(
                     browserExecutableFolder: null,
                     userDataFolder: userDataFolder,
@@ -105,6 +106,15 @@ public sealed class SharedWebView2Environment
 
             throw;
         }
+    }
+
+    /// <summary>生成 WebView2 启动参数；兼容模式下关闭混合 D3D11 解码封装以规避双显卡/旧驱动硬解异常。</summary>
+    internal static string BuildBrowserArguments(RemoteFlow.Core.Models.StreamDecoderMode mode)
+    {
+        const string baseArgs = "--disable-background-timer-throttling --disable-renderer-backgrounding";
+        return mode == RemoteFlow.Core.Models.StreamDecoderMode.Compatible
+            ? baseArgs + " --disable-features=msD3D11VdaHybridVideoDecoding"
+            : baseArgs;
     }
 
     /// <summary>

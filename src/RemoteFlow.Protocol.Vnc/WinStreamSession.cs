@@ -42,6 +42,9 @@ public sealed class WinStreamSession : IRemoteSession, IWinStreamSessionControl,
     private volatile bool _closing;
     private volatile bool _disposed;
     private ushort _mouseSeq;
+    private readonly SemaphoreSlim _fileWriteLock = new(1, 1);
+    private P2pReliableMux.P2pMuxStream? _p2pFileStream;
+    private Task? _fileReadLoop;
     private byte _desktopButtonMask;
     private long _lastIdrRequestTicks;
     private long _lastIncomingTicks;
@@ -426,7 +429,64 @@ public sealed class WinStreamSession : IRemoteSession, IWinStreamSessionControl,
         SetConnectNotice(string.Empty);
         SetState(ConnectionState.Connected);
         _ = RequestKeyFrameAsync();
+        if (_p2pRoute is { } p2pRoute)
+            _ = Task.Run(() => TryOpenP2pFileStreamAsync(p2pRoute, _lifecycleCts.Token));
         _pingLoop = Task.Run(() => PingLoopAsync(_lifecycleCts.Token));
+    }
+
+    /// <summary>后台打开独立二进制文件流（winstream-file），与控制流物理隔离；旧版被控端不支持时静默回退控制流。</summary>
+    private async Task TryOpenP2pFileStreamAsync(P2pSessionRoute p2pRoute, CancellationToken ct)
+    {
+        try
+        {
+            using var openCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            openCts.CancelAfter(TimeSpan.FromSeconds(3));
+            var fs = await p2pRoute.Mux.OpenStreamAsync(P2pServiceWhitelist.WinStreamFile, openCts.Token).ConfigureAwait(false);
+            if (_closing || _disposed || ct.IsCancellationRequested)
+            {
+                try { fs.Dispose(); } catch { }
+                return;
+            }
+            _p2pFileStream = fs;
+            _logger.LogInformation("WinStream 独立二进制文件流 winstream-file 已就绪（会话 {SessionId}）", SessionId);
+            _fileReadLoop = Task.Run(() => P2pFileReadLoopAsync(fs, ct));
+        }
+        catch (Exception ex) when (!_closing && !_disposed)
+        {
+            _logger.LogDebug(ex, "WinStream 独立文件流 winstream-file 未开启，将兼容回退至控制流传输文件");
+        }
+    }
+
+    private async Task P2pFileReadLoopAsync(P2pReliableMux.P2pMuxStream fileStream, CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested && !_closing && !_disposed)
+            {
+                var frame = await ClipboardFileStreamCodec.ReadFrameAsync(fileStream, ct).ConfigureAwait(false);
+                if (frame is null) break;
+                var (frameType, payload) = frame.Value;
+                if (frameType == ClipboardFileStreamCodec.FrameRawChunk)
+                {
+                    if (ClipboardFileStreamCodec.TryParseRawChunkPayload(payload, out var fileId, out var data))
+                        _clipFiles.AppendRawChunk(fileId, data);
+                }
+                else if (frameType == ClipboardFileStreamCodec.FrameJson && payload.Length > 0)
+                {
+                    HandleRemoteControlJsonText(Encoding.UTF8.GetString(payload));
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "WinStream 独立文件流读取结束（会话 {SessionId}）", SessionId);
+        }
+        finally
+        {
+            if (ReferenceEquals(_p2pFileStream, fileStream))
+                _p2pFileStream = null;
+        }
     }
 
     /// <summary>逐行读取可靠控制流上的被控端消息（hello_ack / pong / stats / notice）。流结束即视为被控端离开。</summary>
@@ -558,6 +618,8 @@ public sealed class WinStreamSession : IRemoteSession, IWinStreamSessionControl,
     {
         if (IsViewOnly || State != ConnectionState.Connected || filePaths is not { Count: > 0 })
             return Task.CompletedTask;
+        if (_p2pFileStream is { } fileStream)
+            return ClipboardFileStreamCodec.SendFilesBinaryAsync(filePaths, fileStream, _fileWriteLock, onProgress, ct);
         return ClipboardFileSender.SendFilesAsync(filePaths, (obj, token) => SendReliableControlJsonAsync(obj, token), onProgress, ct);
     }
 
@@ -1302,6 +1364,17 @@ public sealed class WinStreamSession : IRemoteSession, IWinStreamSessionControl,
             try { await _pingLoop.ConfigureAwait(false); } catch { }
         }
 
+        if (_fileReadLoop is not null)
+        {
+            try { await _fileReadLoop.ConfigureAwait(false); } catch { }
+        }
+        var fStream = Interlocked.Exchange(ref _p2pFileStream, null);
+        if (fStream is not null)
+        {
+            try { await fStream.CloseGracefullyAsync().ConfigureAwait(false); } catch { }
+            try { fStream.Dispose(); } catch { }
+        }
+
         var stream = Interlocked.Exchange(ref _controlStream, null);
         if (stream is not null)
         {
@@ -1310,6 +1383,7 @@ public sealed class WinStreamSession : IRemoteSession, IWinStreamSessionControl,
 
         await _bridge.DisposeAsync().ConfigureAwait(false);
         _clipFiles.Dispose();
+        _fileWriteLock.Dispose();
         _request.Credential?.Dispose();
         _lifecycleCts.Dispose();
         SetState(ConnectionState.Closed);

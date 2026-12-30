@@ -104,7 +104,10 @@
   let patchGlTexelLoc = null;
   let patchGlSrcTexelLoc = null;
   let patchGlSharpLoc = null;
+  let patchGlEventsBound = false;
+  let patchGlContextLost = false;
   let patchCtxFallback = null;
+  let currentDecoderMode = 'auto';
   let patchRafPending = false;
   let patchDirty = false;
   let patchFullUploadNeeded = true;
@@ -118,6 +121,25 @@
 
   function initPatchRenderer() {
     if (!patchOverlay) return;
+    if (!patchGlEventsBound) {
+      patchGlEventsBound = true;
+      patchOverlay.addEventListener('webglcontextlost', (ev) => {
+        if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+        patchGlContextLost = true;
+        patchFullUploadNeeded = true;
+      }, false);
+      patchOverlay.addEventListener('webglcontextrestored', () => {
+        patchGlContextLost = false;
+        patchFullUploadNeeded = true;
+        patchTexW = 0;
+        patchTexH = 0;
+        initPatchRenderer();
+        if (patchVisible && patchSrcW > 0 && patchSrcH > 0) {
+          patchDirty = true;
+          schedulePatchRender();
+        }
+      }, false);
+    }
     try {
       const gl = patchOverlay.getContext('webgl2', {
         alpha: true,
@@ -247,8 +269,8 @@
 
   function renderPatchOverlay() {
     patchRafPending = false;
-    if (!patchOverlay || !patchVisible || patchSrcW <= 0 || patchSrcH <= 0) return;
-    if (patchGl && patchGlTex) {
+    if (!patchOverlay || patchGlContextLost || !patchVisible || patchSrcW <= 0 || patchSrcH <= 0) return;
+    if (patchGl && patchGlTex && !patchGl.isContextLost()) {
       // 1:1 原生像素对齐时保持原始尺寸且锐化归零（逐位无损 RGB 直出）；
       // 非 1:1（无论缩小还是放大，如 1920×1080 放大到 2291×1289）均直接在物理输出像素网格上单次采样 + CAS 锐化，
       // 彻底避免浏览器二次 CSS 双线性拉伸发糊。
@@ -1111,11 +1133,11 @@
         }
       };
       const offscreen = canvas.transferControlToOffscreen();
-      worker.postMessage({ type: 'init', canvas: offscreen, wsUrl, expectedWidth, expectedHeight }, [offscreen]);
+      worker.postMessage({ type: 'init', canvas: offscreen, wsUrl, expectedWidth, expectedHeight, decoderMode: currentDecoderMode }, [offscreen]);
       layoutCanvas();
     } else if (wsUrl) {
       wsReady = false;
-      worker.postMessage({ type: 'connect', wsUrl, expectedWidth, expectedHeight });
+      worker.postMessage({ type: 'connect', wsUrl, expectedWidth, expectedHeight, decoderMode: currentDecoderMode });
     }
   }
 
@@ -1179,9 +1201,13 @@
           physicalOriginal = !!msg.physicalOriginal;
           if (typeof msg.nativeKeyboard === 'boolean') nativeKeyboard = msg.nativeKeyboard;
           if (typeof msg.ctrlToCmd === 'boolean') ctrlToCmd = msg.ctrlToCmd;
+          if (typeof msg.decoderMode === 'string') currentDecoderMode = msg.decoderMode;
           updateCursorVisibility();
           applyScaleMode(msg.scaleMode);
           startWorker(msg.wsUrl, msg.expectedWidth || 0, msg.expectedHeight || 0);
+        } else if (msg.type === 'decoderMode' && typeof msg.mode === 'string') {
+          currentDecoderMode = msg.mode;
+          if (worker) worker.postMessage({ type: 'decoderMode', mode: currentDecoderMode });
         } else if (msg.type === 'nativeKeyboard') {
           nativeKeyboard = !!msg.enabled;
         } else if (msg.type === 'ctrlToCmd') {

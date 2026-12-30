@@ -24,7 +24,8 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
         Func<ReadOnlyMemory<byte>, CancellationToken, ValueTask> sendRawDatagramAsync,
         Action<Action<byte, ReadOnlyMemory<byte>>> subscribeRawDatagrams,
         Action<string>? onHostNotice = null,
-        Action<Action<Stream>>? subscribeControlStreams = null)
+        Action<Action<Stream>>? subscribeControlStreams = null,
+        Action<Action<Stream>>? subscribeFileStreams = null)
     {
         return new ActiveHostSession(
             sessionId,
@@ -32,6 +33,7 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
             subscribeRawDatagrams,
             onHostNotice,
             subscribeControlStreams,
+            subscribeFileStreams,
             loggerFactory.CreateLogger<WinStreamHostSessionFactory>());
     }
 
@@ -51,8 +53,11 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
         private readonly CancellationTokenSource _cts = new();
         private readonly Task _captureTask;
         private readonly SemaphoreSlim _controlWriteLock = new(1, 1);
+        private readonly SemaphoreSlim _fileWriteLock = new(1, 1);
         private Stream? _controlStream;
+        private Stream? _fileStream;
         private Task? _controlReadLoop;
+        private Task? _fileReadLoop;
         private volatile bool _inputAllowed = true;
         private int _disposedFlag;
 
@@ -89,6 +94,8 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
         private volatile bool _encoderReady;
         private volatile bool _clientSupportsHevc;
         private volatile bool _hevcDisabledForSession;
+        private readonly Dictionary<string, int> _encoderFaultCounts = new(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _excludedHardwareEncoders = new(StringComparer.OrdinalIgnoreCase);
         private int _ackWidth;
         private int _ackHeight;
         private bool _ackIsHardware;
@@ -122,6 +129,7 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
             Action<Action<byte, ReadOnlyMemory<byte>>> subscribeRawDatagrams,
             Action<string>? onHostNotice,
             Action<Action<Stream>>? subscribeControlStreams,
+            Action<Action<Stream>>? subscribeFileStreams,
             ILogger logger)
         {
             _sessionId = sessionId;
@@ -147,6 +155,7 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
 
             subscribeRawDatagrams(OnIncomingDatagram);
             subscribeControlStreams?.Invoke(AttachControlStream);
+            subscribeFileStreams?.Invoke(AttachFileStream);
             _captureTask = Task.Factory.StartNew(
                 CaptureAndEncodeLoopAsync,
                 CancellationToken.None,
@@ -172,6 +181,49 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
             }
             _logger.LogInformation("WinStream 控制端已接入可靠控制流（会话 {SessionId}）", _sessionId);
             _controlReadLoop = Task.Run(() => ControlStreamReadLoopAsync(stream));
+        }
+
+        private void AttachFileStream(Stream stream)
+        {
+            if (_disposed) { try { stream.Dispose(); } catch { } return; }
+            var previous = Interlocked.Exchange(ref _fileStream, stream);
+            if (previous is not null && !ReferenceEquals(previous, stream))
+            {
+                try { previous.Dispose(); } catch { }
+            }
+            _logger.LogInformation("WinStream 控制端已接入独立二进制文件流（会话 {SessionId}）", _sessionId);
+            _fileReadLoop = Task.Run(() => FileStreamReadLoopAsync(stream));
+        }
+
+        private async Task FileStreamReadLoopAsync(Stream stream)
+        {
+            try
+            {
+                while (!_cts.IsCancellationRequested && !_disposed)
+                {
+                    var frame = await RemoteFlow.Core.Sessions.ClipboardFileStreamCodec.ReadFrameAsync(stream, _cts.Token).ConfigureAwait(false);
+                    if (frame is null) break;
+                    var (frameType, payload) = frame.Value;
+                    if (frameType == RemoteFlow.Core.Sessions.ClipboardFileStreamCodec.FrameRawChunk)
+                    {
+                        if (_inputAllowed && RemoteFlow.Core.Sessions.ClipboardFileStreamCodec.TryParseRawChunkPayload(payload, out var fileId, out var data))
+                            _clipFileReceiver.AppendRawChunk(fileId, data);
+                    }
+                    else if (frameType == RemoteFlow.Core.Sessions.ClipboardFileStreamCodec.FrameJson && payload.Length > 0)
+                    {
+                        HandleMediaControlJson(payload);
+                    }
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "WinStream 独立文件流读取结束（会话 {SessionId}）", _sessionId);
+            }
+            finally
+            {
+                Interlocked.CompareExchange(ref _fileStream, null, stream);
+            }
         }
 
         private async Task ControlStreamReadLoopAsync(Stream stream)
@@ -1527,7 +1579,8 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
                             }
                             encoder = new MediaFoundationH264Encoder(
                                 encW, encH, targetFps, bitrateKbps, _logger, gpuDevice,
-                                preferHevc: _clientSupportsHevc && !_hevcDisabledForSession);
+                                preferHevc: _clientSupportsHevc && !_hevcDisabledForSession,
+                                excludedEncoderNames: _excludedHardwareEncoders.Count > 0 ? _excludedHardwareEncoders : null);
                             if (gpuHeld && !encoder.SupportsGpuInput)
                             {
                                 allowGpu = false;
@@ -1559,8 +1612,32 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
                         }
                         else if (encoder.IsFaulted)
                         {
-                            // 异步 MFT 事件泵观察到 MEError（GPU 驱动重置等）：立即重建，恢复正常后首帧即为 IDR。
-                            _logger.LogWarning("编码器已进入故障态，重建编码器自愈（会话 {SessionId}）", _sessionId);
+                            // 异步 MFT 事件泵观察到 MEError（GPU 驱动重置 / 驱动不兼容等）：
+                            // 首次关闭 GPU 直喂尝试重建；若同一硬件编码器累计故障 ≥2 次则拉黑，顺延切下一硬编或软件 H.264 避免死循环。
+                            var faultName = encoder.EncoderName;
+                            var faultIsHw = encoder.IsHardware;
+                            var faultIsHevc = encoder.IsHevc;
+                            if (faultIsHw && !string.IsNullOrWhiteSpace(faultName))
+                            {
+                                var cnt = _encoderFaultCounts.TryGetValue(faultName, out var prevCnt) ? prevCnt + 1 : 1;
+                                _encoderFaultCounts[faultName] = cnt;
+                                if (cnt >= 2)
+                                {
+                                    _excludedHardwareEncoders.Add(faultName);
+                                    if (faultIsHevc) _hevcDisabledForSession = true;
+                                    _logger.LogWarning("硬件编码器 {Name} 连续故障 {Count} 次，本会话已拉黑并自动降级（会话 {SessionId}）",
+                                        faultName, cnt, _sessionId);
+                                }
+                                else
+                                {
+                                    _logger.LogWarning("编码器 {Name} 进入故障态（第 {Count} 次），关闭 GPU 直喂后重建自愈（会话 {SessionId}）",
+                                        faultName, cnt, _sessionId);
+                                }
+                            }
+                            else
+                            {
+                                _logger.LogWarning("编码器已进入故障态，重建编码器自愈（会话 {SessionId}）", _sessionId);
+                            }
                             if (encoder.SupportsGpuInput) allowGpu = false;
                             encoder.Dispose();
                             encoder = null;
@@ -1957,12 +2034,16 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
                                 _lastClipSeq = curSeq;
                                 if (clipFiles is { Count: > 0 })
                                 {
-                                    var dig = WinStreamHostClipboard.ComputeFilesDigest(clipFiles);
-                                    if (!string.Equals(dig, _lastClipDigest, StringComparison.Ordinal))
+                                    var nonStaging = clipFiles.Where(p => !RemoteFlow.Core.Sessions.ClipboardFileSender.IsRemoteFlowStagingPath(p)).ToList();
+                                    if (nonStaging.Count > 0)
                                     {
-                                        _lastClipDigest = dig;
-                                        _logger.LogInformation("WinStream 同步被控端剪贴板文件到主控端：{Count} 个（会话 {SessionId}）", clipFiles.Count, _sessionId);
-                                        StartClipboardFileSend(clipFiles, dig);
+                                        var dig = WinStreamHostClipboard.ComputeFilesDigest(nonStaging);
+                                        if (!string.Equals(dig, _lastClipDigest, StringComparison.Ordinal))
+                                        {
+                                            _lastClipDigest = dig;
+                                            _logger.LogInformation("WinStream 同步被控端剪贴板文件到主控端：{Count} 个（会话 {SessionId}）", nonStaging.Count, _sessionId);
+                                            StartClipboardFileSend(nonStaging, dig);
+                                        }
                                     }
                                 }
                                 else if (!string.IsNullOrEmpty(clipText))
@@ -2174,11 +2255,24 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
                     await _clipFileSendGate.WaitAsync(ct).ConfigureAwait(false);
                     try
                     {
-                        await RemoteFlow.Core.Sessions.ClipboardFileSender.SendFilesAsync(
-                            clipFiles,
-                            (obj, token) => SendReliableControlJsonAsync(obj, token),
-                            onProgress: null,
-                            ct: ct).ConfigureAwait(false);
+                        var fileStream = Volatile.Read(ref _fileStream);
+                        if (fileStream is not null)
+                        {
+                            await RemoteFlow.Core.Sessions.ClipboardFileStreamCodec.SendFilesBinaryAsync(
+                                clipFiles,
+                                fileStream,
+                                _fileWriteLock,
+                                onProgress: null,
+                                ct: ct).ConfigureAwait(false);
+                        }
+                        else
+                        {
+                            await RemoteFlow.Core.Sessions.ClipboardFileSender.SendFilesAsync(
+                                clipFiles,
+                                (obj, token) => SendReliableControlJsonAsync(obj, token),
+                                onProgress: null,
+                                ct: ct).ConfigureAwait(false);
+                        }
                     }
                     finally
                     {
@@ -2445,6 +2539,15 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
             {
                 try { await _controlReadLoop.ConfigureAwait(false); } catch { }
             }
+            if (_fileReadLoop is not null)
+            {
+                try { await _fileReadLoop.ConfigureAwait(false); } catch { }
+            }
+            var fStream = Interlocked.Exchange(ref _fileStream, null);
+            if (fStream is not null)
+            {
+                try { fStream.Dispose(); } catch { }
+            }
             var stream = Interlocked.Exchange(ref _controlStream, null);
             if (stream is not null)
             {
@@ -2454,6 +2557,7 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
             try { clipCts?.Cancel(); clipCts?.Dispose(); } catch { }
             _fileReceiver.Dispose();
             _clipFileReceiver.Dispose();
+            _fileWriteLock.Dispose();
             _injector.ReleaseAllInputs();
             _cts.Dispose();
         }

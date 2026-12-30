@@ -22,7 +22,10 @@ let currentCodec = '';
 let lastDetectedKey = '';
 let currentIsHevc = false;
 let usingHardware = true;
+let forceSoftwareMode = false;
 let hwErrorCount = 0;
+let glContextLost = false;
+let glEventsBound = false;
 let initializing = false;
 let pendingKeyframe = null;
 // 网易 UU 远程同款零队列最新帧优先渲染（Zero-Queue Latest-Frame-Wins on VSync）：
@@ -56,6 +59,39 @@ function clearPendingFrame() {
 async function initRenderer(offscreen) {
   canvas = offscreen;
 
+  // 监听 WebGL2 上下文丢失与恢复（显卡驱动 TDR 重置 / 系统休眠唤醒 / 双显卡 MUX 切换）：
+  // 防止恢复后永久黑屏，自动重建着色器/纹理并请求远端重发关键帧自愈。
+  if (canvas && !glEventsBound && typeof canvas.addEventListener === 'function') {
+    glEventsBound = true;
+    canvas.addEventListener('webglcontextlost', (ev) => {
+      if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+      glContextLost = true;
+      hasUploadedTexture = false;
+      self.postMessage({ type: 'decoderLog', message: 'WebGL2 渲染上下文丢失（可能发生显卡重置或休眠唤醒），等待自动恢复…' });
+    }, false);
+    canvas.addEventListener('webglcontextrestored', () => {
+      glContextLost = false;
+      initWebGlResources();
+      self.postMessage({ type: 'decoderLog', message: 'WebGL2 渲染上下文已恢复，重新请求关键帧刷新画面' });
+      waitingForKey = true;
+      requestIdrDebounced();
+    }, false);
+  }
+
+  if (initWebGlResources()) return;
+  ctx2d = canvas.getContext('2d', { alpha: false, desynchronized: false });
+  rendererName = '2D';
+}
+
+function initWebGlResources() {
+  if (!canvas) return false;
+  gl = null;
+  glProgram = null;
+  glTex = null;
+  glVao = null;
+  glTexelSizeLoc = null;
+  glSharpnessLoc = null;
+
   // 优先使用 WebGL2（Windows Chromium ANGLE/D3D11 零拷贝 GPU 纹理）：
   // 保持 preserveDrawingBuffer:true 确保静屏、切窗或跳过空帧时画布后缓冲绝不清空闪屏。
   try {
@@ -68,7 +104,7 @@ async function initRenderer(offscreen) {
       powerPreference: 'high-performance',
       preserveDrawingBuffer: true,
     });
-    if (context) {
+    if (context && !context.isContextLost()) {
       const vsSrc = `#version 300 es
         const vec2 pos[4] = vec2[4](vec2(-1.0,-1.0), vec2(1.0,-1.0), vec2(-1.0,1.0), vec2(1.0,1.0));
         const vec2 uv[4]  = vec2[4](vec2(0.0,0.0),   vec2(1.0,0.0),  vec2(0.0,1.0),  vec2(1.0,1.0));
@@ -131,15 +167,13 @@ async function initRenderer(offscreen) {
         glTexelSizeLoc = gl.getUniformLocation(glProgram, 'uTexelSize');
         glSharpnessLoc = gl.getUniformLocation(glProgram, 'uSharpness');
         rendererName = 'WebGL2';
-        return;
+        return true;
       }
     }
   } catch {
     gl = null;
   }
-
-  ctx2d = canvas.getContext('2d', { alpha: false, desynchronized: false });
-  rendererName = '2D';
+  return false;
 }
 
 function triggerHevcFallback(reason) {
@@ -184,10 +218,10 @@ function syncCanvasBackingSize(fw, fh) {
 }
 
 function drawVideoFrame(frame, fw, fh) {
-  if (!canvas) return;
+  if (!canvas || glContextLost) return;
   syncCanvasBackingSize(fw, fh);
 
-  if (gl && glTex) {
+  if (gl && glTex && !gl.isContextLost()) {
     gl.viewport(0, 0, canvas.width, canvas.height);
     gl.bindTexture(gl.TEXTURE_2D, glTex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, frame);
@@ -206,7 +240,7 @@ function drawVideoFrame(frame, fw, fh) {
 }
 
 function redrawLastTexture() {
-  if (!canvas || !gl || !glTex || !hasUploadedTexture || lastVideoW <= 0 || lastVideoH <= 0) return;
+  if (!canvas || glContextLost || !gl || !glTex || gl.isContextLost() || !hasUploadedTexture || lastVideoW <= 0 || lastVideoH <= 0) return;
   syncCanvasBackingSize(lastVideoW, lastVideoH);
   gl.viewport(0, 0, canvas.width, canvas.height);
   gl.bindTexture(gl.TEXTURE_2D, glTex);
@@ -462,6 +496,12 @@ async function initDecoder(isHevc, codecStr, codedW, codedH, preferHardware) {
       ? { codedWidth: codedW, codedHeight: codedH, displayAspectWidth: codedW, displayAspectHeight: codedH }
       : {};
 
+    const useHw = preferHardware && !forceSoftwareMode;
+    if (forceSoftwareMode && isHevc && !hevcFallbackSent) {
+      triggerHevcFallback('已启用强制软件解码模式，自动切换 H.264 软解');
+      return false;
+    }
+
     const candidates = isHevc
       ? [
           { codec: codecStr || 'hev1.1.6.L150.90', ...sizeProps, hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true },
@@ -470,7 +510,7 @@ async function initDecoder(isHevc, codecStr, codedW, codedH, preferHardware) {
           { codec: 'hev1.1.6.L120.90', ...sizeProps, hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true },
           { codec: codecStr || 'hev1.1.6.L150.90', ...sizeProps, hardwareAcceleration: 'no-preference', optimizeForLatency: true },
         ]
-      : (preferHardware
+      : (useHw
           ? [
               { codec: codecStr, ...sizeProps, hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true },
               // 部分 Windows GPU/Chromium 对高分辨率 H.264 显式 codedWidth/L5.2 的 isConfigSupported 过于保守，
@@ -480,10 +520,17 @@ async function initDecoder(isHevc, codecStr, codedW, codedH, preferHardware) {
               { codec: 'avc1.4d0033', hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true },
               { codec: 'avc1.640033', hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true },
               { codec: 'avc1.4d002a', hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true },
+              { codec: codecStr, ...sizeProps, hardwareAcceleration: 'prefer-software', optimizeForLatency: true },
+              { codec: codecStr, hardwareAcceleration: 'prefer-software', optimizeForLatency: true },
               { codec: codecStr, ...sizeProps, hardwareAcceleration: 'no-preference', optimizeForLatency: true },
               { codec: codecStr, hardwareAcceleration: 'no-preference', optimizeForLatency: true },
             ]
           : [
+              // 硬解连续报错或用户开启「强制软解」时，优先明确请求 prefer-software，
+              // 彻底避免 Chromium 的 no-preference 继续选回同一颗异常 GPU 硬解器造成死循环黑屏！
+              { codec: codecStr, ...sizeProps, hardwareAcceleration: 'prefer-software', optimizeForLatency: true },
+              { codec: codecStr, hardwareAcceleration: 'prefer-software', optimizeForLatency: true },
+              { codec: 'avc1.4d0033', hardwareAcceleration: 'prefer-software', optimizeForLatency: true },
               { codec: codecStr, ...sizeProps, hardwareAcceleration: 'no-preference', optimizeForLatency: true },
               { codec: codecStr, hardwareAcceleration: 'no-preference', optimizeForLatency: true },
               { codec: 'avc1.4d0033', hardwareAcceleration: 'no-preference', optimizeForLatency: true },
@@ -653,7 +700,7 @@ function connectWs(url) {
       if (!decoder || decoder.state !== 'configured' || keySig !== lastDetectedKey) {
         lastDetectedKey = keySig;
         pendingKeyframe = { tsUs, payload };
-        initDecoder(isHevc, codecStr, codedW, codedH, true);
+        initDecoder(isHevc, codecStr, codedW, codedH, !forceSoftwareMode);
         return;
       }
     }
@@ -702,7 +749,23 @@ self.onmessage = async (ev) => {
     }
     return;
   }
+  if (msg.type === 'decoderMode') {
+    const nextSoft = msg.mode === 'software';
+    if (nextSoft !== forceSoftwareMode) {
+      forceSoftwareMode = nextSoft;
+      hwErrorCount = 0;
+      if (forceSoftwareMode && currentIsHevc && !hevcFallbackSent) {
+        triggerHevcFallback('已切换强制软解模式');
+      } else if (decoder) {
+        lastDetectedKey = '';
+        waitingForKey = true;
+        requestIdrDebounced();
+      }
+    }
+    return;
+  }
   if (msg.type === 'init') {
+    forceSoftwareMode = msg.decoderMode === 'software';
     if (msg.expectedWidth > 0 && msg.expectedHeight > 0) {
       expectedW = msg.expectedWidth | 0;
       expectedH = msg.expectedHeight | 0;
@@ -710,6 +773,9 @@ self.onmessage = async (ev) => {
     await initRenderer(msg.canvas);
     if (msg.wsUrl) connectWs(msg.wsUrl);
   } else if (msg.type === 'connect' && msg.wsUrl) {
+    if (typeof msg.decoderMode === 'string') {
+      forceSoftwareMode = msg.decoderMode === 'software';
+    }
     if (msg.expectedWidth > 0 && msg.expectedHeight > 0) {
       expectedW = msg.expectedWidth | 0;
       expectedH = msg.expectedHeight | 0;

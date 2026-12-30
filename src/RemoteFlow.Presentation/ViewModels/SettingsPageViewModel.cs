@@ -62,6 +62,8 @@ public sealed partial class SettingsPageViewModel : ObservableObject
 
     public sealed record SessionPillPositionOption(SessionPillPosition Value, string Label);
 
+    public sealed record StreamDecoderModeOption(StreamDecoderMode Value, string Label);
+
 
     private const string CsvFilter = "CSV 文件 (*.csv)|*.csv|所有文件 (*.*)|*.*";
     private const string BackupFilter = "RemoteFlow 加密备份 (*.rfbackup)|*.rfbackup|所有文件 (*.*)|*.*";
@@ -264,6 +266,16 @@ public sealed partial class SettingsPageViewModel : ObservableObject
 
     [ObservableProperty]
     private LogLevelOption _selectedLogLevel = null!;
+
+    public IReadOnlyList<StreamDecoderModeOption> StreamDecoderModeOptions { get; } =
+    [
+        new(StreamDecoderMode.Auto, "自动（优先硬解，异常自动切软解）"),
+        new(StreamDecoderMode.Compatible, "兼容模式（禁用混合解码器，适合双显卡/旧核显）"),
+        new(StreamDecoderMode.ForceSoftware, "强制软解（适合老旧显卡驱动或虚拟机）"),
+    ];
+
+    [ObservableProperty]
+    private StreamDecoderModeOption _selectedStreamDecoderMode = null!;
 
     // ── 日期与时间 ────────────────────────────────────────────────
 
@@ -543,6 +555,9 @@ public sealed partial class SettingsPageViewModel : ObservableObject
         VncViewOnly = _settings.VncDefaultViewOnly;
         VncSharedConnection = _settings.VncDefaultSharedConnection;
         VncClipboardToLocal = _settings.VncDefaultClipboardToLocal;
+        SelectedStreamDecoderMode = StreamDecoderModeOptions.FirstOrDefault(o => o.Value == _settings.StreamDecoderMode)
+            ?? StreamDecoderModeOptions[0];
+        StreamDecoderRuntime.CurrentMode = _settings.StreamDecoderMode;
 
         MaxConcurrentSessions = _settings.MaxConcurrentSessions;
         PresenceProbeEnabled = _settings.PresenceProbeEnabled;
@@ -814,6 +829,7 @@ public sealed partial class SettingsPageViewModel : ObservableObject
     partial void OnVncViewOnlyChanged(bool value) => Save();
     partial void OnVncSharedConnectionChanged(bool value) => Save();
     partial void OnVncClipboardToLocalChanged(bool value) => Save();
+    partial void OnSelectedStreamDecoderModeChanged(StreamDecoderModeOption value) => Save();
     partial void OnMaxConcurrentSessionsChanged(int value) => Save();
     partial void OnPresenceProbeEnabledChanged(bool value) => Save();
     partial void OnSelectedSessionTabLayoutChanged(SessionTabLayoutOption value) => Save();
@@ -875,6 +891,11 @@ public sealed partial class SettingsPageViewModel : ObservableObject
         _settings.VncDefaultViewOnly = VncViewOnly;
         _settings.VncDefaultSharedConnection = VncSharedConnection;
         _settings.VncDefaultClipboardToLocal = VncClipboardToLocal;
+        if (SelectedStreamDecoderMode is not null)
+        {
+            _settings.StreamDecoderMode = SelectedStreamDecoderMode.Value;
+            StreamDecoderRuntime.CurrentMode = _settings.StreamDecoderMode;
+        }
 
         _settings.MaxConcurrentSessions = Math.Clamp(MaxConcurrentSessions, 1, 100);
         _settings.PresenceProbeEnabled = PresenceProbeEnabled;

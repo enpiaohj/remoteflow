@@ -74,8 +74,14 @@ public static class P2pServiceWhitelist
     /// <summary>WinStream 专用可靠控制流服务名（承载 hello / 输入 / 配置 / 统计；不映射任何本地 TCP 端口）。</summary>
     public const string WinStreamControl = "winstream-ctl";
 
+    /// <summary>WinStream 独立二进制文件流服务名（专载剪贴板大文件与拖拽文件，物理隔离控制流消除队头阻塞与 Base64 膨胀）。</summary>
+    public const string WinStreamFile = "winstream-file";
+
     /// <summary>MacStream P2P 专用可靠控制流服务名（承载 hello / 输入 / 配置 / 统计 / 无损补丁；视频与高频鼠标走原始加密 UDP + XOR FEC）。</summary>
     public const string MacStreamControl = "macstream-ctl";
+
+    /// <summary>MacStream P2P 独立二进制文件流服务名（专载剪贴板大文件与拖拽文件，物理隔离控制流消除队头阻塞与 Base64 膨胀）。</summary>
+    public const string MacStreamFile = "macstream-file";
 
     /// <summary>解析允许的服务名到本机回环默认端口；未授权或未知服务返回 null。</summary>
     public static int? ResolveLocalPort(string service, IReadOnlyDictionary<string, int>? overrides = null)

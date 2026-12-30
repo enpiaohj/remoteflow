@@ -63,6 +63,7 @@ public sealed unsafe class MediaFoundationH264Encoder : IDisposable
     private static readonly Guid MfLowLatency = new("9c27891a-ed7a-40e1-88e8-b22727a024ee");
 
     private static readonly Guid IidId3d11Texture2D = new("6f15aaf2-d208-4e89-9ab4-489535d34f9c");
+    private static readonly Guid IidIdxgidevice = new("54ec77fa-1377-44e6-8c32-88fd5f44c84c");
     private static readonly Guid IidId3d11VideoDevice = new("10ec4d5b-975a-4689-b9e4-d0aac30fe333");
     private static readonly Guid IidId3d11VideoContext = new("61f21c45-3c0e-4a74-9cea-67100d9ad5e4");
 
@@ -93,6 +94,8 @@ public sealed unsafe class MediaFoundationH264Encoder : IDisposable
     private readonly int _outputBufferBytes;
 
     private readonly IntPtr _gpuDevicePtr;
+    private readonly uint _captureAdapterVendorId;
+    private readonly IReadOnlySet<string>? _excludedEncoderNames;
     private bool _gpuSupported;
     private IntPtr _videoDevice;
     private IntPtr _videoContext;
@@ -183,10 +186,21 @@ public sealed unsafe class MediaFoundationH264Encoder : IDisposable
 
     /// <param name="d3dDeviceForGpu">采集端 D3D11 设备（与桌面纹理同一设备）；非零且 MFT 接受时启用 GPU 纹理直喂，失败自动回退 CPU 路径。</param>
     /// <param name="preferHevc">为 true 时优先尝试硬件 HEVC（H.265）MFT（同等码率画质提升 35%–50%），失败无缝回落至 H.264。</param>
-    public MediaFoundationH264Encoder(int width, int height, int fps = 60, int bitrateKbps = 8_000, ILogger? logger = null, IntPtr d3dDeviceForGpu = default, bool preferHevc = false)
+    /// <param name="excludedEncoderNames">本会话运行时因持续 MEError/TDR 故障被拉黑的硬件编码器名称，自动顺延下一编码器或软编。</param>
+    public MediaFoundationH264Encoder(
+        int width,
+        int height,
+        int fps = 60,
+        int bitrateKbps = 8_000,
+        ILogger? logger = null,
+        IntPtr d3dDeviceForGpu = default,
+        bool preferHevc = false,
+        IReadOnlySet<string>? excludedEncoderNames = null)
     {
         _logger = logger;
         _gpuDevicePtr = d3dDeviceForGpu;
+        _captureAdapterVendorId = QueryAdapterVendorId(d3dDeviceForGpu);
+        _excludedEncoderNames = excludedEncoderNames;
         // H.264/HEVC NV12 要求宽高为偶数。
         _width = Math.Max(64, width & ~1);
         _height = Math.Max(64, height & ~1);
@@ -227,7 +241,7 @@ public sealed unsafe class MediaFoundationH264Encoder : IDisposable
         var targetBps = (uint)Math.Clamp(bitrateKbps, 500, 120_000) * 1000u;
         var maxBps = (uint)Math.Min(220_000_000L, (long)targetBps * 5 / 2);
         var qualityWeight = bitrateKbps >= 60_000 ? 100u : bitrateKbps >= 40_000 ? 98u : bitrateKbps >= 18_000 ? 88u : 75u;
-        var qvs = bitrateKbps >= 40_000 ? 100u : bitrateKbps >= 18_000 ? 70u : 35u;
+        var qvs = ComputeVendorQualityVsSpeed(EncoderName, bitrateKbps);
         var hrMean = TrySetCodecUInt32(_codecApi, CodecApiAvEncCommonMeanBitRate, targetBps);
         TrySetCodecUInt32(_codecApi, CodecApiAvEncCommonMaxBitRate, maxBps);
         TrySetCodecUInt32(_codecApi, CodecApiAvEncCommonQuality, qualityWeight);
@@ -919,6 +933,108 @@ public sealed unsafe class MediaFoundationH264Encoder : IDisposable
         throw new InvalidOperationException("当前系统未找到可用的 Media Foundation H.264/HEVC 编码器。");
     }
 
+    /// <summary>识别硬件编码器名称所属的 PCI 厂商 ID（NVIDIA=0x10DE / Intel=0x8086 / AMD=0x1002 / 未知=0）。</summary>
+    internal static uint InferEncoderVendorId(string? encoderName)
+    {
+        if (string.IsNullOrWhiteSpace(encoderName)) return 0;
+        if (encoderName.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase)
+            || encoderName.Contains("NVENC", StringComparison.OrdinalIgnoreCase))
+            return 0x10DE;
+        if (encoderName.Contains("Intel", StringComparison.OrdinalIgnoreCase)
+            || encoderName.Contains("Quick Sync", StringComparison.OrdinalIgnoreCase)
+            || encoderName.Contains("QSV", StringComparison.OrdinalIgnoreCase))
+            return 0x8086;
+        if (encoderName.Contains("AMD", StringComparison.OrdinalIgnoreCase)
+            || encoderName.Contains("AMF", StringComparison.OrdinalIgnoreCase)
+            || encoderName.Contains("Radeon", StringComparison.OrdinalIgnoreCase))
+            return 0x1002;
+        return 0;
+    }
+
+    /// <summary>
+    /// 按采集端 GPU 厂商与运行时黑名单排序候选 MFT：
+    /// 1) 过滤运行时持续故障的黑名单硬件编码器；
+    /// 2) 双显卡笔记本（Optimus / AMD+NVIDIA）优先选中与采集端同卡的硬件 MFT，确保 D3D11 零拷贝直喂成功；
+    /// 3) 无采集设备偏好时按 NVIDIA → Intel → AMD → 其他顺序尝试。
+    /// </summary>
+    internal static List<int> OrderMftCandidateIndices(
+        IReadOnlyList<string> candidateNames,
+        uint captureAdapterVendorId,
+        bool isHw,
+        IReadOnlySet<string>? excludedEncoderNames)
+    {
+        var list = new List<(int Index, int Priority)>(candidateNames.Count);
+        for (int i = 0; i < candidateNames.Count; i++)
+        {
+            var name = candidateNames[i] ?? string.Empty;
+            if (isHw && excludedEncoderNames is not null && !string.IsNullOrWhiteSpace(name)
+                && excludedEncoderNames.Contains(name))
+            {
+                continue;
+            }
+            var vendor = InferEncoderVendorId(name);
+            int prio;
+            if (isHw && captureAdapterVendorId != 0 && vendor == captureAdapterVendorId)
+                prio = 0;
+            else if (vendor == 0x10DE)
+                prio = 1;
+            else if (vendor == 0x8086)
+                prio = 2;
+            else if (vendor == 0x1002)
+                prio = 3;
+            else
+                prio = 4;
+            list.Add((i, prio));
+        }
+        list.Sort((a, b) => a.Priority != b.Priority ? a.Priority.CompareTo(b.Priority) : a.Index.CompareTo(b.Index));
+        return list.Select(x => x.Index).ToList();
+    }
+
+    /// <summary>
+    /// 厂商差异化速度/质量比（AVEncCommonQualityVsSpeed）：
+    /// AMD AMF / 老款 Intel QSV 在 QVS=100 时容易开启多遍前瞻拉高延迟（>30ms），封顶 50 保低延迟稳态；
+    /// NVIDIA NVENC 保持完整档位梯度。
+    /// </summary>
+    internal static uint ComputeVendorQualityVsSpeed(string? encoderName, int bitrateKbps)
+    {
+        var vendor = InferEncoderVendorId(encoderName);
+        if (vendor is 0x1002 or 0x8086)
+            return bitrateKbps >= 40_000 ? 50u : bitrateKbps >= 18_000 ? 40u : 25u;
+        return bitrateKbps >= 40_000 ? 100u : bitrateKbps >= 18_000 ? 70u : 35u;
+    }
+
+    private static uint QueryAdapterVendorId(IntPtr d3dDevice)
+    {
+        if (d3dDevice == IntPtr.Zero) return 0;
+        IntPtr dxgiDevice = IntPtr.Zero;
+        IntPtr adapter = IntPtr.Zero;
+        try
+        {
+            var iid = IidIdxgidevice;
+            if (QueryInterface(d3dDevice, ref iid, out dxgiDevice) < 0 || dxgiDevice == IntPtr.Zero)
+                return 0;
+            // IDXGIDevice::GetAdapter (vtable slot 7)
+            if (((delegate* unmanaged[Stdcall]<IntPtr, out IntPtr, int>)(*(IntPtr**)dxgiDevice)[7])(dxgiDevice, out adapter) < 0
+                || adapter == IntPtr.Zero)
+                return 0;
+            // IDXGIAdapter::GetDesc (vtable slot 8) — DXGI_ADAPTER_DESC: 256B Description + 4B VendorId
+            byte* descBuf = stackalloc byte[320];
+            if (((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)(*(IntPtr**)adapter)[8])(adapter, (IntPtr)descBuf) < 0)
+                return 0;
+            var vendorId = *(uint*)(descBuf + 256);
+            return vendorId == 0x1022 ? 0x1002u : vendorId; // AMD ACPI/PCI 双 ID 归一化
+        }
+        catch
+        {
+            return 0;
+        }
+        finally
+        {
+            ReleaseCom(ref adapter);
+            ReleaseCom(ref dxgiDevice);
+        }
+    }
+
     private bool TryActivateMft(uint enumFlags, bool isHw, bool isHevc, MFT_REGISTER_TYPE_INFO outInfo, int bitrateKbps)
     {
         int hr = MFTEnumEx(MftCategoryVideoEncoder, enumFlags, IntPtr.Zero, ref outInfo, out var activateArray, out var count);
@@ -927,18 +1043,23 @@ public sealed unsafe class MediaFoundationH264Encoder : IDisposable
         try
         {
             var ptrs = (IntPtr*)activateArray;
+            var names = new string[count];
             for (int i = 0; i < count; i++)
+                names[i] = ptrs[i] != IntPtr.Zero ? ReadFriendlyName(ptrs[i]) : string.Empty;
+
+            var orderedIndices = OrderMftCandidateIndices(names, _captureAdapterVendorId, isHw, _excludedEncoderNames);
+            foreach (var i in orderedIndices)
             {
                 var activate = ptrs[i];
                 if (activate == IntPtr.Zero) continue;
 
-                var name = ReadFriendlyName(activate);
+                var name = names[i];
                 var iid = IidImfTransform;
                 // IMFActivate::ActivateObject (vtable slot 33)
                 hr = ((delegate* unmanaged[Stdcall]<IntPtr, ref Guid, out IntPtr, int>)(*(IntPtr**)activate)[33])(activate, ref iid, out var mft);
                 if (hr < 0 || mft == IntPtr.Zero) continue;
 
-                if (ConfigureMft(mft, isHw, isHevc, bitrateKbps))
+                if (ConfigureMft(mft, name, isHw, isHevc, bitrateKbps))
                 {
                     _mft = mft;
                     IsHevc = isHevc;
@@ -946,8 +1067,8 @@ public sealed unsafe class MediaFoundationH264Encoder : IDisposable
                     EncoderName = string.IsNullOrWhiteSpace(name)
                         ? (isHevc ? "GPU HEVC" : (IsHardware ? "GPU H.264" : "Microsoft H.264 MFT"))
                         : name;
-                    _logger?.LogInformation("WinStream 编码器就绪：{Name}（编码={Codec}，硬件={Hw}，异步={Async}，{W}×{H}@{Fps}fps，{Kbps}kbps）",
-                        EncoderName, isHevc ? "HEVC" : "H.264", IsHardware, _isAsyncMft, _width, _height, _fps, bitrateKbps);
+                    _logger?.LogInformation("WinStream 编码器就绪：{Name}（编码={Codec}，硬件={Hw}，GPU直喂={Gpu}，异步={Async}，{W}×{H}@{Fps}fps，{Kbps}kbps）",
+                        EncoderName, isHevc ? "HEVC" : "H.264", IsHardware, _gpuSupported, _isAsyncMft, _width, _height, _fps, bitrateKbps);
                     return true;
                 }
 
@@ -965,7 +1086,7 @@ public sealed unsafe class MediaFoundationH264Encoder : IDisposable
         return false;
     }
 
-    private bool ConfigureMft(IntPtr mft, bool isHwCandidate, bool isHevc, int bitrateKbps)
+    private bool ConfigureMft(IntPtr mft, string friendlyName, bool isHwCandidate, bool isHevc, int bitrateKbps)
     {
         IntPtr outType = IntPtr.Zero;
         IntPtr inType = IntPtr.Zero;
@@ -994,9 +1115,33 @@ public sealed unsafe class MediaFoundationH264Encoder : IDisposable
                 }
 
                 // 强制低延迟属性（减少硬件内部帧缓冲）。
-                // 注意：此处输入样本为系统内存 NV12（MFCreateMemoryBuffer），不调用 MFT_MESSAGE_SET_D3D_MANAGER，
-                // 让 NVENC / QSV / AMF 直接在系统内存模式下走 GPU 硬件编码 ASIC（不会因缺少 D3D 纹理表面而卡住）。
                 try { SetUInt32(mftAttrs, MfLowLatency, 1); } catch { }
+            }
+
+            // 0.5 微软 Direct3D-Aware MFT 规范要求：必须在 SetOutputType / SetInputType 之前发送 MFT_MESSAGE_SET_D3D_MANAGER，
+            // 否则 Intel QSV 与 AMD AMF 硬件编码器经常拒收 D3D 管理器或退回 CPU 拷贝！
+            // 同时校验双显卡场景：仅当编码器厂商与采集端 D3D11 设备同卡（或厂商未知）时才绑定 D3D 管理器，避免跨卡传递导致失败。
+            var mftVendor = InferEncoderVendorId(friendlyName);
+            var vendorCompatible = _captureAdapterVendorId == 0 || mftVendor == 0 || mftVendor == _captureAdapterVendorId;
+            if (isHwCandidate && vendorCompatible && _gpuDevicePtr != IntPtr.Zero && EnableGpuMultithreading(_gpuDevicePtr))
+            {
+                int gpuHr = MFCreateDXGIDeviceManager(out var resetToken, out dxgiMgr);
+                if (gpuHr >= 0 && dxgiMgr != IntPtr.Zero)
+                {
+                    gpuHr = ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, int>)(*(IntPtr**)dxgiMgr)[7])(dxgiMgr, _gpuDevicePtr, resetToken);
+                    if (gpuHr >= 0)
+                        gpuHr = ((delegate* unmanaged[Stdcall]<IntPtr, uint, IntPtr, int>)(*(IntPtr**)mft)[23])(mft, MftMessageSetD3dManager, dxgiMgr);
+                }
+                if (gpuHr < 0)
+                {
+                    _logger?.LogDebug("WinStream MFT({Name}) 未接受前置 D3D 管理器 (0x{Hr:X8})，回退系统内存 NV12 路径", friendlyName, gpuHr);
+                    ReleaseCom(ref dxgiMgr);
+                }
+            }
+            else if (isHwCandidate && !vendorCompatible && _gpuDevicePtr != IntPtr.Zero)
+            {
+                _logger?.LogInformation("WinStream 检测到双显卡异构采集（采集=0x{Cap:X4}，编码器={Name}），自动跳过跨卡 D3D 管理器改走系统内存硬编",
+                    _captureAdapterVendorId, friendlyName);
             }
 
             // 1. 设置输出媒体类型：HEVC Main / H.264 High Profile（先于 ICodecAPI 码控配置，符合 MSFT/NVIDIA MFT 规范顺序）
@@ -1036,7 +1181,7 @@ public sealed unsafe class MediaFoundationH264Encoder : IDisposable
             if (((delegate* unmanaged[Stdcall]<IntPtr, uint, IntPtr, uint, int>)(*(IntPtr**)mft)[15])(mft, 0, inType, 0) < 0)
                 return false;
 
-            // 3. 在 SetOutputType/SetInputType 之后配置 ICodecAPI（确保 NVIDIA MFT 正确采纳 High/CABAC/VBR/质量档位参数）
+            // 3. 在 SetOutputType/SetInputType 之后配置 ICodecAPI（确保 NVIDIA/Intel/AMD MFT 正确采纳低延迟与码控参数）
             var apiGuid = IidICodecApi;
             if (QueryInterface(mft, ref apiGuid, out codecApi) >= 0 && codecApi != IntPtr.Zero)
             {
@@ -1051,29 +1196,12 @@ public sealed unsafe class MediaFoundationH264Encoder : IDisposable
                 if (rcHr < 0)
                     TrySetCodecUInt32(codecApi, CodecApiAvEncCommonRateControlMode, 0);
                 var qualityWeight = bitrateKbps >= 60_000 ? 100u : bitrateKbps >= 40_000 ? 98u : bitrateKbps >= 18_000 ? 88u : 75u;
-                var qvs = bitrateKbps >= 40_000 ? 100u : bitrateKbps >= 18_000 ? 70u : 35u;
+                var qvs = ComputeVendorQualityVsSpeed(friendlyName, bitrateKbps);
                 TrySetCodecUInt32(codecApi, CodecApiAvEncCommonQuality, qualityWeight);
                 TrySetCodecUInt32(codecApi, CodecApiAvEncCommonQualityVsSpeed, qvs);
                 TrySetCodecUInt32(codecApi, CodecApiAvEncCommonMeanBitRate, targetBps);
                 TrySetCodecUInt32(codecApi, CodecApiAvEncCommonMaxBitRate, maxBps);
                 TrySetCodecUInt32(codecApi, CodecApiAvEncMpvDefaultBPictureCount, 0);
-            }
-
-            // 共享 GPU 设备必须有多线程保护，异步 MFT 和采集端可能同时访问设备上下文。
-            if (isHwCandidate && _gpuDevicePtr != IntPtr.Zero && EnableGpuMultithreading(_gpuDevicePtr))
-            {
-                int gpuHr = MFCreateDXGIDeviceManager(out var resetToken, out dxgiMgr);
-                if (gpuHr >= 0 && dxgiMgr != IntPtr.Zero)
-                {
-                    gpuHr = ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, int>)(*(IntPtr**)dxgiMgr)[7])(dxgiMgr, _gpuDevicePtr, resetToken);
-                    if (gpuHr >= 0)
-                        gpuHr = ((delegate* unmanaged[Stdcall]<IntPtr, uint, IntPtr, int>)(*(IntPtr**)mft)[23])(mft, MftMessageSetD3dManager, dxgiMgr);
-                }
-                if (gpuHr < 0)
-                {
-                    _logger?.LogDebug("WinStream MFT 未接受 D3D 管理器 (0x{Hr:X8})，回退 CPU 输入路径", gpuHr);
-                    ReleaseCom(ref dxgiMgr);
-                }
             }
 
             // IMFTransform::ProcessMessage (vtable slot 23)

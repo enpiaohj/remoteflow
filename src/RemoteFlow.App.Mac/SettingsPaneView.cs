@@ -666,7 +666,14 @@ public sealed class SettingsPaneView : NSView
                 Toggle(_vm.VncClipboardToLocal, v => _vm.VncClipboardToLocal = v)),
             Hairline(),
             SettingRow("剪贴板：本机 → 远端", "切换到会话或使用粘贴快捷键时同步本机剪贴板文本。",
-                Toggle(_vm.VncClipboardFromLocal, v => _vm.VncClipboardFromLocal = v))));
+                Toggle(_vm.VncClipboardFromLocal, v => _vm.VncClipboardFromLocal = v)),
+            Hairline(),
+            SettingRow("高速画面解码兼容模式", "默认自动优先 GPU 硬解并在异常时自动回落真软解；老旧显卡或虚拟机异常可切至“强制软解”。",
+                Popup(
+                    _vm.StreamDecoderModeOptions.Select(o => o.Label),
+                    Math.Max(0, _vm.StreamDecoderModeOptions.ToList().FindIndex(o => o.Value == _vm.SelectedStreamDecoderMode.Value)),
+                    i => _vm.SelectedStreamDecoderMode = _vm.StreamDecoderModeOptions[i],
+                    width: 240))));
 
     // ═══════════════════════════════════════════════════════════
     //  4. 网络代理（Hysteria2 / QUIC + BBR）

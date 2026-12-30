@@ -34,6 +34,24 @@ internal sealed class StreamClipboardSyncTracker
     private string? _lastSyncedDigest;
     private uint _lastObservedSeq;
     private bool _hasObservedSeq;
+    private bool _hasPendingLargeLocalFiles;
+
+    /// <summary>
+    /// 构造时立即记录当前本机剪贴板序列号基线：
+    /// 新建或重连会话时绝不把「连接前剪贴板里残留的旧文件（如刚下载的 200 MB 安装包）」误判为新复制而自动反传远端；
+    /// 仅同步连接后新产生的内容，或在用户显式按 Ctrl+V / Cmd+V（force=true）时按需推送。
+    /// </summary>
+    public StreamClipboardSyncTracker()
+    {
+        CaptureBaseline();
+    }
+
+    public void CaptureBaseline()
+    {
+        _lastObservedSeq = GetClipboardSequenceNumber();
+        _hasObservedSeq = true;
+        _hasPendingLargeLocalFiles = false;
+    }
 
     private const uint CfHdrop = 15;
     private const uint GmemMoveable = 0x0002;
@@ -54,6 +72,15 @@ internal sealed class StreamClipboardSyncTracker
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern IntPtr SetClipboardData(uint uFormat, IntPtr hMem);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr GetClipboardData(uint uFormat);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsClipboardFormatAvailable(uint format);
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint DragQueryFileW(IntPtr hDrop, uint iFile, StringBuilder? lpszFile, uint cch);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern uint RegisterClipboardFormatW(string lpszFormat);
@@ -241,8 +268,58 @@ internal sealed class StreamClipboardSyncTracker
         catch { }
     }
 
+    /// <summary>
+    /// 原生 Win32 读取 <c>CF_HDROP</c> 文件路径列表（带 5 次重试），
+    /// 彻底绕过 WPF OLE <c>Clipboard.GetFileDropList()</c> 在剪贴板历史/第三方远控竞争下偶发失败的问题。
+    /// </summary>
+    private static bool TryReadWin32FileDropList(out bool hasFileDropFormat, out List<string> paths)
+    {
+        hasFileDropFormat = false;
+        paths = [];
+        if (!IsClipboardFormatAvailable(CfHdrop))
+            return true;
+
+        var opened = false;
+        for (int i = 0; i < 5; i++)
+        {
+            if (OpenClipboard(IntPtr.Zero))
+            {
+                opened = true;
+                break;
+            }
+            if (i < 4) Thread.Sleep(15);
+        }
+        if (!opened) return false;
+
+        try
+        {
+            if (!IsClipboardFormatAvailable(CfHdrop))
+                return true;
+            hasFileDropFormat = true;
+            var hDrop = GetClipboardData(CfHdrop);
+            if (hDrop == IntPtr.Zero) return true;
+            var count = DragQueryFileW(hDrop, 0xFFFFFFFFu, null, 0);
+            var take = (int)Math.Min(count, (uint)ClipboardFileBatchReceiver.MaxFilesPerBatch);
+            if (take <= 0) return true;
+            paths = new List<string>(take);
+            for (uint i = 0; i < (uint)take; i++)
+            {
+                var chars = DragQueryFileW(hDrop, i, null, 0);
+                if (chars == 0 || chars > 32767) continue;
+                var sb = new StringBuilder((int)chars + 1);
+                if (DragQueryFileW(hDrop, i, sb, (uint)sb.Capacity) > 0)
+                    paths.Add(sb.ToString());
+            }
+            return true;
+        }
+        finally
+        {
+            CloseClipboard();
+        }
+    }
+
     /// <summary>检查本机剪贴板是否有新内容（相对上次同步摘要），有则返回待推送的文件、文本或 PNG 字节。</summary>
-    public (string? Text, byte[]? ImagePng, IReadOnlyList<string>? FilePaths) TryTakeLocalUpdate(bool force = false)
+    public (string? Text, byte[]? ImagePng, IReadOnlyList<string>? FilePaths) TryTakeLocalUpdate(bool force = false, bool isForegroundActive = true)
     {
         var curSeq = GetClipboardSequenceNumber();
 
@@ -261,6 +338,7 @@ internal sealed class StreamClipboardSyncTracker
         {
             _lastObservedSeq = curSeq;
             _hasObservedSeq = true;
+            _hasPendingLargeLocalFiles = false;
             if (!string.IsNullOrEmpty(sharedDigest)) _lastSyncedDigest = sharedDigest;
             return (null, null, null);
         }
@@ -272,28 +350,52 @@ internal sealed class StreamClipboardSyncTracker
         {
             _lastObservedSeq = curSeq;
             _hasObservedSeq = true;
+            _hasPendingLargeLocalFiles = false;
             return (null, null, null);
         }
 
         if (!force && _hasObservedSeq && curSeq == _lastObservedSeq)
-            return (null, null, null);
+        {
+            // 若此前本机在后台复制了 >20 MB 大文件并暂缓上传，现在用户切回 RemoteFlow 前台则立即放行上传。
+            if (!(_hasPendingLargeLocalFiles && isForegroundActive))
+                return (null, null, null);
+        }
 
         try
         {
-            // 1. 优先检测文件列表（资源管理器 Ctrl+C 文件）
-            if (Clipboard.ContainsFileDropList())
+            // 1. 优先使用原生 Win32 CF_HDROP 读取文件列表（资源管理器 Ctrl+C 文件）
+            if (!TryReadWin32FileDropList(out var hasFileDrop, out var rawPaths))
             {
-                var dropList = Clipboard.GetFileDropList();
-                var rawPaths = new List<string>(dropList.Count);
-                foreach (var p in dropList)
-                {
-                    if (!string.IsNullOrWhiteSpace(p)) rawPaths.Add(p);
-                }
+                // 剪贴板短暂被其他程序占用：不推进 _lastObservedSeq，待事件或下次兜底自动重试。
+                return (null, null, null);
+            }
+            if (hasFileDrop)
+            {
                 var regularFiles = ClipboardFileSender.FilterRegularFiles(rawPaths);
-                _lastObservedSeq = curSeq;
-                _hasObservedSeq = true;
+                if (!force && regularFiles.Count > 0 && regularFiles.All(f => ClipboardFileSender.IsRemoteFlowStagingPath(f.FullName)))
+                {
+                    // 来自 RemoteFlow 自身剪贴板接收暂存目录的文件：重启/重连后绝不自动反传回远端（仅在用户主动按粘贴 force=true 时允许跨会话转发）。
+                    _lastObservedSeq = curSeq;
+                    _hasObservedSeq = true;
+                    _hasPendingLargeLocalFiles = false;
+                    return (null, null, null);
+                }
+
                 if (regularFiles.Count > 0)
                 {
+                    var totalBytes = ClipboardFileSender.ComputeTotalBytes(regularFiles);
+                    if (!force && !isForegroundActive && totalBytes > ClipboardFileSender.LargeFileThresholdBytes)
+                    {
+                        // 用户正在本机其他软件操作大文件（>20 MB）且 RemoteFlow 在后台：暂缓上传，等窗口切回前台或按粘贴时再高速传输。
+                        _lastObservedSeq = curSeq;
+                        _hasObservedSeq = true;
+                        _hasPendingLargeLocalFiles = true;
+                        return (null, null, null);
+                    }
+
+                    _lastObservedSeq = curSeq;
+                    _hasObservedSeq = true;
+                    _hasPendingLargeLocalFiles = false;
                     var digest = ClipboardFileSender.ComputeFilesDigest(regularFiles);
                     if (!string.Equals(digest, _lastSyncedDigest, StringComparison.Ordinal))
                     {
@@ -301,9 +403,16 @@ internal sealed class StreamClipboardSyncTracker
                         return (null, null, regularFiles.Select(f => f.FullName).ToList());
                     }
                 }
+                else
+                {
+                    _lastObservedSeq = curSeq;
+                    _hasObservedSeq = true;
+                    _hasPendingLargeLocalFiles = false;
+                }
                 // 剪贴板包含 FileDropList（即使全是文件夹或第三方占位文件）：绝不回落误读纯文本！
                 return (null, null, null);
             }
+            _hasPendingLargeLocalFiles = false;
 
             if (Clipboard.ContainsText())
             {

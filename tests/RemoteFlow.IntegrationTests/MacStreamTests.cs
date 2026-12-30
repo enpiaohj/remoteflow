@@ -555,6 +555,120 @@ public sealed class MacStreamTests
         }
     }
 
+    [Fact]
+    public async Task ClipboardFileStreamCodec_roundtrips_binary_file_without_base64()
+    {
+        var workDir = Path.Combine(Path.GetTempPath(), "rf-clip-bin-" + Guid.NewGuid().ToString("N"));
+        var stagingDir = Path.Combine(workDir, "recv");
+        Directory.CreateDirectory(workDir);
+        try
+        {
+            var srcPath = Path.Combine(workDir, "sample-large.bin");
+            var payload = new byte[150 * 1024 + 137];
+            new Random(42).NextBytes(payload);
+            await File.WriteAllBytesAsync(srcPath, payload);
+
+            using var pipe = new MemoryStream();
+            using var writeLock = new SemaphoreSlim(1, 1);
+            var notices = new List<string>();
+            await ClipboardFileStreamCodec.SendFilesBinaryAsync([srcPath], pipe, writeLock, notices.Add);
+
+            Assert.Contains(notices, m => m.Contains("sample-large.bin", StringComparison.Ordinal));
+            pipe.Position = 0;
+
+            using var receiver = new ClipboardFileBatchReceiver(stagingDir);
+            IReadOnlyList<string>? completed = null;
+            int rawFrames = 0;
+            while (true)
+            {
+                var frame = await ClipboardFileStreamCodec.ReadFrameAsync(pipe, CancellationToken.None);
+                if (frame is null) break;
+                var (frameType, framePayload) = frame.Value;
+                if (frameType == ClipboardFileStreamCodec.FrameRawChunk)
+                {
+                    rawFrames++;
+                    Assert.True(ClipboardFileStreamCodec.TryParseRawChunkPayload(framePayload, out var fid, out var data));
+                    Assert.True(receiver.AppendRawChunk(fid, data));
+                }
+                else if (frameType == ClipboardFileStreamCodec.FrameJson)
+                {
+                    using var doc = System.Text.Json.JsonDocument.Parse(framePayload);
+                    var root = doc.RootElement;
+                    var t = root.GetProperty("t").GetString();
+                    if (t == "clip_file_begin")
+                    {
+                        Assert.True(receiver.Begin(
+                            root.GetProperty("batch").GetString()!,
+                            root.GetProperty("id").GetString()!,
+                            root.GetProperty("name").GetString()!,
+                            root.GetProperty("size").GetInt64(),
+                            root.GetProperty("count").GetInt32()));
+                    }
+                    else if (t == "clip_file_end")
+                    {
+                        completed = receiver.End(root.GetProperty("batch").GetString()!, root.GetProperty("id").GetString()!);
+                    }
+                }
+            }
+
+            Assert.True(rawFrames >= 3);
+            Assert.NotNull(completed);
+            Assert.Single(completed!);
+            Assert.Equal(payload, await File.ReadAllBytesAsync(completed![0]));
+        }
+        finally
+        {
+            try { Directory.Delete(workDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void ClipboardFile_detects_remoteflow_staging_paths_and_decoder_mode_defaults()
+    {
+        Assert.True(ClipboardFileSender.IsRemoteFlowStagingPath(@"C:\Users\Demo\AppData\Local\Temp\RemoteFlowClipboard\abc123\installer.exe"));
+        Assert.True(ClipboardFileSender.IsRemoteFlowStagingPath("/var/folders/xx/T/RemoteFlowClipboard/abc123/installer.exe"));
+        Assert.False(ClipboardFileSender.IsRemoteFlowStagingPath(@"C:\Users\Demo\Desktop\installer.exe"));
+
+        Assert.Equal("auto", StreamDecoderRuntime.ToWireMode(StreamDecoderMode.Auto));
+        Assert.Equal("compatible", StreamDecoderRuntime.ToWireMode(StreamDecoderMode.Compatible));
+        Assert.Equal("software", StreamDecoderRuntime.ToWireMode(StreamDecoderMode.ForceSoftware));
+        Assert.Equal(StreamDecoderMode.Auto, new AppSettings().StreamDecoderMode);
+    }
+
+    [Fact]
+    public void Video_decoder_and_mac_host_include_gpu_compatibility_and_binary_file_stream()
+    {
+        var root = FindRepoRoot();
+        var workerJs = File.ReadAllText(Path.Combine(root, "src", "RemoteFlow.App", "Assets", "MacStream", "decoder-worker.js"));
+        Assert.Contains("hardwareAcceleration: 'prefer-software'", workerJs, StringComparison.Ordinal);
+        Assert.Contains("webglcontextlost", workerJs, StringComparison.Ordinal);
+        Assert.Contains("webglcontextrestored", workerJs, StringComparison.Ordinal);
+
+        var playerJs = File.ReadAllText(Path.Combine(root, "src", "RemoteFlow.App", "Assets", "MacStream", "player.js"));
+        Assert.Contains("webglcontextlost", playerJs, StringComparison.Ordinal);
+        Assert.Contains("decoderMode", playerJs, StringComparison.Ordinal);
+
+        var mfEncoder = File.ReadAllText(Path.Combine(root, "src", "RemoteFlow.Infrastructure.Windows", "WinStream", "MediaFoundationH264Encoder.cs"));
+        var d3dMsgIdx = mfEncoder.IndexOf("MftMessageSetD3dManager", mfEncoder.IndexOf("ConfigureMft(", StringComparison.Ordinal), StringComparison.Ordinal);
+        var setOutIdx = mfEncoder.IndexOf("IMFTransform::SetOutputType", mfEncoder.IndexOf("ConfigureMft(", StringComparison.Ordinal), StringComparison.Ordinal);
+        Assert.True(d3dMsgIdx > 0 && setOutIdx > d3dMsgIdx, "MFT_MESSAGE_SET_D3D_MANAGER 必须在 SetOutputType 之前设置以兼容 Intel QSV / AMD AMF");
+        Assert.Contains("OrderMftCandidateIndices", mfEncoder, StringComparison.Ordinal);
+        Assert.Contains("ComputeVendorQualityVsSpeed", mfEncoder, StringComparison.Ordinal);
+
+        var swiftHost = File.ReadAllText(Path.Combine(root, "native", "mac-stream", "RemoteFlowMacP2pHost.swift"));
+        Assert.Contains("macstream-file", swiftHost, StringComparison.Ordinal);
+        Assert.Contains("appendRawChunk", swiftHost, StringComparison.Ordinal);
+        Assert.Contains("12_000_000_000", swiftHost, StringComparison.Ordinal);
+    }
+
+    private static string FindRepoRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "RemoteFlow.slnx")))
+            dir = dir.Parent;
+        return dir?.FullName ?? throw new InvalidOperationException("未找到 RemoteFlow.slnx 仓库根目录。");
+    }
+
     private sealed class StubMacStreamSecretStore : IMacStreamSecretStore
     {
         public Task SaveAsync(Guid connectionId, MacStreamSecret secret, CancellationToken ct = default) => Task.CompletedTask;

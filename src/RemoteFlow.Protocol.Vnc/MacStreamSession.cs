@@ -42,6 +42,7 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl,
     private readonly ILogger _logger;
     private readonly CancellationTokenSource _lifecycleCts = new();
     private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private readonly SemaphoreSlim _fileWriteLock = new(1, 1);
     private readonly object _tcpMoveLock = new();
     private string? _pendingTcpMoveJson;
     private bool _tcpMoveDraining;
@@ -55,7 +56,9 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl,
     private MacStreamLanUdpReceiver? _udpReceiver;
     private P2pSessionRoute? _p2pNativeRoute;
     private P2pReliableMux.P2pMuxStream? _p2pCtlStream;
+    private P2pReliableMux.P2pMuxStream? _p2pFileStream;
     private Task? _readLoop;
+    private Task? _fileReadLoop;
     private Task? _pingLoop;
     private string? _p2pFallbackReason;
     private volatile bool _closing;
@@ -564,6 +567,8 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl,
     {
         if (Profile.Vnc.ViewOnly || State != ConnectionState.Connected || filePaths is not { Count: > 0 })
             return Task.CompletedTask;
+        if (_p2pFileStream is { } fileStream)
+            return ClipboardFileStreamCodec.SendFilesBinaryAsync(filePaths, fileStream, _fileWriteLock, onProgress, ct);
         return ClipboardFileSender.SendFilesAsync(filePaths, (obj, token) =>
         {
             var json = JsonSerializer.Serialize(obj);
@@ -897,8 +902,64 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl,
             "Mac 高速画面（原生 P2P UDP + XOR FEC）会话 {SessionId} 已连接（路由={Transport}，编码={Codec}，画质={Quality}，显示={DispW}×{DispH}，视频={PixW}×{PixH}）",
             SessionId, TransportMode, ActiveCodec, CurrentQuality, RemoteWidth, RemoteHeight, PixelWidth, PixelHeight);
 
+        _ = Task.Run(() => TryOpenP2pFileStreamAsync(p2pRoute, _lifecycleCts.Token));
         _pingLoop = Task.Run(() => P2pPingLoopAsync(_lifecycleCts.Token));
         return true;
+    }
+
+    /// <summary>后台打开独立二进制文件流（macstream-file），与控制流物理隔离；旧版 Mac Agent 不支持时静默回退控制流。</summary>
+    private async Task TryOpenP2pFileStreamAsync(P2pSessionRoute p2pRoute, CancellationToken ct)
+    {
+        try
+        {
+            using var openCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            openCts.CancelAfter(TimeSpan.FromSeconds(3));
+            var fs = await p2pRoute.Mux.OpenStreamAsync(P2pServiceWhitelist.MacStreamFile, openCts.Token).ConfigureAwait(false);
+            if (_closing || _disposed || ct.IsCancellationRequested)
+            {
+                try { fs.Dispose(); } catch { }
+                return;
+            }
+            _p2pFileStream = fs;
+            _logger.LogInformation("MacStream 独立二进制文件流 macstream-file 已就绪（会话 {SessionId}）", SessionId);
+            _fileReadLoop = Task.Run(() => P2pFileReadLoopAsync(fs, ct));
+        }
+        catch (Exception ex) when (!_closing && !_disposed)
+        {
+            _logger.LogDebug(ex, "MacStream 独立文件流 macstream-file 未开启，将兼容回退至控制流传输文件");
+        }
+    }
+
+    private async Task P2pFileReadLoopAsync(P2pReliableMux.P2pMuxStream fileStream, CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested && !_closing && !_disposed)
+            {
+                var frame = await ClipboardFileStreamCodec.ReadFrameAsync(fileStream, ct).ConfigureAwait(false);
+                if (frame is null) break;
+                var (frameType, payload) = frame.Value;
+                if (frameType == ClipboardFileStreamCodec.FrameRawChunk)
+                {
+                    if (ClipboardFileStreamCodec.TryParseRawChunkPayload(payload, out var fileId, out var data))
+                        _clipFiles.AppendRawChunk(fileId, data);
+                }
+                else if (frameType == ClipboardFileStreamCodec.FrameJson && payload.Length > 0)
+                {
+                    HandleServerEvent(payload);
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "MacStream 独立文件流读取结束（会话 {SessionId}）", SessionId);
+        }
+        finally
+        {
+            if (ReferenceEquals(_p2pFileStream, fileStream))
+                _p2pFileStream = null;
+        }
     }
 
     public Task SetAudioMutedAsync(bool muted, CancellationToken ct = default)
@@ -1506,6 +1567,12 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl,
             p2pRoute.Mux.RawDatagramReceived -= OnP2pRawDatagram;
             _p2pNativeRoute = null;
         }
+        if (_p2pFileStream is { } fStream)
+        {
+            _p2pFileStream = null;
+            try { await fStream.CloseGracefullyAsync().ConfigureAwait(false); } catch { }
+            try { fStream.Dispose(); } catch { }
+        }
         if (_p2pCtlStream is { } ctl)
         {
             _p2pCtlStream = null;
@@ -1555,6 +1622,7 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl,
         await DisconnectAsync().ConfigureAwait(false);
         _clipFiles.Dispose();
         _lifecycleCts.Dispose();
+        _fileWriteLock.Dispose();
         _writeLock.Dispose();
     }
 }

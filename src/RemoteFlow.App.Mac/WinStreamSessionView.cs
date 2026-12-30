@@ -315,6 +315,7 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
 
         _clipboardTimer = NSTimer.CreateRepeatingTimer(TimeSpan.FromMilliseconds(250), _ => TryPushLocalClipboard());
         NSRunLoop.Main.AddTimer(_clipboardTimer, NSRunLoopMode.Common);
+        RemoteFlow.Presentation.ViewModels.SettingsPageViewModel.SettingsSaved += OnGlobalSettingsSaved;
 
         if (_session.State == ConnectionState.Connected)
         {
@@ -334,6 +335,7 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
     public void Detach()
     {
         _detached = true;
+        RemoteFlow.Presentation.ViewModels.SettingsPageViewModel.SettingsSaved -= OnGlobalSettingsSaved;
         _clipboardTimer?.Invalidate();
         _clipboardTimer = null;
         _firstFrameTimer?.Invalidate();
@@ -480,6 +482,16 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
         SessionChromeUpdated?.Invoke();
     }
 
+    private void OnGlobalSettingsSaved(object? sender, EventArgs e)
+    {
+        if (_detached) return;
+        var mode = StreamDecoderRuntime.ToWireMode();
+        NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+        {
+            if (!_detached) _host.PostJson(new { type = "decoderMode", mode });
+        });
+    }
+
     private void TryStartPlayer()
     {
         if (_detached || !_playerReady || _playerStarted || _session.State != ConnectionState.Connected) return;
@@ -499,6 +511,7 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
             scaleMode = _fitMode ? "fit" : "original",
             expectedWidth = _session.RemoteWidth,
             expectedHeight = _session.RemoteHeight,
+            decoderMode = StreamDecoderRuntime.ToWireMode(),
         });
         _host.FocusWeb();
 

@@ -159,8 +159,10 @@ public partial class App : System.Windows.Application
             var databaseReady = startup.ElapsedMilliseconds;
             ApplyTheme();
 
-            // 让全项目统一日期时间格式跟随用户设置（保存设置后会再次刷新）。
-            DateTimeDisplay.Configure(_services.GetRequiredService<AppSettings>());
+            // 让全项目统一日期时间格式与高速画面解码兼容模式跟随用户设置（保存设置后会再次刷新）。
+            var startupSettings = _services.GetRequiredService<AppSettings>();
+            DateTimeDisplay.Configure(startupSettings);
+            StreamDecoderRuntime.CurrentMode = startupSettings.StreamDecoderMode;
 
             var window = ShowMainWindow(startHidden);
             if (!isolated)

@@ -331,7 +331,8 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
         VerticalContentAlignment = VerticalAlignment.Stretch;
 
-        _clipboardTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+        // 事件驱动（WM_CLIPBOARDUPDATE）为主 + 1s 轻量兜底，避免高频轮询抢占本机剪贴板锁。
+        _clipboardTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1000) };
         _clipboardTimer.Tick += (_, _) => TryPushLocalClipboard();
         _clipboardTimer.Start();
 
@@ -349,6 +350,7 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
         _session.NoticeRaised += OnNoticeRaised;
         _session.PatchMessageReceived += OnPatchMessageReceived;
         _session.StateChanged += OnMacSessionStateChanged;
+        SettingsPageViewModel.SettingsSaved += OnGlobalSettingsSaved;
         _audioPlayer.SetMuted(_viewModel.IsStreamAudioMuted);
         UpdateHostVisibility(_session.State);
 
@@ -427,8 +429,17 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
         return true;
     }
 
+    private const int WmClipboardUpdate = 0x031D;
+    private bool _clipboardListenerAdded;
+
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool AddClipboardFormatListener(IntPtr hwnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool RemoveClipboardFormatListener(IntPtr hwnd);
 
     private void SyncKeyboardHookActiveState()
     {
@@ -450,11 +461,14 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
         DetachHostWindowHooks();
 
         _hostWindow = win;
+        _hostWindow.Activated += OnHostWindowActivated;
         _hostWindow.Deactivated += OnHostWindowDeactivated;
         _hostWindow.StateChanged += OnHostWindowStateChanged;
         _hwndSource = PresentationSource.FromVisual(win) as HwndSource;
         if (_hwndSource is not null)
         {
+            _hwndSource.AddHook(ClipboardWndProcHook);
+            _clipboardListenerAdded = AddClipboardFormatListener(_hwndSource.Handle);
             _keyboardHook.AttachWindow(_hwndSource.Handle);
             SyncKeyboardHookActiveState();
             if (_playerReady)
@@ -466,8 +480,18 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
 
     private void DetachHostWindowHooks()
     {
+        if (_hwndSource is not null)
+        {
+            if (_clipboardListenerAdded)
+            {
+                try { RemoveClipboardFormatListener(_hwndSource.Handle); } catch { }
+                _clipboardListenerAdded = false;
+            }
+            _hwndSource.RemoveHook(ClipboardWndProcHook);
+        }
         if (_hostWindow is not null)
         {
+            _hostWindow.Activated -= OnHostWindowActivated;
             _hostWindow.Deactivated -= OnHostWindowDeactivated;
             _hostWindow.StateChanged -= OnHostWindowStateChanged;
             _hostWindow = null;
@@ -475,6 +499,19 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
         _hwndSource = null;
         _keyboardHook.DetachWindow();
         ReleaseRemoteModifiers();
+    }
+
+    private IntPtr ClipboardWndProcHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg == WmClipboardUpdate && !_disposed)
+            Dispatcher.BeginInvoke(() => TryPushLocalClipboard());
+        return IntPtr.Zero;
+    }
+
+    private void OnHostWindowActivated(object? sender, EventArgs e)
+    {
+        if (!_disposed && IsVisible)
+            TryPushLocalClipboard();
     }
 
     private void OnHostWindowDeactivated(object? sender, EventArgs e)
@@ -832,8 +869,16 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
             scaleMode = scale,
             expectedWidth = _session.PixelWidth,
             expectedHeight = _session.PixelHeight,
+            decoderMode = StreamDecoderRuntime.ToWireMode(),
         });
         PushTelemetryToViewModel();
+    }
+
+    private void OnGlobalSettingsSaved(object? sender, EventArgs e)
+    {
+        if (_disposed) return;
+        var mode = StreamDecoderRuntime.ToWireMode();
+        Dispatcher.BeginInvoke(() => PostToWeb(new { type = "decoderMode", mode }));
     }
 
     private void OnMacCtrlToCmdChanged(bool enabled)
@@ -966,7 +1011,8 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
         if (_disposed || !IsVisible || _session.State != ConnectionState.Connected
             || _session.Profile.Vnc.ViewOnly)
             return;
-        var (text, png, files) = _clipboardSync.TryTakeLocalUpdate(force);
+        var isForeground = _hostWindow?.IsActive == true;
+        var (text, png, files) = _clipboardSync.TryTakeLocalUpdate(force, isForeground);
         if (files is { Count: > 0 })
         {
             StartClipboardFileSend(files);
@@ -1192,6 +1238,7 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
         _disposed = true;
         _toastTimer.Stop();
         _clipboardTimer.Stop();
+        SettingsPageViewModel.SettingsSaved -= OnGlobalSettingsSaved;
         _audioPlayer.Dispose();
         DetachHostWindowHooks();
         _keyboardHook.HardwareKeySampled -= OnHardwareKeySampled;

@@ -891,24 +891,39 @@ public sealed class P2pCoordinatorService(
             if (string.Equals(reqService, P2pServiceWhitelist.WinStream, StringComparison.OrdinalIgnoreCase)
                 && winStreamHost is { IsSupported: true })
             {
-                // Windows 高速画面：视频/鼠标走原始加密 UDP 数据报；控制/输入走控制端打开的可靠控制流。
+                // Windows 高速画面：视频/鼠标走原始加密 UDP 数据报；控制/输入走控制端打开的可靠控制流；大文件走独立二进制文件流。
                 Action<Stream>? controlStreamHandler = null;
                 Stream? pendingControlStream = null;
+                Action<Stream>? fileStreamHandler = null;
+                Stream? pendingFileStream = null;
                 var controlGate = new object();
                 mux = new P2pReliableMux(
                     link,
                     isController: false,
                     onIncomingStream: (_, service, stream) =>
                     {
-                        if (!string.Equals(service, P2pServiceWhitelist.WinStreamControl, StringComparison.OrdinalIgnoreCase))
-                            return Task.CompletedTask;
-                        Action<Stream>? handler;
-                        lock (controlGate)
+                        if (string.Equals(service, P2pServiceWhitelist.WinStreamControl, StringComparison.OrdinalIgnoreCase))
                         {
-                            handler = controlStreamHandler;
-                            if (handler is null) pendingControlStream = stream;
+                            Action<Stream>? handler;
+                            lock (controlGate)
+                            {
+                                handler = controlStreamHandler;
+                                if (handler is null) pendingControlStream = stream;
+                            }
+                            handler?.Invoke(stream);
+                            return Task.CompletedTask;
                         }
-                        handler?.Invoke(stream);
+                        if (string.Equals(service, P2pServiceWhitelist.WinStreamFile, StringComparison.OrdinalIgnoreCase))
+                        {
+                            Action<Stream>? handler;
+                            lock (controlGate)
+                            {
+                                handler = fileStreamHandler;
+                                if (handler is null) pendingFileStream = stream;
+                            }
+                            handler?.Invoke(stream);
+                            return Task.CompletedTask;
+                        }
                         return Task.CompletedTask;
                     },
                     logger: logger,
@@ -932,6 +947,17 @@ public sealed class P2pCoordinatorService(
                             controlStreamHandler = handler;
                             pending = pendingControlStream;
                             pendingControlStream = null;
+                        }
+                        if (pending is not null) handler(pending);
+                    },
+                    subscribeFileStreams: handler =>
+                    {
+                        Stream? pending = null;
+                        lock (controlGate)
+                        {
+                            fileStreamHandler = handler;
+                            pending = pendingFileStream;
+                            pendingFileStream = null;
                         }
                         if (pending is not null) handler(pending);
                     });

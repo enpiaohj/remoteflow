@@ -1,5 +1,9 @@
+using System.Buffers;
+using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 
 namespace RemoteFlow.Core.Sessions;
 
@@ -113,6 +117,13 @@ public sealed class ClipboardFileBatchReceiver : IDisposable
         byte[] bytes;
         try { bytes = Convert.FromBase64String(base64Data); }
         catch { return false; }
+        return AppendRawChunk(fileId, bytes);
+    }
+
+    /// <summary>直接写入原始二进制分片（供独立文件流使用，零 Base64 解码与托管大对象分配）。</summary>
+    public bool AppendRawChunk(string fileId, ReadOnlySpan<byte> bytes)
+    {
+        if (_disposed || string.IsNullOrWhiteSpace(fileId) || bytes.IsEmpty) return false;
 
         string? progressMsg = null;
         lock (_lock)
@@ -125,7 +136,7 @@ public sealed class ClipboardFileBatchReceiver : IDisposable
             }
             try
             {
-                af.Stream.Write(bytes, 0, bytes.Length);
+                af.Stream.Write(bytes);
                 af.WrittenBytes += bytes.Length;
                 if (_batches.TryGetValue(af.BatchId, out var b))
                     b.LastActivityUtc = DateTime.UtcNow;
@@ -315,6 +326,9 @@ public sealed class ClipboardFileBatchReceiver : IDisposable
 
 public static class ClipboardFileSender
 {
+    /// <summary>单批总大小超过此阈值（20 MB）时，非前台/被动轮询不主动抢推，待会话窗口获焦或用户按粘贴时再按需高速传输。</summary>
+    public const long LargeFileThresholdBytes = 20L * 1024 * 1024;
+
     private static readonly string[] IgnoredPlaceholderPrefixes =
     [
         ".uuremote",
@@ -371,6 +385,25 @@ public static class ClipboardFileSender
                 return true;
         }
         return false;
+    }
+
+    /// <summary>
+    /// 识别位于 RemoteFlow 自身剪贴板接收暂存目录（<c>RemoteFlowClipboard</c>）下的文件：
+    /// 防止应用重启或断线重连后把上次从远端接收的暂存文件（如 200 MB+ 安装包）误判为本机新复制文件而反向传回远端。
+    /// </summary>
+    public static bool IsRemoteFlowStagingPath(string? fullPath)
+    {
+        if (string.IsNullOrWhiteSpace(fullPath)) return false;
+        var normalized = fullPath.Replace('\\', '/');
+        return normalized.Contains("/RemoteFlowClipboard/", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static long ComputeTotalBytes(IReadOnlyList<FileInfo> files)
+    {
+        long total = 0;
+        for (int i = 0; i < files.Count; i++)
+            total += Math.Max(0, files[i].Length);
+        return total;
     }
 
     public static List<FileInfo> FilterRegularFiles(IEnumerable<string> paths)
@@ -498,5 +531,202 @@ public static class ClipboardFileSender
         onProgress?.Invoke(files.Count == 1
             ? $"已将“{files[0].Name}”同步到远端剪贴板，可直接粘贴。"
             : $"已将 {files.Count} 个文件同步到远端剪贴板，可直接粘贴。");
+    }
+}
+
+/// <summary>
+/// 独立二进制文件流（<c>macstream-file</c> / <c>winstream-file</c>）帧编解码与高速发送器：
+/// <list type="bullet">
+///   <item><c>0x01</c> JSON 元数据帧：<c>[1B type=0x01][4B BE len][UTF-8 JSON]</c>；</item>
+///   <item><c>0x02</c> 原始二进制数据分片：<c>[1B type=0x02][4B BE len][2B BE fileIdLen][fileId UTF-8][raw bytes]</c>；</item>
+///   <item>与控制流物理隔离（0ms 键鼠与心跳延迟），彻底消除 33% Base64 膨胀与托管 LOH 内存尖峰。</item>
+/// </list>
+/// </summary>
+public static class ClipboardFileStreamCodec
+{
+    public const byte FrameJson = 0x01;
+    public const byte FrameRawChunk = 0x02;
+    public const int MaxFrameBytes = 1024 * 1024;
+
+    public static async Task WriteJsonFrameAsync(Stream stream, object payloadObj, SemaphoreSlim writeLock, CancellationToken ct)
+    {
+        var jsonBytes = JsonSerializer.SerializeToUtf8Bytes(payloadObj);
+        if (jsonBytes.Length > MaxFrameBytes)
+            throw new InvalidOperationException("剪贴板文件元数据帧超长。");
+        var frame = ArrayPool<byte>.Shared.Rent(5 + jsonBytes.Length);
+        try
+        {
+            frame[0] = FrameJson;
+            BinaryPrimitives.WriteInt32BigEndian(frame.AsSpan(1, 4), jsonBytes.Length);
+            jsonBytes.CopyTo(frame.AsSpan(5));
+            await writeLock.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                await stream.WriteAsync(frame.AsMemory(0, 5 + jsonBytes.Length), ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                writeLock.Release();
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(frame);
+        }
+    }
+
+    public static async Task WriteRawChunkFrameAsync(Stream stream, string fileId, ReadOnlyMemory<byte> rawData, SemaphoreSlim writeLock, CancellationToken ct)
+    {
+        var idBytes = Encoding.UTF8.GetBytes(fileId);
+        if (idBytes.Length == 0 || idBytes.Length > 128)
+            throw new ArgumentException("无效的文件分片 ID。", nameof(fileId));
+        var payloadLen = 2 + idBytes.Length + rawData.Length;
+        if (payloadLen > MaxFrameBytes)
+            throw new InvalidOperationException("剪贴板文件分片帧超长。");
+
+        var frame = ArrayPool<byte>.Shared.Rent(5 + payloadLen);
+        try
+        {
+            frame[0] = FrameRawChunk;
+            BinaryPrimitives.WriteInt32BigEndian(frame.AsSpan(1, 4), payloadLen);
+            BinaryPrimitives.WriteUInt16BigEndian(frame.AsSpan(5, 2), (ushort)idBytes.Length);
+            idBytes.CopyTo(frame.AsSpan(7));
+            rawData.Span.CopyTo(frame.AsSpan(7 + idBytes.Length));
+            await writeLock.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                await stream.WriteAsync(frame.AsMemory(0, 5 + payloadLen), ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                writeLock.Release();
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(frame);
+        }
+    }
+
+    public static async Task<(byte FrameType, byte[] Payload)?> ReadFrameAsync(Stream stream, CancellationToken ct)
+    {
+        var header = new byte[5];
+        if (!await ReadExactAsync(stream, header, ct).ConfigureAwait(false))
+            return null;
+        var type = header[0];
+        var len = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(1, 4));
+        if (len < 0 || len > MaxFrameBytes)
+            return null;
+        var payload = new byte[len];
+        if (len > 0 && !await ReadExactAsync(stream, payload, ct).ConfigureAwait(false))
+            return null;
+        return (type, payload);
+    }
+
+    public static bool TryParseRawChunkPayload(ReadOnlySpan<byte> payload, out string fileId, out ReadOnlySpan<byte> data)
+    {
+        fileId = string.Empty;
+        data = ReadOnlySpan<byte>.Empty;
+        if (payload.Length < 3) return false;
+        int idLen = BinaryPrimitives.ReadUInt16BigEndian(payload.Slice(0, 2));
+        if (idLen <= 0 || idLen > 128 || 2 + idLen > payload.Length) return false;
+        fileId = Encoding.UTF8.GetString(payload.Slice(2, idLen));
+        data = payload.Slice(2 + idLen);
+        return !data.IsEmpty;
+    }
+
+    public static async Task SendFilesBinaryAsync(
+        IReadOnlyList<string> rawPaths,
+        Stream fileStream,
+        SemaphoreSlim writeLock,
+        Action<string>? onProgress = null,
+        CancellationToken ct = default)
+    {
+        var files = ClipboardFileSender.FilterRegularFiles(rawPaths);
+        if (files.Count == 0) return;
+
+        var batchId = Guid.NewGuid().ToString("N")[..12];
+        var buf = ArrayPool<byte>.Shared.Rent(ClipboardFileBatchReceiver.ChunkBytes);
+        var sw = Stopwatch.StartNew();
+        long totalSentAll = 0;
+        try
+        {
+            for (int i = 0; i < files.Count; i++)
+            {
+                ct.ThrowIfCancellationRequested();
+                var info = files[i];
+                var fileId = $"{batchId}-{i}";
+                if (files.Count == 1)
+                    onProgress?.Invoke($"正在高速同步剪贴板文件：{info.Name}…");
+                else
+                    onProgress?.Invoke($"正在高速同步剪贴板文件（{i + 1}/{files.Count}）：{info.Name}…");
+
+                await WriteJsonFrameAsync(fileStream, new
+                {
+                    t = "clip_file_begin",
+                    batch = batchId,
+                    id = fileId,
+                    name = info.Name,
+                    size = info.Length,
+                    index = i,
+                    count = files.Count,
+                }, writeLock, ct).ConfigureAwait(false);
+
+                await using var fs = new FileStream(info.FullName, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024, useAsync: true);
+                long sent = 0;
+                var lastPct = -1;
+                while (!ct.IsCancellationRequested)
+                {
+                    var n = await fs.ReadAsync(buf.AsMemory(0, ClipboardFileBatchReceiver.ChunkBytes), ct).ConfigureAwait(false);
+                    if (n <= 0) break;
+                    await WriteRawChunkFrameAsync(fileStream, fileId, buf.AsMemory(0, n), writeLock, ct).ConfigureAwait(false);
+                    sent += n;
+                    totalSentAll += n;
+                    if (info.Length >= 2 * 1024 * 1024)
+                    {
+                        var pct = (int)Math.Min(99, sent * 100 / Math.Max(1, info.Length));
+                        if (pct >= lastPct + 10)
+                        {
+                            lastPct = pct;
+                            onProgress?.Invoke($"正在同步剪贴板文件“{info.Name}”：{pct}%（{ClipboardFileBatchReceiver.FormatByteSize(sent)} / {ClipboardFileBatchReceiver.FormatByteSize(info.Length)}）");
+                        }
+                    }
+                }
+
+                await WriteJsonFrameAsync(fileStream, new
+                {
+                    t = "clip_file_end",
+                    batch = batchId,
+                    id = fileId,
+                }, writeLock, ct).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buf);
+        }
+
+        var speedSuffix = totalSentAll >= 4 * 1024 * 1024 && sw.Elapsed.TotalSeconds > 0.1
+            ? $"（{totalSentAll / (1024.0 * 1024.0) / sw.Elapsed.TotalSeconds:0.#} MB/s）"
+            : string.Empty;
+        onProgress?.Invoke(files.Count == 1
+            ? $"已将“{files[0].Name}”同步到远端剪贴板{speedSuffix}，可直接粘贴。"
+            : $"已将 {files.Count} 个文件同步到远端剪贴板{speedSuffix}，可直接粘贴。");
+    }
+
+    private static async Task<bool> ReadExactAsync(Stream stream, byte[] buffer, CancellationToken ct)
+    {
+        int offset = 0;
+        while (offset < buffer.Length)
+        {
+            int n;
+            try { n = await stream.ReadAsync(buffer.AsMemory(offset, buffer.Length - offset), ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) { return false; }
+            catch (ObjectDisposedException) { return false; }
+            catch (IOException) { return false; }
+            if (n <= 0) return false;
+            offset += n;
+        }
+        return true;
     }
 }

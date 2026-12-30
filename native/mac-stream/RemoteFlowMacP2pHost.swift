@@ -3312,7 +3312,11 @@ final class MacClipboardFileSendCoordinator {
         return ok
     }
 
-    func send(_ paths: [String], sendJson: @escaping ([String: Any]) -> Void) {
+    func send(
+        _ paths: [String],
+        sendJson: @escaping ([String: Any]) -> Void,
+        sendRawChunk: ((String, Data) -> Void)? = nil
+    ) {
         guard !paths.isEmpty else { return }
         genLock.lock()
         generation &+= 1
@@ -3336,7 +3340,8 @@ final class MacClipboardFileSendCoordinator {
             for (idx, item) in valid.enumerated() {
                 if !self.isActive(myGen) { return }
                 let fileId = "\(batchStr)-\(idx)"
-                macP2pLog("clip_file tx begin: \(item.name) size=\(item.size) (\(idx + 1)/\(valid.count))")
+                let modeTag = sendRawChunk != nil ? "binary" : "ctl-json"
+                macP2pLog("clip_file tx begin[\(modeTag)]: \(item.name) size=\(item.size) (\(idx + 1)/\(valid.count))")
                 let txStartNs = DispatchTime.now().uptimeNanoseconds
                 sendJson([
                     "t": "clip_file_begin",
@@ -3366,11 +3371,15 @@ final class MacClipboardFileSendCoordinator {
                             return
                         }
                         txBytes += Int64(chunk.count)
-                        sendJson([
-                            "t": "clip_file_chunk",
-                            "id": fileId,
-                            "d": chunk.base64EncodedString(),
-                        ])
+                        if let rawSend = sendRawChunk {
+                            rawSend(fileId, chunk)
+                        } else {
+                            sendJson([
+                                "t": "clip_file_chunk",
+                                "id": fileId,
+                                "d": chunk.base64EncodedString(),
+                            ])
+                        }
                     }
                     if eof { break }
                 }
@@ -3381,7 +3390,7 @@ final class MacClipboardFileSendCoordinator {
                     "id": fileId,
                 ])
                 let elapsedMs = (DispatchTime.now().uptimeNanoseconds &- txStartNs) / 1_000_000
-                macP2pLog("clip_file tx done: \(item.name) bytes=\(txBytes) elapsed=\(elapsedMs)ms")
+                macP2pLog("clip_file tx done[\(modeTag)]: \(item.name) bytes=\(txBytes) elapsed=\(elapsedMs)ms")
             }
         }
     }
@@ -3494,22 +3503,27 @@ final class MacClipboardFileBatchReceiver {
     func appendChunk(fileId: String, base64: String) {
         autoreleasepool {
             guard let data = Data(base64Encoded: base64), !data.isEmpty else { return }
-            lock.lock()
-            defer { lock.unlock() }
-            guard var entry = active[fileId] else { return }
-            if entry.written + Int64(data.count) > Self.maxTotalBytes {
-                try? entry.fh.close()
-                try? FileManager.default.removeItem(atPath: entry.tempPath)
-                active.removeValue(forKey: fileId)
-                return
-            }
-            entry.fh.write(data)
-            entry.written += Int64(data.count)
-            active[fileId] = entry
-            if var b = batches[entry.batchId] {
-                b.lastActivity = Date()
-                batches[entry.batchId] = b
-            }
+            appendRawChunk(fileId: fileId, data: data)
+        }
+    }
+
+    func appendRawChunk(fileId: String, data: Data) {
+        guard !data.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        guard var entry = active[fileId] else { return }
+        if entry.written + Int64(data.count) > Self.maxTotalBytes {
+            try? entry.fh.close()
+            try? FileManager.default.removeItem(atPath: entry.tempPath)
+            active.removeValue(forKey: fileId)
+            return
+        }
+        entry.fh.write(data)
+        entry.written += Int64(data.count)
+        active[fileId] = entry
+        if var b = batches[entry.batchId] {
+            b.lastActivity = Date()
+            batches[entry.batchId] = b
         }
     }
 
@@ -4000,6 +4014,10 @@ final class MacAdaptiveDisplayManager {
 final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
     private let mux: MacP2pReliableMux
     private let ctlStream: MacP2pMuxStream
+    private let fileStreamLock = NSLock()
+    private var fileStream: MacP2pMuxStream?
+    private let fileQueue = DispatchQueue(label: "cn.remoteflow.mac-p2p.file", qos: .utility)
+    private var fileBuffer = Data()
     private let queue = DispatchQueue(label: "cn.remoteflow.mac-p2p.session", qos: .userInteractive)
     private let videoQueue = DispatchQueue(label: "cn.remoteflow.mac-p2p.video", qos: .userInteractive)
     private let inputQueue = DispatchQueue(label: "cn.remoteflow.mac-p2p.input", qos: .userInteractive)
@@ -4266,8 +4284,120 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
             }
             self.inputQueue.async { [weak self] in self?.releaseAllModifiers(forceAll: false) }
             self.mux.onRawDatagram = nil
+            self.fileStreamLock.lock()
+            let fs = self.fileStream
+            self.fileStream = nil
+            self.fileStreamLock.unlock()
+            fs?.closeGracefully()
             self.ctlStream.closeGracefully()
             self.onClosed?(self)
+        }
+    }
+
+    func attachFileStream(_ stream: MacP2pMuxStream) {
+        guard !closed else { stream.closeGracefully(); return }
+        fileStreamLock.lock()
+        let prev = fileStream
+        fileStream = stream
+        fileStreamLock.unlock()
+        prev?.closeGracefully()
+        macP2pLog("clip_file binary stream macstream-file attached")
+        stream.onData = { [weak self] data in
+            self?.fileQueue.async { self?.handleFileStreamBytes(data) }
+        }
+        stream.onClosed = { [weak self] in
+            guard let self = self else { return }
+            self.fileStreamLock.lock()
+            if self.fileStream === stream { self.fileStream = nil }
+            self.fileStreamLock.unlock()
+        }
+    }
+
+    private func currentFileStream() -> MacP2pMuxStream? {
+        fileStreamLock.lock()
+        let fs = fileStream
+        fileStreamLock.unlock()
+        return fs
+    }
+
+    private func sendFileJsonFrame(_ dict: [String: Any], over stream: MacP2pMuxStream) {
+        guard !closed, let json = try? JSONSerialization.data(withJSONObject: dict) else { return }
+        var frame = Data(capacity: 5 + json.count)
+        frame.append(0x01)
+        var lenBE = UInt32(json.count).bigEndian
+        withUnsafeBytes(of: &lenBE) { frame.append(contentsOf: $0) }
+        frame.append(json)
+        stream.send(frame)
+    }
+
+    private func sendFileRawChunkFrame(fileId: String, chunk: Data, over stream: MacP2pMuxStream) {
+        guard !closed, let idData = fileId.data(using: .utf8), idData.count <= 128 else { return }
+        let payloadLen = 2 + idData.count + chunk.count
+        var frame = Data(capacity: 5 + payloadLen)
+        frame.append(0x02)
+        var lenBE = UInt32(payloadLen).bigEndian
+        withUnsafeBytes(of: &lenBE) { frame.append(contentsOf: $0) }
+        var idLenBE = UInt16(idData.count).bigEndian
+        withUnsafeBytes(of: &idLenBE) { frame.append(contentsOf: $0) }
+        frame.append(idData)
+        frame.append(chunk)
+        stream.send(frame)
+    }
+
+    private func handleFileStreamBytes(_ data: Data) {
+        fileBuffer.append(data)
+        while fileBuffer.count >= 5 {
+            let ftype = fileBuffer[fileBuffer.startIndex]
+            let b1 = UInt32(fileBuffer[fileBuffer.startIndex + 1])
+            let b2 = UInt32(fileBuffer[fileBuffer.startIndex + 2])
+            let b3 = UInt32(fileBuffer[fileBuffer.startIndex + 3])
+            let b4 = UInt32(fileBuffer[fileBuffer.startIndex + 4])
+            let payloadLen = Int((b1 << 24) | (b2 << 16) | (b3 << 8) | b4)
+            if payloadLen < 0 || payloadLen > 1024 * 1024 {
+                fileBuffer.removeAll()
+                return
+            }
+            if fileBuffer.count < 5 + payloadLen { break }
+            let payload = fileBuffer.subdata(in: 5..<(5 + payloadLen))
+            fileBuffer.removeSubrange(0..<(5 + payloadLen))
+            if ftype == 0x02 {
+                if payload.count >= 3 {
+                    let idLen = (Int(payload[0]) << 8) | Int(payload[1])
+                    if idLen > 0, idLen <= 128, 2 + idLen < payload.count,
+                       let fid = String(data: payload.subdata(in: 2..<(2 + idLen)), encoding: .utf8) {
+                        let raw = payload.subdata(in: (2 + idLen)..<payload.count)
+                        clipFileReceiver.appendRawChunk(fileId: fid, data: raw)
+                    }
+                }
+            } else if ftype == 0x01 && !payload.isEmpty {
+                // 严格在 fileQueue 串行执行 clip_file_begin / clip_file_end，确保与 0x02 原始分片 100% 有序不竞态！
+                if let obj = try? JSONSerialization.jsonObject(with: payload) as? [String: Any],
+                   let t = obj["t"] as? String {
+                    switch t {
+                    case "clip_file_begin":
+                        let bid = (obj["batch"] as? String) ?? ""
+                        let fid = (obj["id"] as? String) ?? ""
+                        let name = (obj["name"] as? String) ?? ""
+                        let size = (obj["size"] as? NSNumber)?.int64Value ?? 0
+                        let cnt = (obj["count"] as? NSNumber)?.intValue ?? 1
+                        _ = clipFileReceiver.begin(batchId: bid, fileId: fid, rawName: name, expectedSize: size, count: cnt)
+                    case "clip_file_end":
+                        if let fid = obj["id"] as? String {
+                            let bid = (obj["batch"] as? String) ?? ""
+                            if let completed = clipFileReceiver.finish(batchId: bid, fileId: fid) {
+                                clipboardLock.lock()
+                                lastClipboardDigest = macComputeFilesDigest(completed)
+                                if let newCount = macPasteboardWriteFiles(completed) {
+                                    lastClipboardChangeCount = newCount
+                                }
+                                clipboardLock.unlock()
+                            }
+                        }
+                    default:
+                        queue.async { [weak self] in self?.handleControlJson(payload) }
+                    }
+                }
+            }
         }
     }
 
@@ -5155,11 +5285,22 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
             let hasFiles = macPasteboardHasFileEntries()
             let filePaths = hasFiles ? macPasteboardExtractFilePaths() : []
             if !filePaths.isEmpty {
-                let dig = macComputeFilesDigest(filePaths)
+                // 跳过 RemoteFlow 自身剪贴板接收暂存目录文件，防止重连后把远端刚同步来的文件反向传回控制端。
+                let nonStaging = filePaths.filter { !$0.replacingOccurrences(of: "\\", with: "/").localizedCaseInsensitiveContains("/RemoteFlowClipboard/") }
+                guard !nonStaging.isEmpty else { return }
+                let dig = macComputeFilesDigest(nonStaging)
                 if dig != prevDigest {
                     self.clipboardLock.lock(); self.lastClipboardDigest = dig; self.clipboardLock.unlock()
-                    self.clipFileSender.send(filePaths) { [weak self] obj in
-                        self?.sendCtlJson(obj)
+                    if let fStream = self.currentFileStream() {
+                        self.clipFileSender.send(
+                            nonStaging,
+                            sendJson: { [weak self] obj in self?.sendFileJsonFrame(obj, over: fStream) },
+                            sendRawChunk: { [weak self] fid, chunk in self?.sendFileRawChunkFrame(fileId: fid, chunk: chunk, over: fStream) }
+                        )
+                    } else {
+                        self.clipFileSender.send(nonStaging) { [weak self] obj in
+                            self?.sendCtlJson(obj)
+                        }
                     }
                 }
             } else if hasFiles {
@@ -5241,7 +5382,8 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
         let motionRefNs = max(lastMotionFrameNs, lastUserInputNs)
         let quietNs = nowNs >= motionRefNs ? (nowNs - motionRefNs) : minIdleNs
         let inBackoff = nowNs < patchBackoffUntilNs
-        let minorDue = patchSentForStatic && minorFrameDirty && !inBackoff && quietNs >= 1_500_000_000 && (nowNs >= lastMinorPatchNs) && ((nowNs - lastMinorPatchNs) >= 4_000_000_000) && pendingSendFrames == 0
+        // 仅在真正有细微静屏变化且间隔 >= 12s 时补充小块补丁，避免菜单栏时钟/图标每 4s 周期刷屏占用控制流与日志。
+        let minorDue = patchSentForStatic && minorFrameDirty && !inBackoff && quietNs >= 1_500_000_000 && (nowNs >= lastMinorPatchNs) && ((nowNs - lastMinorPatchNs) >= 12_000_000_000) && pendingSendFrames == 0
         if pb == nil || pendingSendFrames > 0 || inBackoff || quietNs < minIdleNs || (patchSentForStatic && !minorDue) {
             statLock.unlock()
             return
@@ -6208,6 +6350,19 @@ final class MacP2pHostCoordinator {
                     self.activeP2pStreamSession = session
                     self.lock.unlock()
                     prev?.stop()
+                } else {
+                    stream.closeGracefully()
+                }
+            } else if normalized == "macstream-file" && reqService == "macstream" {
+                if #available(macOS 13.0, *) {
+                    self.lock.lock()
+                    let session = self.activeP2pStreamSession as? P2pMacStreamSession
+                    self.lock.unlock()
+                    if let active = session, active.isActive {
+                        active.attachFileStream(stream)
+                    } else {
+                        stream.closeGracefully()
+                    }
                 } else {
                     stream.closeGracefully()
                 }

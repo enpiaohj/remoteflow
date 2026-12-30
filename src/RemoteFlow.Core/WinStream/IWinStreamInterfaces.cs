@@ -66,5 +66,6 @@ public interface IWinStreamHostSessionFactory
         Func<ReadOnlyMemory<byte>, CancellationToken, ValueTask> sendRawDatagramAsync,
         Action<Action<byte, ReadOnlyMemory<byte>>> subscribeRawDatagrams,
         Action<string>? onHostNotice = null,
-        Action<Action<Stream>>? subscribeControlStreams = null);
+        Action<Action<Stream>>? subscribeControlStreams = null,
+        Action<Action<Stream>>? subscribeFileStreams = null);
 }

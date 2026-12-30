@@ -373,6 +373,9 @@ public sealed class AppSettings
     /// <summary>全屏胶囊条是否展开实时遥测参数（延迟 / FPS / 码率），默认展开，可一键收起。</summary>
     public bool FullScreenHudExpanded { get; set; } = true;
 
+    /// <summary>高速画面解码兼容模式（自动优先硬解 / 兼容模式禁用混合解码器 / 强制软件解码）。</summary>
+    public StreamDecoderMode StreamDecoderMode { get; set; } = StreamDecoderMode.Auto;
+
     public AppSettings Clone()
     {
         var copy = (AppSettings)MemberwiseClone();
@@ -388,6 +391,38 @@ public sealed class AppSettings
         copy.P2p = (P2p ?? new P2p.P2pSettings()).Clone();
         return copy;
     }
+}
+
+/// <summary>高速画面解码兼容模式（针对不同 GPU 驱动与虚拟机环境）。</summary>
+public enum StreamDecoderMode
+{
+    /// <summary>自动：优先 GPU 硬件解码，连续异常时自动回落至软件解码。</summary>
+    Auto = 0,
+
+    /// <summary>兼容模式：禁用 Chromium D3D11 混合解码器封装，规避双显卡/老旧核显退化卡顿（重启生效）。</summary>
+    Compatible = 1,
+
+    /// <summary>强制软解：跳过 GPU 硬解直接使用软件解码，适合老旧显卡驱动或虚拟机黑屏/花屏场景。</summary>
+    ForceSoftware = 2,
+}
+
+/// <summary>进程级高速画面解码兼容模式共享状态（供 WebView2 环境初始化与已打开会话即时同步读取）。</summary>
+public static class StreamDecoderRuntime
+{
+    private static int _currentMode = (int)StreamDecoderMode.Auto;
+
+    public static StreamDecoderMode CurrentMode
+    {
+        get => (StreamDecoderMode)Volatile.Read(ref _currentMode);
+        set => Volatile.Write(ref _currentMode, (int)value);
+    }
+
+    public static string ToWireMode(StreamDecoderMode? mode = null) => (mode ?? CurrentMode) switch
+    {
+        StreamDecoderMode.ForceSoftware => "software",
+        StreamDecoderMode.Compatible => "compatible",
+        _ => "auto",
+    };
 }
 
 /// <summary>应用日志级别（用户可选）。日志内容始终脱敏，不含密码与密钥。</summary>

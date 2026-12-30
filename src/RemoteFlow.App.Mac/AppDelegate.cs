@@ -72,6 +72,7 @@ public sealed class AppDelegate : NSApplicationDelegate
             var settings = _services.GetRequiredService<AppSettings>();
             LoggingSetup.SetDebug(settings.LogLevel == AppLogLevel.Debug);
             DateTimeDisplay.Configure(settings);
+            StreamDecoderRuntime.CurrentMode = settings.StreamDecoderMode;
             _services.GetRequiredService<IThemeService>().Apply(settings.Theme);
             _logger.LogInformation("RemoteFlow (macOS) 启动，数据目录 {DataDirectory}", paths.DataDirectory);
 
