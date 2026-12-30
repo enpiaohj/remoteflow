@@ -34,8 +34,20 @@ public sealed partial class TransferItemViewModel : ObservableObject, IDisposabl
 
     public bool IsFinished => _job.IsFinished;
 
+    public string LocalRevealPath => IsUpload
+        ? _job.SourcePath
+        : System.IO.Path.Combine(_job.TargetDirectory, _job.Name);
+
+    public string DirectionBadgeText => IsUpload ? "上传" : "下载";
+
+    public bool CanOpenLocalFolder => !string.IsNullOrWhiteSpace(_job.TargetDirectory)
+        && (IsUpload ? !string.IsNullOrWhiteSpace(_job.SourcePath) : _job.Status == TransferStatus.Completed);
+
     /// <summary>该项结束（完成 / 失败 / 取消）时触发，且只触发一次；在界面线程上。</summary>
     public event EventHandler? Finished;
+
+    /// <summary>进度或状态变化时触发（已节流在界面线程），供外层队列计算总速率与总进度。</summary>
+    public event EventHandler? ProgressChanged;
 
     [ObservableProperty]
     private string _statusText = string.Empty;
@@ -126,6 +138,8 @@ public sealed partial class TransferItemViewModel : ObservableObject, IDisposabl
 
         DetailText = BuildDetail(status, done, total);
         OnPropertyChanged(nameof(IsFinished));
+        OnPropertyChanged(nameof(CanOpenLocalFolder));
+        ProgressChanged?.Invoke(this, EventArgs.Empty);
 
         if (_job.IsFinished && !_finishedRaised)
         {

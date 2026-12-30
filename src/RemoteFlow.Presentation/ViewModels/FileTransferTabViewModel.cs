@@ -14,17 +14,70 @@ public sealed partial class FileTransferTabViewModel : WorkspaceTabViewModel, ID
     public FileTransferTabViewModel(
         ConnectionProfile profile,
         FileTransferViewModel fileTransfer,
-        Func<FileTransferTabViewModel, Task> closeCallback)
+        Func<FileTransferTabViewModel, Task> closeCallback,
+        RemoteFlow.Presentation.Services.IDialogService? dialogs = null)
     {
         Profile = profile;
         FileTransfer = fileTransfer;
+        LocalBrowser = new LocalFileBrowserViewModel(dialogs);
         _closeCallback = closeCallback;
         Title = $"传输 · {profile.Name}";
+
+        FileTransfer.TransferCompleted += OnTransferCompleted;
     }
 
     public ConnectionProfile Profile { get; }
 
     public FileTransferViewModel FileTransfer { get; }
+
+    public LocalFileBrowserViewModel LocalBrowser { get; }
+
+    /// <summary>一键上传：把左侧选中的本地文件/文件夹传到右侧当前远端目录。</summary>
+    [RelayCommand]
+    private void UploadSelectedToRemote()
+    {
+        if (!FileTransfer.CanUpload)
+        {
+            FileTransfer.NoticeMessage = "远端尚未就绪或当前位置不允许上传。";
+            return;
+        }
+
+        var localPaths = LocalBrowser.SelectedPaths();
+        if (localPaths.Count == 0)
+        {
+            LocalBrowser.NoticeMessage = "请先在左侧选择要上传的本地文件或文件夹。";
+            return;
+        }
+
+        LocalBrowser.NoticeMessage = string.Empty;
+        FileTransfer.EnqueueUploads(localPaths);
+    }
+
+    /// <summary>一键下载：把右侧选中的远端文件/文件夹下载到左侧当前本地目录。</summary>
+    [RelayCommand]
+    private void DownloadSelectedToLocal()
+    {
+        if (LocalBrowser.IsAtComputerRoot)
+        {
+            LocalBrowser.NoticeMessage = "请先在左侧进入一个具体的本地文件夹（如桌面或下载），再点击下载。";
+            return;
+        }
+
+        FileTransfer.DownloadSelectedTo(LocalBrowser.CurrentPath);
+    }
+
+    private void OnTransferCompleted(RemoteFlow.Application.FileTransfer.TransferDirection direction, string targetDirectory)
+    {
+        if (direction == RemoteFlow.Application.FileTransfer.TransferDirection.Download
+            && !LocalBrowser.IsAtComputerRoot
+            && string.Equals(
+                LocalBrowser.CurrentPath.TrimEnd('\\', '/'),
+                targetDirectory.TrimEnd('\\', '/'),
+                StringComparison.OrdinalIgnoreCase))
+        {
+            LocalBrowser.RefreshCommand.Execute(null);
+        }
+    }
 
     /// <summary>设备类型矢量图标资源键，与同一主机的会话 Tab 用同一套规则。</summary>
     public string DeviceIconKey =>
@@ -38,5 +91,9 @@ public sealed partial class FileTransferTabViewModel : WorkspaceTabViewModel, ID
     [RelayCommand]
     private Task CloseAsync() => _closeCallback(this);
 
-    public void Dispose() => FileTransfer.Dispose();
+    public void Dispose()
+    {
+        FileTransfer.TransferCompleted -= OnTransferCompleted;
+        FileTransfer.Dispose();
+    }
 }

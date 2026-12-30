@@ -11,7 +11,10 @@
              d:DataContext="{d:DesignInstance Type=vm:FileTransferViewModel}"
              TextElement.Foreground="{DynamicResource Text.Primary}"
              FontFamily="{StaticResource UiFont}"
-             Background="{DynamicResource Bg.Layer}">
+             Background="{DynamicResource Bg.Layer}"
+             AllowDrop="True"
+             DragOver="OnPanelDragOver"
+             Drop="OnPanelDrop">
 
     <!--
         文件传输面板：会话内右侧侧栏与工作区文件传输 Tab 共用同一个控件。

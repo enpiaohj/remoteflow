@@ -970,10 +970,9 @@
                                 <DataTemplate DataType="{x:Type vm:SessionTabViewModel}">
                                     <sessions:SessionHostView />
                                 </DataTemplate>
-                                <!-- 文件传输 Tab：铺满内容区，背景 Bg.Layer 随主题（浅色白 / 深色深灰），无外框。 -->
+                                <!-- 独立文件传输 Tab：左本机 ↔ 右远端双栏文件管理器（铺满工作区）。 -->
                                 <DataTemplate DataType="{x:Type vm:FileTransferTabViewModel}">
-                                    <sessions:FileTransferPanel DataContext="{Binding FileTransfer}"
-                                                                ShowCloseButton="False" />
+                                    <sessions:DualPaneFileTransferView />
                                 </DataTemplate>
                             </ItemsControl.Resources>
                         </ItemsControl>

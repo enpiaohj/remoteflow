@@ -209,13 +209,17 @@ public sealed class UiIconGeometryConverter : IValueConverter
         => throw new NotSupportedException();
 }
 
-/// <summary>远端文件条目 → 系统资源管理器同款文件 / 文件夹图标（按扩展名取，查询失败为 null）。</summary>
+/// <summary>远端 / 本地 / 快捷目录 / 传输任务条目 → Windows 系统资源管理器原生外壳图标。</summary>
 public sealed class RemoteFileShellIconConverter : IValueConverter
 {
-    public object? Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
-        => value is RemoteFileItemViewModel item
-            ? RemoteFlow.App.Services.ShellIconProvider.Get(item.Name, item.IsDirectory)
-            : null;
+    public object? Convert(object? value, Type targetType, object? parameter, CultureInfo culture) => value switch
+    {
+        RemoteFileItemViewModel remote => RemoteFlow.App.Services.ShellIconProvider.Get(remote.Name, remote.IsDirectory),
+        LocalFileItemViewModel local => RemoteFlow.App.Services.ShellIconProvider.GetLocal(local.FullPath, local.Name, local.IsDirectory, local.IsDrive),
+        QuickPlaceItem place => RemoteFlow.App.Services.ShellIconProvider.GetQuickPlace(place.Kind, place.Path),
+        TransferItemViewModel transfer => RemoteFlow.App.Services.ShellIconProvider.Get(transfer.Name, transfer.Job.IsDirectory),
+        _ => null,
+    };
 
     public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
         => throw new NotSupportedException();

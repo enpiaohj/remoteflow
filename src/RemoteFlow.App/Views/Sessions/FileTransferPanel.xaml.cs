@@ -246,4 +246,28 @@ public partial class FileTransferPanel : UserControl
             e.Handled = true;
         }
     }
+
+    // ── 系统资源管理器拖入上传（SSH 侧栏同样支持）───────────────────
+
+    private void OnPanelDragOver(object sender, DragEventArgs e)
+    {
+        e.Effects = Vm is { CanUpload: true } && e.Data.GetDataPresent(DataFormats.FileDrop)
+            ? DragDropEffects.Copy
+            : DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    private void OnPanelDrop(object sender, DragEventArgs e)
+    {
+        if (Vm is not { CanUpload: true } vm || !e.Data.GetDataPresent(DataFormats.FileDrop))
+        {
+            return;
+        }
+
+        if (e.Data.GetData(DataFormats.FileDrop) is string[] { Length: > 0 } paths)
+        {
+            vm.EnqueueUploads(paths);
+            e.Handled = true;
+        }
+    }
 }

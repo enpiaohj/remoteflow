@@ -235,6 +235,55 @@ public sealed class P2pFileTransferTests
         Assert.Contains("case \"probe_partial\":", swiftHost, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void LocalFileBrowserViewModel_navigates_filters_and_sorts_real_directory()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "rf-local-browser-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(tempRoot, "AlphaFolder"));
+        File.WriteAllBytes(Path.Combine(tempRoot, "small.txt"), new byte[10]);
+        File.WriteAllBytes(Path.Combine(tempRoot, "large.bin"), new byte[4096]);
+        try
+        {
+            var local = new RemoteFlow.Presentation.ViewModels.LocalFileBrowserViewModel(initialDirectory: tempRoot);
+            Assert.False(local.IsAtComputerRoot);
+            Assert.Equal(3, local.Entries.Count);
+            Assert.True(local.Entries[0].IsDirectory); // 文件夹始终置顶
+            Assert.Equal("AlphaFolder", local.Entries[0].Name);
+
+            // 按大小降序：文件夹仍在首位，文件按大小降序
+            local.SortByCommand.Execute("Size");
+            Assert.True(local.SortDescending);
+            Assert.Equal("AlphaFolder", local.Entries[0].Name);
+            Assert.Equal("large.bin", local.Entries[1].Name);
+            Assert.Equal("small.txt", local.Entries[2].Name);
+
+            // 即时搜索过滤
+            local.SearchText = "large";
+            Assert.Single(local.Entries);
+            Assert.Equal("large.bin", local.Entries[0].Name);
+
+            // 清空搜索恢复全部
+            local.SearchText = string.Empty;
+            Assert.Equal(3, local.Entries.Count);
+
+            // 选中并返回本地路径列表
+            local.Entries[1].IsSelected = true;
+            var paths = local.SelectedPaths();
+            Assert.Single(paths);
+            Assert.EndsWith("large.bin", paths[0], StringComparison.OrdinalIgnoreCase);
+
+            // 切到“此电脑”根目录
+            local.NavigateToCommand.Execute(RemoteFlow.Presentation.ViewModels.LocalFileBrowserViewModel.ComputerRootPath);
+            Assert.True(local.IsAtComputerRoot);
+            Assert.NotEmpty(local.Entries);
+            Assert.All(local.Entries, e => Assert.True(e.IsDrive));
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
+
     private static async Task WaitFinishedAsync(TransferJob job, int timeoutMs = 10_000)
     {
         var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

@@ -50,6 +50,8 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
     private CancellationTokenSource? _listCts;
     private int _listVersion;
     private string? _lastDownloadFolder;
+    private string? _initialRemotePath;
+    private IReadOnlyList<RemoteFileItemViewModel> _allEntries = [];
     private int _disposed;
 
     public FileTransferViewModel(
@@ -69,8 +71,12 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         {
             OnPropertyChanged(nameof(HasTransfers));
             OnPropertyChanged(nameof(HasFinishedTransfers));
+            RefreshQueueSummary();
         };
     }
+
+    /// <summary>某笔传输成功完成时触发（参数：方向、目标目录），供双栏视图自动刷新对应侧目录。</summary>
+    public event Action<TransferDirection, string>? TransferCompleted;
 
     public string Title { get; }
 
@@ -82,6 +88,15 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
 
     /// <summary>是否有未结束的传输。关闭窗口 / 退出应用前据此确认。</summary>
     public bool HasActiveTransfers => _service?.HasActiveJobs ?? false;
+
+    [ObservableProperty]
+    private string _queueSummaryText = string.Empty;
+
+    [ObservableProperty]
+    private double _totalProgressPercent;
+
+    [ObservableProperty]
+    private int _activeTransferCount;
 
     // ── 连接状态 ──────────────────────────────────────────────────
 
@@ -142,13 +157,42 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsEmptyDirectory))]
+    [NotifyPropertyChangedFor(nameof(ItemCountSummary))]
     private IReadOnlyList<RemoteFileItemViewModel> _entries = [];
+
+    [ObservableProperty]
+    private IReadOnlyList<QuickPlaceItem> _quickPlaces = [];
+
+    [ObservableProperty]
+    private string _searchText = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(NameSortGlyph))]
+    [NotifyPropertyChangedFor(nameof(SizeSortGlyph))]
+    [NotifyPropertyChangedFor(nameof(ModifiedSortGlyph))]
+    private FileSortColumn _sortColumn = FileSortColumn.Name;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(NameSortGlyph))]
+    [NotifyPropertyChangedFor(nameof(SizeSortGlyph))]
+    [NotifyPropertyChangedFor(nameof(ModifiedSortGlyph))]
+    private bool _sortDescending;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsEmptyDirectory))]
     private bool _isBusy;
 
     public bool IsEmptyDirectory => IsConnected && !IsBusy && Entries.Count == 0;
+
+    public string NameSortGlyph => SortColumn == FileSortColumn.Name ? (SortDescending ? "▾" : "▴") : string.Empty;
+    public string SizeSortGlyph => SortColumn == FileSortColumn.Size ? (SortDescending ? "▾" : "▴") : string.Empty;
+    public string ModifiedSortGlyph => SortColumn == FileSortColumn.Modified ? (SortDescending ? "▾" : "▴") : string.Empty;
+
+    public string ItemCountSummary => string.IsNullOrWhiteSpace(SearchText)
+        ? $"共 {Entries.Count} 项"
+        : $"筛选 {Entries.Count} / {_allEntries.Count} 项";
+
+    partial void OnSearchTextChanged(string value) => ApplyFilterAndSort();
 
     public bool CanGoUp => CurrentPath != RemotePath.Root;
 
@@ -211,6 +255,8 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         }
 
         AttachFileSystem(fileSystem);
+        _initialRemotePath = RemotePath.Normalize(fileSystem.InitialPath);
+        QuickPlaces = BuildRemoteQuickPlaces(_initialRemotePath, fileSystem.Channel);
         State = FileTransferConnectionState.Connected;
         NotifyDerivedState();
 
@@ -346,14 +392,101 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         CurrentPath = path;
         PathText = path;
         Segments = RemotePath.GetSegments(path);
-        Entries =
-        [
-            .. entries
-                .OrderByDescending(e => e.IsDirectory)
-                .ThenBy(e => e.Name, StringComparer.CurrentCultureIgnoreCase)
-                .Select(e => new RemoteFileItemViewModel(e))
-        ];
+        _allEntries = [.. entries.Select(e => new RemoteFileItemViewModel(e))];
+        if (!string.IsNullOrEmpty(SearchText))
+        {
+            SearchText = string.Empty;
+        }
+        else
+        {
+            ApplyFilterAndSort();
+        }
+
         NotifyDerivedState();
+    }
+
+    private void ApplyFilterAndSort()
+    {
+        IEnumerable<RemoteFileItemViewModel> query = _allEntries;
+        var keyword = SearchText.Trim();
+        if (keyword.Length > 0)
+        {
+            query = query.Where(e => e.Name.Contains(keyword, StringComparison.CurrentCultureIgnoreCase));
+        }
+
+        IOrderedEnumerable<RemoteFileItemViewModel> ordered = query.OrderByDescending(e => e.IsDirectory);
+        ordered = (SortColumn, SortDescending) switch
+        {
+            (FileSortColumn.Size, false) => ordered.ThenBy(e => e.Entry.Size).ThenBy(e => e.Name, StringComparer.CurrentCultureIgnoreCase),
+            (FileSortColumn.Size, true) => ordered.ThenByDescending(e => e.Entry.Size).ThenBy(e => e.Name, StringComparer.CurrentCultureIgnoreCase),
+            (FileSortColumn.Modified, false) => ordered.ThenBy(e => e.Entry.Modified ?? DateTimeOffset.MinValue).ThenBy(e => e.Name, StringComparer.CurrentCultureIgnoreCase),
+            (FileSortColumn.Modified, true) => ordered.ThenByDescending(e => e.Entry.Modified ?? DateTimeOffset.MinValue).ThenBy(e => e.Name, StringComparer.CurrentCultureIgnoreCase),
+            (_, true) => ordered.ThenByDescending(e => e.Name, StringComparer.CurrentCultureIgnoreCase),
+            _ => ordered.ThenBy(e => e.Name, StringComparer.CurrentCultureIgnoreCase),
+        };
+
+        Entries = [.. ordered];
+        OnPropertyChanged(nameof(ItemCountSummary));
+    }
+
+    [RelayCommand]
+    private void SortBy(string? columnName)
+    {
+        var next = columnName switch
+        {
+            "Size" => FileSortColumn.Size,
+            "Modified" => FileSortColumn.Modified,
+            _ => FileSortColumn.Name,
+        };
+
+        if (SortColumn == next)
+        {
+            SortDescending = !SortDescending;
+        }
+        else
+        {
+            SortColumn = next;
+            SortDescending = next != FileSortColumn.Name;
+        }
+
+        ApplyFilterAndSort();
+    }
+
+    private static IReadOnlyList<QuickPlaceItem> BuildRemoteQuickPlaces(string initialPath, FileTransferChannel channel)
+    {
+        var places = new List<QuickPlaceItem>();
+        var isWindowsVirtual = initialPath.Length >= 3 && initialPath[0] == '/' && char.IsLetter(initialPath[1]) && initialPath[2] == ':';
+        var isSmb = channel == FileTransferChannel.Smb;
+
+        if (isSmb)
+        {
+            places.Add(new QuickPlaceItem("全部共享", RemotePath.Root, "computer"));
+        }
+        else if (isWindowsVirtual)
+        {
+            places.Add(new QuickPlaceItem("全部磁盘", RemotePath.Root, "computer"));
+        }
+        else
+        {
+            places.Add(new QuickPlaceItem("根目录", RemotePath.Root, "computer"));
+        }
+
+        if (!string.IsNullOrWhiteSpace(initialPath) && initialPath != RemotePath.Root)
+        {
+            places.Add(new QuickPlaceItem("主目录", initialPath, "home"));
+            // 常见用户目录快捷入口（macOS /Users/<u >, Linux /home/<u>, Windows /C:/Users/<u>）
+            var looksLikeUserHome = initialPath.StartsWith("/Users/", StringComparison.OrdinalIgnoreCase)
+                || initialPath.StartsWith("/home/", StringComparison.OrdinalIgnoreCase)
+                || (isWindowsVirtual && initialPath.Contains("/Users/", StringComparison.OrdinalIgnoreCase));
+            if (looksLikeUserHome)
+            {
+                places.Add(new QuickPlaceItem("桌面", RemotePath.Combine(initialPath, "Desktop"), "desktop"));
+                places.Add(new QuickPlaceItem("下载", RemotePath.Combine(initialPath, "Downloads"), "downloads"));
+                places.Add(new QuickPlaceItem("文档", RemotePath.Combine(initialPath, "Documents"), "documents"));
+            }
+        }
+
+        return places;
     }
 
     [RelayCommand]
@@ -404,15 +537,69 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         }
     }
 
-    /// <summary>把本机路径上传到当前目录。也是将来拖拽上传的入口。</summary>
-    public void EnqueueUploads(IEnumerable<string> localPaths)
+    /// <summary>把本机路径上传到当前目录或指定远端目录（支持拖拽上传与双栏互传）。</summary>
+    public void EnqueueUploads(IEnumerable<string> localPaths, string? targetRemoteDirectory = null)
     {
         if (_service is not { } service || !CanUpload)
         {
             return;
         }
 
-        service.EnqueueUploads(localPaths, CurrentPath, ResolveConflictAsync);
+        var targetDir = string.IsNullOrWhiteSpace(targetRemoteDirectory)
+            ? CurrentPath
+            : RemotePath.Normalize(targetRemoteDirectory);
+        if (Channel == FileTransferChannel.Smb && targetDir == RemotePath.Root)
+        {
+            NoticeMessage = "请先进入某个共享（如 C$），再上传文件。";
+            return;
+        }
+
+        NoticeMessage = string.Empty;
+        service.EnqueueUploads(localPaths, targetDir, ResolveConflictAsync);
+    }
+
+    /// <summary>直接把当前选中的远端项目下载到指定本地目录（双栏一键下载/拖放下载，免弹选目录框）。</summary>
+    public bool DownloadSelectedTo(string localDirectory)
+    {
+        if (_service is not { } service || !IsConnected)
+        {
+            return false;
+        }
+
+        if (IsAtShareList)
+        {
+            NoticeMessage = "请先进入某个共享（如 C$），再选择要下载的内容。";
+            return false;
+        }
+
+        var selected = SelectedEntries();
+        if (selected.Count == 0)
+        {
+            NoticeMessage = "请先在右侧选择要下载的文件或文件夹。";
+            return false;
+        }
+
+        return EnqueueDownloads(selected.Select(e => e.Entry), localDirectory);
+    }
+
+    /// <summary>把指定远端条目下载到指定本地目录。</summary>
+    public bool EnqueueDownloads(IEnumerable<RemoteFileEntry> entries, string localDirectory)
+    {
+        if (_service is not { } service || !IsConnected)
+        {
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(localDirectory) || !System.IO.Directory.Exists(localDirectory))
+        {
+            NoticeMessage = "请先在左侧打开一个有效的本地文件夹（不能直接保存到「此电脑」根目录）。";
+            return false;
+        }
+
+        _lastDownloadFolder = localDirectory;
+        NoticeMessage = string.Empty;
+        service.EnqueueDownloads(entries, localDirectory, ResolveConflictAsync);
+        return true;
     }
 
     [RelayCommand]
@@ -640,22 +827,90 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         }
 
         var item = new TransferItemViewModel(job, service, _ui);
+        item.ProgressChanged += (_, _) => RefreshQueueSummary();
         item.Finished += (_, _) =>
         {
             OnPropertyChanged(nameof(HasFinishedTransfers));
             OnPropertyChanged(nameof(HasActiveTransfers));
+            RefreshQueueSummary();
             OnTransferFinished(item);
         };
         Transfers.Add(item);
         OnPropertyChanged(nameof(HasActiveTransfers));
+        RefreshQueueSummary();
     }
 
-    /// <summary>上传结束且目标目录就是当前目录时自动刷新，让新文件立刻出现在列表里。</summary>
+    private void RefreshQueueSummary()
+    {
+        if (Transfers.Count == 0)
+        {
+            ActiveTransferCount = 0;
+            TotalProgressPercent = 0;
+            QueueSummaryText = string.Empty;
+            return;
+        }
+
+        var active = Transfers.Where(t => !t.IsFinished).ToList();
+        ActiveTransferCount = active.Count;
+
+        if (active.Count == 0)
+        {
+            var done = Transfers.Count(t => t.Job.Status == TransferStatus.Completed);
+            var failed = Transfers.Count(t => t.Job.Status == TransferStatus.Failed);
+            TotalProgressPercent = 100;
+            QueueSummaryText = failed > 0
+                ? $"已完成 {done} 项 · 失败 {failed} 项"
+                : $"全部 {done} 项已完成";
+            return;
+        }
+
+        long totalBytes = 0;
+        long doneBytes = 0;
+        double speedSum = 0;
+        foreach (var item in active)
+        {
+            totalBytes += Math.Max(0, item.Job.BytesTotal);
+            doneBytes += Math.Max(0, item.Job.BytesDone);
+            if (item.Job.Status == TransferStatus.Running)
+            {
+                speedSum += Math.Max(0, item.Job.BytesPerSecond);
+            }
+        }
+
+        TotalProgressPercent = totalBytes > 0
+            ? Math.Clamp((double)doneBytes / totalBytes * 100d, 0, 100)
+            : active.Average(a => a.ProgressPercent);
+
+        var parts = new List<string> { $"传输中 {active.Count} 项" };
+        if (speedSum >= 1024)
+        {
+            parts.Add($"{ByteSizeFormatter.Format((long)speedSum)}/s");
+            if (totalBytes > doneBytes)
+            {
+                var etaSec = (totalBytes - doneBytes) / speedSum;
+                if (etaSec is > 0.5 and < 86400)
+                {
+                    parts.Add(etaSec < 60
+                        ? $"剩余 {Math.Max(1, (int)Math.Ceiling(etaSec))}秒"
+                        : $"剩余 {(int)(etaSec / 60)}分{(int)(etaSec % 60)}秒");
+                }
+            }
+        }
+
+        QueueSummaryText = string.Join(" · ", parts);
+    }
+
+    /// <summary>上传结束且目标目录就是当前目录时自动刷新；并通知双栏宿主（下载完成自动刷新本机目录）。</summary>
     private void OnTransferFinished(TransferItemViewModel item)
     {
-        if (!item.IsFinished
-            || item.Job.Direction != TransferDirection.Upload
-            || item.Job.Status != TransferStatus.Completed
+        if (!item.IsFinished || item.Job.Status != TransferStatus.Completed)
+        {
+            return;
+        }
+
+        TransferCompleted?.Invoke(item.Job.Direction, item.Job.TargetDirectory);
+
+        if (item.Job.Direction != TransferDirection.Upload
             || RemotePath.Normalize(item.Job.TargetDirectory) != CurrentPath
             || State != FileTransferConnectionState.Connected)
         {

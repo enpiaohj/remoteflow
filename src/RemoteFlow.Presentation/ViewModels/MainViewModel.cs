@@ -1622,7 +1622,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             _loggerFactory?.CreateLogger<FileTransferViewModel>() ?? NullLogger<FileTransferViewModel>.Instance,
             $"文件传输 · {profile.Name}");
 
-        var tab = new FileTransferTabViewModel(profile, viewModel, CloseFileTransferTabAsync);
+        var tab = new FileTransferTabViewModel(profile, viewModel, CloseFileTransferTabAsync, _dialogs);
         Tabs.Add(tab);
         SelectedTab = tab;
 
