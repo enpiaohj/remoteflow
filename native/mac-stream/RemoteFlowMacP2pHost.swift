@@ -6040,6 +6040,8 @@ final class MacP2pHostCoordinator {
         if config.allowMacStream { caps.append("macstream") }
         if config.allowVnc { caps.append("vnc") }
         if config.allowSsh { caps.append("ssh") }
+        // 独立 P2P 加密文件传输通道默认随被控端开放（与 Windows 端 AllowFileTransfer 对齐，免 SSH/免开画面）。
+        caps.append("p2p-file")
         return caps
     }
 
@@ -6366,6 +6368,8 @@ final class MacP2pHostCoordinator {
                 } else {
                     stream.closeGracefully()
                 }
+            } else if normalized == "p2p-file" && (reqService == "p2p-file" || reqService == "macstream") {
+                MacP2pFileStreamHandler.attach(stream: stream)
             } else if normalized == reqService {
                 let port: UInt16
                 switch normalized {
@@ -6461,6 +6465,376 @@ final class MacP2pHostCoordinator {
 
         func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
             doneSema.signal()
+        }
+    }
+}
+
+// MARK: - Standalone P2P File Transfer Handler (p2p-file, Matches C# P2pFileProtocol.cs)
+
+final class MacP2pFileStreamHandler {
+    private static let frameJson: UInt8 = 0x01
+    private static let frameRawChunk: UInt8 = 0x02
+    private static let frameEof: UInt8 = 0x03
+    private static let chunkBytes = 64 * 1024
+    private static let maxFrameBytes = 4 * 1024 * 1024
+
+    private static let activeLock = NSLock()
+    private static var activeHandlers: [ObjectIdentifier: MacP2pFileStreamHandler] = [:]
+
+    private let stream: MacP2pMuxStream
+    private let queue = DispatchQueue(label: "cn.remoteflow.mac-p2p.file-rpc", qos: .utility)
+    private var buffer = Data()
+    private var closed = false
+    private var uploadHandle: FileHandle?
+    private var uploadMode = false
+
+    static func attach(stream: MacP2pMuxStream) {
+        let handler = MacP2pFileStreamHandler(stream: stream)
+        let key = ObjectIdentifier(handler)
+        activeLock.lock()
+        activeHandlers[key] = handler
+        activeLock.unlock()
+        handler.start(key: key)
+    }
+
+    private init(stream: MacP2pMuxStream) {
+        self.stream = stream
+    }
+
+    private func start(key: ObjectIdentifier) {
+        stream.onData = { [weak self] data in
+            self?.queue.async { self?.handleBytes(data) }
+        }
+        stream.onClosed = { [weak self] in
+            self?.queue.async {
+                self?.cleanup()
+                Self.activeLock.lock()
+                Self.activeHandlers.removeValue(forKey: key)
+                Self.activeLock.unlock()
+            }
+        }
+    }
+
+    private func cleanup() {
+        closed = true
+        if let fh = uploadHandle {
+            try? fh.close()
+            uploadHandle = nil
+        }
+        uploadMode = false
+    }
+
+    private func sendFrame(type: UInt8, payload: Data) {
+        guard !closed else { return }
+        var frame = Data(capacity: 5 + payload.count)
+        frame.append(type)
+        var lenBE = UInt32(payload.count).bigEndian
+        withUnsafeBytes(of: &lenBE) { frame.append(contentsOf: $0) }
+        frame.append(payload)
+        stream.send(frame)
+    }
+
+    private func sendJson(_ dict: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: dict) else { return }
+        sendFrame(type: Self.frameJson, payload: data)
+    }
+
+    private func sendEof(ok: Bool, error: String? = nil) {
+        var payload = Data([ok ? 1 : 0])
+        if let err = error, let ed = err.data(using: .utf8) { payload.append(ed) }
+        sendFrame(type: Self.frameEof, payload: payload)
+    }
+
+    private func handleBytes(_ data: Data) {
+        guard !closed else { return }
+        buffer.append(data)
+        while buffer.count >= 5 {
+            let ftype = buffer[buffer.startIndex]
+            let b1 = UInt32(buffer[buffer.startIndex + 1])
+            let b2 = UInt32(buffer[buffer.startIndex + 2])
+            let b3 = UInt32(buffer[buffer.startIndex + 3])
+            let b4 = UInt32(buffer[buffer.startIndex + 4])
+            let len = Int((b1 << 24) | (b2 << 16) | (b3 << 8) | b4)
+            if len < 0 || len > Self.maxFrameBytes {
+                buffer.removeAll()
+                stream.closeGracefully()
+                return
+            }
+            if buffer.count < 5 + len { break }
+            let payload = len > 0 ? buffer.subdata(in: 5..<(5 + len)) : Data()
+            buffer.removeSubrange(0..<(5 + len))
+
+            if uploadMode {
+                handleUploadFrame(type: ftype, payload: payload)
+            } else if ftype == Self.frameJson {
+                handleRpc(payload)
+            }
+        }
+    }
+
+    private func handleUploadFrame(type: UInt8, payload: Data) {
+        if type == Self.frameRawChunk {
+            if let fh = uploadHandle, !payload.isEmpty {
+                do {
+                    try fh.write(contentsOf: payload)
+                } catch {
+                    try? fh.close()
+                    uploadHandle = nil
+                    uploadMode = false
+                    sendEof(ok: false, error: error.localizedDescription)
+                    stream.closeGracefully()
+                }
+            }
+        } else if type == Self.frameEof {
+            let ok = payload.first.map { $0 != 0 } ?? false
+            if let fh = uploadHandle {
+                try? fh.synchronize()
+                try? fh.close()
+                uploadHandle = nil
+            }
+            uploadMode = false
+            sendEof(ok: ok, error: ok ? nil : "客户端中止上传。")
+            stream.closeGracefully()
+        }
+    }
+
+    private func normalizePosix(_ raw: String?) -> String {
+        let s = (raw ?? "/").replacingOccurrences(of: "\\", with: "/")
+        let standardized = (s as NSString).standardizingPath
+        return standardized.hasPrefix("/") ? standardized : ("/" + standardized)
+    }
+
+    private func errorResp(_ id: Int, code: String, msg: String) -> [String: Any] {
+        ["id": id, "ok": false, "errorCode": code, "error": msg]
+    }
+
+    private func classifyError(_ err: Error) -> String {
+        let ns = err as NSError
+        if ns.domain == NSCocoaErrorDomain {
+            switch ns.code {
+            case NSFileNoSuchFileError, NSFileReadNoSuchFileError: return "NotFound"
+            case NSFileReadNoPermissionError, NSFileWriteNoPermissionError: return "AccessDenied"
+            case NSFileWriteFileExistsError: return "AlreadyExists"
+            case NSFileWriteOutOfSpaceError: return "DiskFull"
+            default: break
+            }
+        }
+        return "Unknown"
+    }
+
+    private func handleRpc(_ payload: Data) {
+        guard let obj = try? JSONSerialization.jsonObject(with: payload) as? [String: Any],
+              let op = obj["op"] as? String else { return }
+        let id = (obj["id"] as? NSNumber)?.intValue ?? 0
+        let path = normalizePosix(obj["path"] as? String)
+        let fm = FileManager.default
+
+        switch op {
+        case "hello":
+            let home = NSHomeDirectory()
+            sendJson([
+                "id": id,
+                "ok": true,
+                "initialPath": fm.fileExists(atPath: home) ? home : "/",
+                "platform": "macos",
+            ])
+
+        case "list":
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else {
+                sendJson(errorResp(id, code: "NotFound", msg: "远端目录不存在。"))
+                return
+            }
+            do {
+                let names = try fm.contentsOfDirectory(atPath: path)
+                var entries: [[String: Any]] = []
+                entries.reserveCapacity(names.count)
+                for name in names {
+                    let full = path == "/" ? "/\(name)" : "\(path)/\(name)"
+                    guard let attrs = try? fm.attributesOfItem(atPath: full) else { continue }
+                    let fileType = attrs[.type] as? FileAttributeType
+                    let isLink = (fileType == .typeSymbolicLink)
+                    var entryIsDir = (fileType == .typeDirectory)
+                    if isLink {
+                        var targetDir: ObjCBool = false
+                        if fm.fileExists(atPath: full, isDirectory: &targetDir) {
+                            entryIsDir = targetDir.boolValue
+                        }
+                    }
+                    let size = entryIsDir ? 0 : ((attrs[.size] as? NSNumber)?.int64Value ?? 0)
+                    let mtimeMs = Int64(((attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0) * 1000.0)
+                    entries.append([
+                        "name": name,
+                        "fullPath": full,
+                        "isDir": entryIsDir,
+                        "isLink": isLink,
+                        "size": size,
+                        "modifiedUnixMs": mtimeMs,
+                    ])
+                }
+                sendJson(["id": id, "ok": true, "entries": entries])
+            } catch {
+                sendJson(errorResp(id, code: classifyError(error), msg: error.localizedDescription))
+            }
+
+        case "stat":
+            if let attrs = try? fm.attributesOfItem(atPath: path) {
+                let fileType = attrs[.type] as? FileAttributeType
+                let isLink = (fileType == .typeSymbolicLink)
+                var entryIsDir = (fileType == .typeDirectory)
+                if isLink {
+                    var targetDir: ObjCBool = false
+                    if fm.fileExists(atPath: path, isDirectory: &targetDir) {
+                        entryIsDir = targetDir.boolValue
+                    }
+                }
+                let size = entryIsDir ? 0 : ((attrs[.size] as? NSNumber)?.int64Value ?? 0)
+                let mtimeMs = Int64(((attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0) * 1000.0)
+                let name = path == "/" ? "/" : (path as NSString).lastPathComponent
+                sendJson([
+                    "id": id,
+                    "ok": true,
+                    "entry": [
+                        "name": name,
+                        "fullPath": path,
+                        "isDir": entryIsDir,
+                        "isLink": isLink,
+                        "size": size,
+                        "modifiedUnixMs": mtimeMs,
+                    ],
+                ])
+            } else {
+                sendJson(["id": id, "ok": true])
+            }
+
+        case "mkdir":
+            do {
+                try fm.createDirectory(atPath: path, withIntermediateDirectories: true)
+                sendJson(["id": id, "ok": true])
+            } catch {
+                sendJson(errorResp(id, code: classifyError(error), msg: error.localizedDescription))
+            }
+
+        case "rename":
+            let newPath = normalizePosix(obj["newPath"] as? String)
+            let overwrite = (obj["overwrite"] as? Bool) ?? false
+            guard fm.fileExists(atPath: path) else {
+                sendJson(errorResp(id, code: "NotFound", msg: "源路径不存在。"))
+                return
+            }
+            if fm.fileExists(atPath: newPath) {
+                if !overwrite {
+                    sendJson(errorResp(id, code: "AlreadyExists", msg: "目标文件已存在。"))
+                    return
+                }
+                try? fm.removeItem(atPath: newPath)
+            }
+            do {
+                try fm.moveItem(atPath: path, toPath: newPath)
+                sendJson(["id": id, "ok": true])
+            } catch {
+                sendJson(errorResp(id, code: classifyError(error), msg: error.localizedDescription))
+            }
+
+        case "delete":
+            let isDir = (obj["isDir"] as? Bool) ?? false
+            guard fm.fileExists(atPath: path) else {
+                sendJson(["id": id, "ok": true])
+                return
+            }
+            if isDir {
+                if let items = try? fm.contentsOfDirectory(atPath: path), !items.isEmpty {
+                    sendJson(errorResp(id, code: "Unknown", msg: "目录非空，无法删除。"))
+                    return
+                }
+            }
+            do {
+                try fm.removeItem(atPath: path)
+                sendJson(["id": id, "ok": true])
+            } catch {
+                sendJson(errorResp(id, code: classifyError(error), msg: error.localizedDescription))
+            }
+
+        case "probe_partial":
+            guard let attrs = try? fm.attributesOfItem(atPath: path),
+                  let len = (attrs[.size] as? NSNumber)?.int64Value,
+                  let fh = FileHandle(forReadingAtPath: path) else {
+                sendJson(["id": id, "ok": true, "length": -1])
+                return
+            }
+            defer { try? fh.close() }
+            var tailHex = ""
+            if len > 0 {
+                let win = min(Int64(4096), len)
+                try? fh.seek(toOffset: UInt64(len - win))
+                let tailData = fh.readData(ofLength: Int(win))
+                if !tailData.isEmpty {
+                    let digest = SHA256.hash(data: tailData)
+                    tailHex = digest.map { String(format: "%02X", $0) }.joined()
+                }
+            }
+            sendJson(["id": id, "ok": true, "length": len, "tailSha256": tailHex])
+
+        case "download":
+            let reqOffset = max(Int64(0), (obj["offset"] as? NSNumber)?.int64Value ?? 0)
+            guard let attrs = try? fm.attributesOfItem(atPath: path),
+                  let totalLen = (attrs[.size] as? NSNumber)?.int64Value,
+                  let fh = FileHandle(forReadingAtPath: path) else {
+                sendJson(errorResp(id, code: "NotFound", msg: "远端文件不存在。"))
+                stream.closeGracefully()
+                return
+            }
+            let offset = min(reqOffset, totalLen)
+            sendJson(["id": id, "ok": true, "length": totalLen])
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                defer { try? fh.close() }
+                if offset > 0 {
+                    try? fh.seek(toOffset: UInt64(offset))
+                }
+                while let self = self, !self.closed {
+                    var eof = false
+                    autoreleasepool {
+                        let chunk = fh.readData(ofLength: Self.chunkBytes)
+                        if chunk.isEmpty {
+                            eof = true
+                            return
+                        }
+                        self.sendFrame(type: Self.frameRawChunk, payload: chunk)
+                    }
+                    if eof { break }
+                }
+                self?.sendEof(ok: true)
+                self?.stream.closeGracefully()
+            }
+
+        case "upload":
+            let reqOffset = max(Int64(0), (obj["offset"] as? NSNumber)?.int64Value ?? 0)
+            let parent = (path as NSString).deletingLastPathComponent
+            if !parent.isEmpty && !fm.fileExists(atPath: parent) {
+                try? fm.createDirectory(atPath: parent, withIntermediateDirectories: true)
+            }
+            var actualOffset: Int64 = 0
+            if reqOffset > 0, fm.fileExists(atPath: path),
+               let fh = FileHandle(forWritingAtPath: path) {
+                let existingLen = (try? fh.seekToEnd()) ?? 0
+                actualOffset = min(reqOffset, Int64(existingLen))
+                try? fh.truncate(atOffset: UInt64(actualOffset))
+                try? fh.seek(toOffset: UInt64(actualOffset))
+                uploadHandle = fh
+            } else {
+                guard fm.createFile(atPath: path, contents: nil),
+                      let fh = FileHandle(forWritingAtPath: path) else {
+                    sendJson(errorResp(id, code: "AccessDenied", msg: "无法创建目标文件。"))
+                    stream.closeGracefully()
+                    return
+                }
+                uploadHandle = fh
+            }
+            uploadMode = true
+            sendJson(["id": id, "ok": true, "length": actualOffset])
+
+        default:
+            sendJson(errorResp(id, code: "Unsupported", msg: "不支持的文件操作：\(op)"))
         }
     }
 }

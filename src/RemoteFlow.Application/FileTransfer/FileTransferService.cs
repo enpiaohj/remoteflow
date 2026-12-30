@@ -32,6 +32,7 @@ public sealed class FileTransferService : IAsyncDisposable
     private readonly IRemoteFileSystem _fileSystem;
     private readonly ILogger _logger;
     private readonly SemaphoreSlim _slots;
+    private readonly long _resumableThresholdBytes;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly object _gate = new();
     private readonly List<TransferJob> _jobs = [];
@@ -39,11 +40,13 @@ public sealed class FileTransferService : IAsyncDisposable
 
     private int _disposed;
 
-    public FileTransferService(IRemoteFileSystem fileSystem, ILogger logger, int maxConcurrency = 2)
+    /// <param name="resumableThresholdBytes">启用断点续传的最小文件阈值（默认 1 MB，仅当底层实现 <see cref="IResumableRemoteFileSystem"/> 时生效）。</param>
+    public FileTransferService(IRemoteFileSystem fileSystem, ILogger logger, int maxConcurrency = 2, long resumableThresholdBytes = 1024 * 1024)
     {
         _fileSystem = fileSystem;
         _logger = logger;
         _slots = new SemaphoreSlim(Math.Max(1, maxConcurrency));
+        _resumableThresholdBytes = Math.Max(1, resumableThresholdBytes);
     }
 
     /// <summary>当前队列（含已结束、尚未清除的项）的快照。</summary>
@@ -98,6 +101,7 @@ public sealed class FileTransferService : IAsyncDisposable
             }
 
             var job = new TransferJob(TransferDirection.Upload, name, path, remoteDir, isDirectory);
+            job.RetryAction = () => RetryCore(job, () => new ConflictScope(resolver), (s, ct) => RunUploadAsync(job, s, ct));
             created.Add(job);
             Start(job, scope, ct => RunUploadAsync(job, scope, ct));
         }
@@ -118,6 +122,7 @@ public sealed class FileTransferService : IAsyncDisposable
         foreach (var entry in entries.DistinctBy(e => e.FullPath))
         {
             var job = new TransferJob(TransferDirection.Download, entry.Name, entry.FullPath, localDir, entry.IsDirectory);
+            job.RetryAction = () => RetryCore(job, () => new ConflictScope(resolver), (s, ct) => RunDownloadAsync(job, entry, s, ct));
             created.Add(job);
             Start(job, scope, ct => RunDownloadAsync(job, entry, scope, ct));
         }
@@ -135,6 +140,48 @@ public sealed class FileTransferService : IAsyncDisposable
         catch (ObjectDisposedException)
         {
             // 任务恰好已结束并释放了自己的 CTS：无需取消。
+        }
+    }
+
+    /// <summary>重试失败或已取消的传输项（若底层支持断点续传且保留了 .rfresume 临时文件，将自动从断点继续）。</summary>
+    public bool Retry(TransferJob job)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || !job.CanRetry) return false;
+        job.RetryAction?.Invoke();
+        return true;
+    }
+
+    private void RetryCore(TransferJob job, Func<ConflictScope> scopeFactory, Func<ConflictScope, CancellationToken, Task> work)
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        job.ResetForRetry();
+        var scope = scopeFactory();
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        job.Cts = cts;
+        var task = Task.Run(async () =>
+        {
+            try
+            {
+                await _slots.WaitAsync(cts.Token).ConfigureAwait(false);
+                try { await work(scope, cts.Token).ConfigureAwait(false); }
+                finally { _slots.Release(); }
+            }
+            catch (OperationCanceledException) when (cts.IsCancellationRequested)
+            {
+                job.SetStatus(TransferStatus.Cancelled);
+            }
+            catch (Exception ex)
+            {
+                Fail(job, ex);
+            }
+            finally
+            {
+                cts.Dispose();
+            }
+        });
+        lock (_gate)
+        {
+            _running.Add(task);
         }
     }
 
@@ -432,12 +479,21 @@ public sealed class FileTransferService : IAsyncDisposable
             }
         }
 
-        var temp = RemotePath.Combine(remoteDir, TempName($".{name}"));
+        var resumable = _fileSystem as IResumableRemoteFileSystem;
+        var useResume = resumable is not null && size >= _resumableThresholdBytes;
+        var temp = useResume
+            ? RemotePath.Combine(remoteDir, $".{name}.rfresume")
+            : RemotePath.Combine(remoteDir, TempName($".{name}"));
+
         long reported = 0;
         var progress = new InlineProgress(total =>
         {
-            job.AddBytes(total - reported);
-            reported = total;
+            var delta = total - reported;
+            if (delta > 0)
+            {
+                job.AddBytes(delta);
+                reported = total;
+            }
         });
 
         var completed = false;
@@ -447,7 +503,28 @@ public sealed class FileTransferService : IAsyncDisposable
                 localFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
                 StreamBufferSize, FileOptions.Asynchronous | FileOptions.SequentialScan))
             {
-                await _fileSystem.UploadAsync(stream, temp, progress, ct).ConfigureAwait(false);
+                long resumeOffset = 0;
+                if (useResume)
+                {
+                    var probe = await resumable!.ProbePartialAsync(temp, ct).ConfigureAwait(false);
+                    if (probe is not null && probe.Length > 0 && probe.Length < size)
+                    {
+                        var localTail = P2pFileProtocol.ComputeTailSha256(stream, probe.Length);
+                        if (!string.IsNullOrEmpty(localTail)
+                            && string.Equals(localTail, probe.TailSha256, StringComparison.OrdinalIgnoreCase))
+                        {
+                            resumeOffset = probe.Length;
+                            reported = resumeOffset;
+                            job.NoteResumedBytes(resumeOffset);
+                            job.AddBytes(resumeOffset, countTowardsSpeed: false);
+                        }
+                    }
+                    await resumable.UploadFromOffsetAsync(stream, temp, resumeOffset, progress, ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    await _fileSystem.UploadAsync(stream, temp, progress, ct).ConfigureAwait(false);
+                }
             }
 
             await _fileSystem.RenameAsync(temp, target, overwrite, ct).ConfigureAwait(false);
@@ -455,7 +532,8 @@ public sealed class FileTransferService : IAsyncDisposable
         }
         finally
         {
-            if (!completed)
+            // 非续传通道或尚未传出任何字节时清理临时文件；断点续传中途失败/取消时保留 .rfresume 供重试续传。
+            if (!completed && (!useResume || reported <= 0))
             {
                 await TryDeleteRemoteAsync(temp).ConfigureAwait(false);
             }
@@ -651,33 +729,85 @@ public sealed class FileTransferService : IAsyncDisposable
             }
         }
 
-        var temp = LocalNameSanitizer.ResolveUnder(localDir, TempName(name));
+        var resumable = _fileSystem as IResumableRemoteFileSystem;
+        var useResume = resumable is not null && entry.Size >= _resumableThresholdBytes;
+        var temp = useResume
+            ? LocalNameSanitizer.ResolveUnder(localDir, $".{name}.rfresume")
+            : LocalNameSanitizer.ResolveUnder(localDir, TempName(name));
+        var metaPath = temp + ".rfmeta";
+        var expectedMeta = $"{entry.Size}|{entry.Modified?.ToUnixTimeMilliseconds() ?? 0}";
+
         long reported = 0;
         var progress = new InlineProgress(total =>
         {
-            job.AddBytes(total - reported);
-            reported = total;
+            var delta = total - reported;
+            if (delta > 0)
+            {
+                job.AddBytes(delta);
+                reported = total;
+            }
         });
 
         var completed = false;
         try
         {
-            await using (var stream = new FileStream(
-                temp, FileMode.CreateNew, FileAccess.Write, FileShare.None,
-                StreamBufferSize, FileOptions.Asynchronous | FileOptions.SequentialScan))
+            long resumeOffset = 0;
+            if (useResume && File.Exists(temp) && File.Exists(metaPath))
             {
-                await _fileSystem.DownloadAsync(entry.FullPath, stream, progress, ct).ConfigureAwait(false);
-                await stream.FlushAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    var savedMeta = await File.ReadAllTextAsync(metaPath, ct).ConfigureAwait(false);
+                    var partialLen = new FileInfo(temp).Length;
+                    if (string.Equals(savedMeta.Trim(), expectedMeta, StringComparison.Ordinal)
+                        && partialLen > 0 && partialLen < entry.Size)
+                    {
+                        resumeOffset = partialLen;
+                        reported = resumeOffset;
+                        job.NoteResumedBytes(resumeOffset);
+                        job.AddBytes(resumeOffset, countTowardsSpeed: false);
+                    }
+                }
+                catch { resumeOffset = 0; }
+            }
+
+            if (useResume)
+            {
+                try { await File.WriteAllTextAsync(metaPath, expectedMeta, ct).ConfigureAwait(false); } catch { }
+                var mode = resumeOffset > 0 ? FileMode.Open : FileMode.Create;
+                await using (var stream = new FileStream(
+                    temp, mode, FileAccess.Write, FileShare.None,
+                    StreamBufferSize, FileOptions.Asynchronous | FileOptions.SequentialScan))
+                {
+                    if (resumeOffset > 0)
+                    {
+                        stream.SetLength(resumeOffset);
+                        stream.Seek(resumeOffset, SeekOrigin.Begin);
+                    }
+                    await resumable!.DownloadFromOffsetAsync(entry.FullPath, resumeOffset, stream, progress, ct).ConfigureAwait(false);
+                    await stream.FlushAsync(ct).ConfigureAwait(false);
+                }
+            }
+            else
+            {
+                await using (var stream = new FileStream(
+                    temp, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                    StreamBufferSize, FileOptions.Asynchronous | FileOptions.SequentialScan))
+                {
+                    await _fileSystem.DownloadAsync(entry.FullPath, stream, progress, ct).ConfigureAwait(false);
+                    await stream.FlushAsync(ct).ConfigureAwait(false);
+                }
             }
 
             File.Move(temp, target, overwrite);
+            try { if (File.Exists(metaPath)) File.Delete(metaPath); } catch { }
             completed = true;
         }
         finally
         {
-            if (!completed)
+            if (!completed && (!useResume || reported <= 0))
             {
                 TryDeleteLocal(temp);
+                TryDeleteLocal(metaPath);
             }
         }
 

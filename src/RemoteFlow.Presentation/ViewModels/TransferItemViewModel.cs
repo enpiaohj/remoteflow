@@ -60,6 +60,10 @@ public sealed partial class TransferItemViewModel : ObservableObject, IDisposabl
     [NotifyCanExecuteChangedFor(nameof(CancelCommand))]
     private bool _canCancel;
 
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(RetryCommand))]
+    private bool _canRetry;
+
     /// <summary>状态图标资源键与颜色资源键：进行中显示方向图标，结束后显示结果图标。</summary>
     [ObservableProperty]
     private string _statusIconKey = "Ui.Pending";
@@ -69,6 +73,16 @@ public sealed partial class TransferItemViewModel : ObservableObject, IDisposabl
 
     [RelayCommand(CanExecute = nameof(CanCancel))]
     private void Cancel() => _service.Cancel(_job);
+
+    [RelayCommand(CanExecute = nameof(CanRetry))]
+    private void Retry()
+    {
+        if (_service.Retry(_job))
+        {
+            _finishedRaised = false;
+            Refresh();
+        }
+    }
 
     private void OnJobChanged(object? sender, EventArgs e)
     {
@@ -96,6 +110,7 @@ public sealed partial class TransferItemViewModel : ObservableObject, IDisposabl
         IsIndeterminate = status is TransferStatus.Queued or TransferStatus.Scanning
                           || (status == TransferStatus.Running && total <= 0 && _job.FilesTotal == 0);
         CanCancel = !_job.IsFinished;
+        CanRetry = _job.CanRetry;
         MessageText = _job.Message;
 
         (StatusText, StatusIconKey, StatusBrushKey) = status switch
@@ -154,6 +169,19 @@ public sealed partial class TransferItemViewModel : ObservableObject, IDisposabl
                 var text = total > 0
                     ? $"{ByteSizeFormatter.Format(done)} / {ByteSizeFormatter.Format(total)}"
                     : ByteSizeFormatter.Format(done);
+                var speed = _job.BytesPerSecond;
+                if (speed >= 1024)
+                {
+                    text += $" · {ByteSizeFormatter.Format((long)speed)}/s";
+                    if (_job.EstimatedRemainingSeconds is { } etaSec and > 0.5 and < 86400)
+                    {
+                        text += $" · 剩余 {FormatEta(etaSec)}";
+                    }
+                }
+                if (_job.ResumedFromBytes > 0)
+                {
+                    text += " · 断点续传";
+                }
                 if (_job.IsDirectory && _job.FilesTotal > 0)
                 {
                     text += $" · 第 {Math.Min(_job.FilesDone + 1, _job.FilesTotal)}/{_job.FilesTotal} 个文件";
@@ -165,6 +193,17 @@ public sealed partial class TransferItemViewModel : ObservableObject, IDisposabl
             default:
                 return string.Empty;
         }
+    }
+
+    private static string FormatEta(double seconds)
+    {
+        if (seconds < 60) return $"{Math.Max(1, (int)Math.Ceiling(seconds))}秒";
+        var mins = (int)(seconds / 60);
+        var remSec = (int)(seconds % 60);
+        if (mins < 60) return remSec > 0 ? $"{mins}分{remSec}秒" : $"{mins}分";
+        var hrs = mins / 60;
+        var remMin = mins % 60;
+        return remMin > 0 ? $"{hrs}小时{remMin}分" : $"{hrs}小时";
     }
 
     public void Dispose()

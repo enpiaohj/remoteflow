@@ -151,6 +151,9 @@ public sealed partial class SettingsPageViewModel
     private bool _p2pAllowWinStream = true;
 
     [ObservableProperty]
+    private bool _p2pAllowFileTransfer = true;
+
+    [ObservableProperty]
     private string _p2pCustomStunServers = string.Empty;
 
     [ObservableProperty]
@@ -196,6 +199,7 @@ public sealed partial class SettingsPageViewModel
             P2pAllowVnc = p.AllowVnc;
             P2pAllowMacStream = p.AllowMacStream;
             P2pAllowWinStream = p.AllowWinStream;
+            P2pAllowFileTransfer = p.AllowFileTransfer;
             P2pRunElevated = p.RunElevated;
             P2pCustomStunServers = p.CustomStunServers ?? string.Empty;
 
@@ -309,6 +313,7 @@ public sealed partial class SettingsPageViewModel
     partial void OnP2pAllowVncChanged(bool value) => PersistAndSyncP2pHost();
     partial void OnP2pAllowMacStreamChanged(bool value) => PersistAndSyncP2pHost();
     partial void OnP2pAllowWinStreamChanged(bool value) => PersistAndSyncP2pHost();
+    partial void OnP2pAllowFileTransferChanged(bool value) => PersistAndSyncP2pHost();
     partial void OnP2pRunElevatedChanged(bool value) => PersistAndSyncP2pHost();
     partial void OnP2pCustomStunServersChanged(string value) => PersistAndSyncP2pHost();
 
@@ -321,6 +326,7 @@ public sealed partial class SettingsPageViewModel
         _settings.P2p.AllowVnc = P2pAllowVnc;
         _settings.P2p.AllowMacStream = P2pAllowMacStream;
         _settings.P2p.AllowWinStream = P2pAllowWinStream;
+        _settings.P2p.AllowFileTransfer = P2pAllowFileTransfer;
         _settings.P2p.RunElevated = P2pRunElevated;
         _settings.P2p.CustomStunServers = (P2pCustomStunServers ?? string.Empty).Trim();
         Save();

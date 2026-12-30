@@ -113,7 +113,18 @@ public sealed class FileTransferPaneView : NSView
         });
 
         _vm.PropertyChanged += (_, _) => NSApplication.SharedApplication.BeginInvokeOnMainThread(SyncUi);
-        _vm.Transfers.CollectionChanged += (_, _) => NSApplication.SharedApplication.BeginInvokeOnMainThread(SyncUi);
+        _vm.Transfers.CollectionChanged += (_, e) =>
+        {
+            if (e.NewItems is not null)
+            {
+                foreach (var obj in e.NewItems)
+                {
+                    if (obj is TransferItemViewModel item)
+                        item.PropertyChanged += (_, _) => NSApplication.SharedApplication.BeginInvokeOnMainThread(SyncUi);
+                }
+            }
+            NSApplication.SharedApplication.BeginInvokeOnMainThread(SyncUi);
+        };
 
         _ = _vm.EnsureConnectedAsync();
     }
@@ -134,13 +145,27 @@ public sealed class FileTransferPaneView : NSView
     private void SyncUi()
     {
         _pathField.StringValue = _vm.CurrentPath ?? "/";
-        _statusLabel.StringValue = _vm.HasConnectionProblem
-            ? _vm.ErrorMessage
-            : _vm.IsConnecting
-                ? "正在连接 SFTP…"
-                : _vm.Transfers.Count > 0
-                    ? $"共 {_vm.Entries.Count} 项 · 传输队列 {_vm.Transfers.Count} 项"
-                    : $"共 {_vm.Entries.Count} 项";
+        var channelPrefix = string.IsNullOrWhiteSpace(_vm.ChannelText) ? string.Empty : $"[{_vm.ChannelText}] ";
+        if (_vm.HasConnectionProblem)
+        {
+            _statusLabel.StringValue = _vm.ErrorMessage;
+        }
+        else if (_vm.IsConnecting)
+        {
+            _statusLabel.StringValue = "正在建立加密文件传输通道…";
+        }
+        else if (_vm.Transfers.Count > 0)
+        {
+            var active = _vm.Transfers.FirstOrDefault(t => !t.IsFinished) ?? _vm.Transfers[^1];
+            var activeSummary = string.IsNullOrWhiteSpace(active.DetailText)
+                ? $"{active.Name}：{active.StatusText}"
+                : $"{active.Name}：{active.StatusText} · {active.DetailText}";
+            _statusLabel.StringValue = $"{channelPrefix}共 {_vm.Entries.Count} 项 · {activeSummary}";
+        }
+        else
+        {
+            _statusLabel.StringValue = $"{channelPrefix}共 {_vm.Entries.Count} 项";
+        }
         _table.ReloadData();
     }
 

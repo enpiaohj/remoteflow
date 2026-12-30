@@ -1481,6 +1481,8 @@
                                           Foreground="{DynamicResource Text.Primary}" Margin="0,0,20,6" />
                                 <CheckBox Content="标准 VNC（5900）" IsChecked="{Binding P2pAllowVnc, Mode=TwoWay}"
                                           Foreground="{DynamicResource Text.Primary}" Margin="0,0,20,6" />
+                                <CheckBox Content="独立文件传输（P2P 加密直传）" IsChecked="{Binding P2pAllowFileTransfer, Mode=TwoWay}"
+                                          Foreground="{DynamicResource Text.Primary}" Margin="0,0,20,6" />
                             </WrapPanel>
                             <Border Background="{DynamicResource Bg.Subtle}" CornerRadius="{StaticResource Radius.Small}"
                                     Padding="12,8" Margin="0,10,0,0"

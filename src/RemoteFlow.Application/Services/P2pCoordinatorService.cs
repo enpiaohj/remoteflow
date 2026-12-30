@@ -888,7 +888,35 @@ public sealed class P2pCoordinatorService(
             var sid = offerSignal.SessionId;
             HostSessionEntry? entry = null;
             P2pReliableMux mux;
-            if (string.Equals(reqService, P2pServiceWhitelist.WinStream, StringComparison.OrdinalIgnoreCase)
+            if (string.Equals(reqService, P2pServiceWhitelist.P2pFile, StringComparison.OrdinalIgnoreCase))
+            {
+                // 独立 P2P 加密文件传输通道：免开远程桌面画面 / 免 SSH / 免 SMB，零 GPU 开销。
+                var fileHost = new P2pFileHostHandler(logger);
+                var sessionCts = new CancellationTokenSource();
+                mux = new P2pReliableMux(
+                    link,
+                    isController: false,
+                    onIncomingStream: (_, service, stream) =>
+                    {
+                        if (!string.Equals(service, P2pServiceWhitelist.P2pFile, StringComparison.OrdinalIgnoreCase))
+                        {
+                            stream.Dispose();
+                            return Task.CompletedTask;
+                        }
+                        var _bg = Task.Run(() => fileHost.HandleStreamAsync(stream, sessionCts.Token));
+                        return Task.CompletedTask;
+                    },
+                    logger: logger,
+                    onClosed: () =>
+                    {
+                        try { sessionCts.Cancel(); } catch { }
+                        sessionCts.Dispose();
+                        if (_activeHostSessions.TryRemove(sid, out var closed))
+                            _ = Task.Run(async () => { try { await closed.CloseAsync().ConfigureAwait(false); } catch { } });
+                    });
+                entry = new HostSessionEntry(mux);
+            }
+            else if (string.Equals(reqService, P2pServiceWhitelist.WinStream, StringComparison.OrdinalIgnoreCase)
                 && winStreamHost is { IsSupported: true })
             {
                 // Windows 高速画面：视频/鼠标走原始加密 UDP 数据报；控制/输入走控制端打开的可靠控制流；大文件走独立二进制文件流。
@@ -896,6 +924,7 @@ public sealed class P2pCoordinatorService(
                 Stream? pendingControlStream = null;
                 Action<Stream>? fileStreamHandler = null;
                 Stream? pendingFileStream = null;
+                var p2pFileHost = settings.P2p.AllowFileTransfer ? new P2pFileHostHandler(logger) : null;
                 var controlGate = new object();
                 mux = new P2pReliableMux(
                     link,
@@ -922,6 +951,11 @@ public sealed class P2pCoordinatorService(
                                 if (handler is null) pendingFileStream = stream;
                             }
                             handler?.Invoke(stream);
+                            return Task.CompletedTask;
+                        }
+                        if (p2pFileHost is not null && string.Equals(service, P2pServiceWhitelist.P2pFile, StringComparison.OrdinalIgnoreCase))
+                        {
+                            var _bg = Task.Run(() => p2pFileHost.HandleStreamAsync(stream, CancellationToken.None));
                             return Task.CompletedTask;
                         }
                         return Task.CompletedTask;

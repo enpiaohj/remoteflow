@@ -320,11 +320,18 @@
                                             <Run Text="{Binding DetailText, Mode=OneWay, StringFormat=' · {0}'}" />
                                         </TextBlock>
                                     </StackPanel>
-                                    <Button Grid.Column="2" Style="{StaticResource FileTransfer.ToolButton}" Width="24" Height="24"
-                                            MinWidth="24" MinHeight="24" FontSize="10" VerticalAlignment="Top"
-                                            Content="{StaticResource Ui.Close}" ToolTip="取消"
-                                            Command="{Binding CancelCommand}"
-                                            Visibility="{Binding CanCancel, Converter={StaticResource BoolToVisibility}}" />
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Top">
+                                        <Button Style="{StaticResource FileTransfer.ToolButton}" Width="24" Height="24"
+                                                MinWidth="24" MinHeight="24" FontSize="11"
+                                                Content="↻" ToolTip="重试（支持断点续传）"
+                                                Command="{Binding RetryCommand}"
+                                                Visibility="{Binding CanRetry, Converter={StaticResource BoolToVisibility}}" />
+                                        <Button Style="{StaticResource FileTransfer.ToolButton}" Width="24" Height="24"
+                                                MinWidth="24" MinHeight="24" FontSize="10"
+                                                Content="{StaticResource Ui.Close}" ToolTip="取消"
+                                                Command="{Binding CancelCommand}"
+                                                Visibility="{Binding CanCancel, Converter={StaticResource BoolToVisibility}}" />
+                                    </StackPanel>
                                 </Grid>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>

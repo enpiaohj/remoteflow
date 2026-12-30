@@ -427,8 +427,9 @@ public sealed class AppDelegate : NSApplicationDelegate
         services.AddSingleton<IVmwareConnector, VmwareConnector>();
         services.AddSingleton<VmwareService>();
 
-        // 文件传输（SFTP）
+        // 文件传输（SFTP + 原生 P2P 独立文件通道）
         services.AddSingleton<IRemoteFileSystemFactory, SftpFileSystemFactory>();
+        services.AddSingleton<IRemoteFileSystemFactory, RemoteFlow.P2p.P2pFileSystemFactory>();
         services.AddSingleton<AppFileTransfer.IFileTransferConnector, AppFileTransfer.FileTransferConnector>();
 
         services.AddSingleton<DefaultGroupResolver>();

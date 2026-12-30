@@ -691,6 +691,7 @@ public partial class App : System.Windows.Application
         // ── 文件传输：按连接选通道，新增通道只需在此追加一个工厂 ───
         services.AddSingleton<IRemoteFileSystemFactory, SftpFileSystemFactory>();
         services.AddSingleton<IRemoteFileSystemFactory, SmbFileSystemFactory>();
+        services.AddSingleton<IRemoteFileSystemFactory, RemoteFlow.P2p.P2pFileSystemFactory>();
         services.AddSingleton<AppFileTransfer.IFileTransferConnector, AppFileTransfer.FileTransferConnector>();
 
         // ── UI 服务 ───────────────────────────────────────────────

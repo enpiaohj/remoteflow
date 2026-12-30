@@ -172,6 +172,9 @@ public sealed class P2pSettings
     /// <summary>被控模式服务白名单：允许通过 Windows 高速画面（DXGI 硬编 + 游戏鼠标模式）直连本机。</summary>
     public bool AllowWinStream { get; set; } = true;
 
+    /// <summary>被控模式服务白名单：允许经独立 P2P 加密通道浏览与传输本机文件（免开画面 / 免 SSH）。</summary>
+    public bool AllowFileTransfer { get; set; } = true;
+
     /// <summary>可选自定义 STUN 服务器列表（逗号或分号分隔，形如 host:port；留空使用内置多路 STUN）。</summary>
     public string CustomStunServers { get; set; } = string.Empty;
 
@@ -195,6 +198,7 @@ public sealed class P2pSettings
         if (AllowSsh) list.Add(P2pServiceWhitelist.Ssh);
         if (AllowVnc) list.Add(P2pServiceWhitelist.Vnc);
         if (isMacOs && AllowMacStream) list.Add(P2pServiceWhitelist.MacStream);
+        if (AllowFileTransfer) list.Add(P2pServiceWhitelist.P2pFile);
         return list;
     }
 
@@ -206,6 +210,7 @@ public sealed class P2pSettings
         AllowVnc = AllowVnc,
         AllowMacStream = AllowMacStream,
         AllowWinStream = AllowWinStream,
+        AllowFileTransfer = AllowFileTransfer,
         CustomStunServers = CustomStunServers,
         RunElevated = RunElevated,
         Relay = (Relay ?? new P2pRelayConfig()).Clone(),

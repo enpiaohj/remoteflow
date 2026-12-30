@@ -81,6 +81,10 @@ public sealed class TransferJob
 
     private long _bytesDone;
     private long _bytesTotal;
+    private long _resumedFromBytes;
+    private double _bytesPerSecond;
+    private long _speedWindowBytes;
+    private long _speedWindowStartTicks = Stopwatch.GetTimestamp();
     private int _filesDone;
     private int _filesTotal;
     private int _skippedCount;
@@ -122,6 +126,31 @@ public sealed class TransferJob
 
     /// <summary>总字节数；文件夹在扫描完成前为 0（此时 <see cref="Status"/> 为 <see cref="TransferStatus.Scanning"/>）。</summary>
     public long BytesTotal => Volatile.Read(ref _bytesTotal);
+
+    /// <summary>本次任务通过断点续传跳过的已落盘字节数（&gt;0 时界面提示已续传）。</summary>
+    public long ResumedFromBytes => Volatile.Read(ref _resumedFromBytes);
+
+    /// <summary>实时吞吐速率（字节/秒，指数平滑）。</summary>
+    public double BytesPerSecond
+    {
+        get { lock (_gate) { return _bytesPerSecond; } }
+    }
+
+    /// <summary>预计剩余秒数（未知时返回 null）。</summary>
+    public double? EstimatedRemainingSeconds
+    {
+        get
+        {
+            var speed = BytesPerSecond;
+            var remaining = BytesTotal - BytesDone;
+            if (speed < 1024 || remaining <= 0) return null;
+            return remaining / speed;
+        }
+    }
+
+    public bool CanRetry => Status is TransferStatus.Failed or TransferStatus.Cancelled && RetryAction is not null;
+
+    internal Action? RetryAction { get; set; }
 
     public int FilesDone => Volatile.Read(ref _filesDone);
 
@@ -172,10 +201,38 @@ public sealed class TransferJob
             {
                 FinishedAt = DateTimeOffset.Now;
                 _currentFile = string.Empty;
+                _bytesPerSecond = 0;
             }
         }
 
         RaiseChanged(force: true);
+    }
+
+    internal void ResetForRetry()
+    {
+        lock (_gate)
+        {
+            Volatile.Write(ref _bytesDone, 0);
+            Volatile.Write(ref _resumedFromBytes, 0);
+            Volatile.Write(ref _filesDone, 0);
+            Volatile.Write(ref _skippedCount, 0);
+            Volatile.Write(ref _failedCount, 0);
+            _bytesPerSecond = 0;
+            _speedWindowBytes = 0;
+            _speedWindowStartTicks = Stopwatch.GetTimestamp();
+            _currentFile = string.Empty;
+            _message = string.Empty;
+            StartedAt = null;
+            FinishedAt = null;
+            _status = TransferStatus.Queued;
+        }
+        RaiseChanged(force: true);
+    }
+
+    internal void NoteResumedBytes(long offset)
+    {
+        if (offset > 0)
+            Interlocked.Add(ref _resumedFromBytes, offset);
     }
 
     internal void SetMessage(string message)
@@ -205,11 +262,26 @@ public sealed class TransferJob
         RaiseChanged(force: false);
     }
 
-    internal void AddBytes(long delta)
+    internal void AddBytes(long delta, bool countTowardsSpeed = true)
     {
         if (delta != 0)
         {
             Interlocked.Add(ref _bytesDone, delta);
+            if (countTowardsSpeed && delta > 0)
+            {
+                lock (_gate)
+                {
+                    _speedWindowBytes += delta;
+                    var elapsedSec = Stopwatch.GetElapsedTime(_speedWindowStartTicks).TotalSeconds;
+                    if (elapsedSec >= 0.45)
+                    {
+                        var instant = _speedWindowBytes / elapsedSec;
+                        _bytesPerSecond = _bytesPerSecond <= 0 ? instant : (_bytesPerSecond * 0.65 + instant * 0.35);
+                        _speedWindowBytes = 0;
+                        _speedWindowStartTicks = Stopwatch.GetTimestamp();
+                    }
+                }
+            }
         }
 
         RaiseChanged(force: false);

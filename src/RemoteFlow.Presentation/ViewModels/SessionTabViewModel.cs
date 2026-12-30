@@ -268,11 +268,12 @@ public sealed partial class SessionTabViewModel : WorkspaceTabViewModel, IDispos
     public bool CanOpenFileTransferTab
         => _openFileTransferTab is not null
            && FileTransfer is null
-           && Profile.FileTransfer.ResolveChannel(Profile.Protocol) is not null;
+           && Profile.FileTransfer.ResolveChannel(Profile) is not null;
 
     /// <summary>入口按钮的提示：带上实际走的通道，并说明是新标签页。</summary>
-    public string FileTransferTabToolTip => Profile.FileTransfer.ResolveChannel(Profile.Protocol) switch
+    public string FileTransferTabToolTip => Profile.FileTransfer.ResolveChannel(Profile) switch
     {
+        FileTransferChannel.P2pFile => "独立文件传输（P2P 加密直传）· 在新标签页打开",
         FileTransferChannel.Smb => "文件传输（SMB 管理共享）· 在新标签页打开",
         FileTransferChannel.Sftp => "文件传输（SFTP）· 在新标签页打开",
         _ => "文件传输",

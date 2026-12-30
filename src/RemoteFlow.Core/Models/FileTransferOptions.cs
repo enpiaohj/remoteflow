@@ -13,7 +13,10 @@ public enum FileTransferChannel
     Sftp = 1,
 
     /// <summary>SMB 管理共享（<c>\\主机\C$</c> 等）。仅 Windows 版可用，固定 445 端口。</summary>
-    Smb = 2
+    Smb = 2,
+
+    /// <summary>原生 P2P 端到端加密独立文件通道（免 SSH/SMB/画面，跨 Windows/macOS 与 NAT，支持断点续传）。</summary>
+    P2pFile = 3
 }
 
 /// <summary>
@@ -52,6 +55,30 @@ public sealed class FileTransferOptions
         }
 
         return Channel == FileTransferChannel.Auto ? FileTransferChannel.Smb : Channel;
+    }
+
+    /// <summary>
+    /// 按完整连接配置解析文件传输通道：
+    /// 1) 若显式选择 <see cref="FileTransferChannel.P2pFile"/>，返回 P2P 独立文件通道；
+    /// 2) 若连接绑定了 P2P 目标设备（无论 RDP / VNC / MacStream / WinStream）且通道为 Auto，优先使用原生 P2P 独立文件通道（免配 SSH/SMB，不占远程桌面）；
+    /// 3) 其余沿用 <see cref="ResolveChannel(ProtocolType)"/> 经典规则。
+    /// </summary>
+    public FileTransferChannel? ResolveChannel(ConnectionProfile profile)
+    {
+        if (Channel == FileTransferChannel.P2pFile)
+            return FileTransferChannel.P2pFile;
+
+        if (profile.Network.P2pTargetDeviceId is not null)
+        {
+            // SSH 连接在显式指定 SFTP 时尊重用户配置；其余 P2P 托管连接默认直走原生 P2P 独立文件通道。
+            if (Channel == FileTransferChannel.Sftp)
+                return FileTransferChannel.Sftp;
+            if (Channel == FileTransferChannel.Smb && profile.Protocol != ProtocolType.Vnc)
+                return FileTransferChannel.Smb;
+            return FileTransferChannel.P2pFile;
+        }
+
+        return ResolveChannel(profile.Protocol);
     }
 
     /// <summary>字段均为值类型或不可变字符串，浅拷贝即完整拷贝。</summary>

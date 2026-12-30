@@ -83,6 +83,9 @@ public static class P2pServiceWhitelist
     /// <summary>MacStream P2P 独立二进制文件流服务名（专载剪贴板大文件与拖拽文件，物理隔离控制流消除队头阻塞与 Base64 膨胀）。</summary>
     public const string MacStreamFile = "macstream-file";
 
+    /// <summary>独立 P2P 加密文件传输通道服务名（不依赖远程桌面画面/SSH/SMB，支持双端浏览、完整目录传输与断点续传）。</summary>
+    public const string P2pFile = "p2p-file";
+
     /// <summary>解析允许的服务名到本机回环默认端口；未授权或未知服务返回 null。</summary>
     public static int? ResolveLocalPort(string service, IReadOnlyDictionary<string, int>? overrides = null)
     {

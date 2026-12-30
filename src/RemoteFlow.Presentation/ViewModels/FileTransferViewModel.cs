@@ -112,6 +112,7 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
 
     public string ChannelText => Channel switch
     {
+        FileTransferChannel.P2pFile => "P2P 加密直传",
         FileTransferChannel.Sftp => "SFTP",
         FileTransferChannel.Smb => "SMB 管理共享",
         _ => string.Empty

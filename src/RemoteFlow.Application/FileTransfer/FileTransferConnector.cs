@@ -56,13 +56,15 @@ public sealed class FileTransferConnector : IFileTransferConnector
 
     public FileTransferSupport GetSupport(ConnectionProfile profile)
     {
-        var channel = profile.FileTransfer.ResolveChannel(profile.Protocol);
+        var channel = profile.FileTransfer.ResolveChannel(profile);
         if (channel is null)
         {
-            return new FileTransferSupport(false, null, "VNC 协议本身不支持文件传输。");
+            return new FileTransferSupport(false, null, "VNC 协议本身不支持文件传输（绑定 P2P 托管设备后可使用 P2P 独立文件通道）。");
         }
 
-        if (profile.Network.JumpConnectionId is not null && channel.Value != FileTransferChannel.Sftp)
+        if (channel.Value != FileTransferChannel.P2pFile
+            && profile.Network.JumpConnectionId is not null
+            && channel.Value != FileTransferChannel.Sftp)
         {
             return new FileTransferSupport(false, channel, "经跳转主机的连接只支持 SFTP 文件传输，不支持 SMB。");
         }
@@ -87,6 +89,19 @@ public sealed class FileTransferConnector : IFileTransferConnector
                 support.Reason ?? ConnectionException.Describe(ConnectionErrorCode.ComponentUnavailable));
         }
 
+        var factory = _factories[support.Channel!.Value];
+
+        // 原生 P2P 独立文件通道走同账号端到端 Vault 认证，无需配置 SSH/SMB 凭据或跳转主机。
+        if (support.Channel == FileTransferChannel.P2pFile)
+        {
+            using var p2pPlaceholder = new ResolvedCredential { Type = default };
+            var p2pFs = await factory
+                .OpenAsync(new FileSystemOpenRequest(profile, p2pPlaceholder, _hostKeyPolicy, _authPrompt, Route: null), cancellationToken)
+                .ConfigureAwait(false);
+            _logger.LogInformation("已打开独立 P2P 文件传输通道（连接 {ConnectionId}）", profile.Id);
+            return p2pFs;
+        }
+
         if (profile.CredentialId is not { } credentialId)
         {
             throw new ConnectionException(
@@ -104,7 +119,6 @@ public sealed class FileTransferConnector : IFileTransferConnector
                 throw ConnectionException.FromCode(ConnectionErrorCode.CredentialSecretMissing);
             }
 
-            var factory = _factories[support.Channel!.Value];
             ISessionRoute? route = null;
             if (profile.Network.JumpConnectionId is not null)
             {
