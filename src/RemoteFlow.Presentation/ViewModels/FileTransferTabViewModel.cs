@@ -15,11 +15,13 @@ public sealed partial class FileTransferTabViewModel : WorkspaceTabViewModel, ID
         ConnectionProfile profile,
         FileTransferViewModel fileTransfer,
         Func<FileTransferTabViewModel, Task> closeCallback,
-        RemoteFlow.Presentation.Services.IDialogService? dialogs = null)
+        RemoteFlow.Presentation.Services.IDialogService? dialogs = null,
+        string? initialLocalDirectory = null,
+        Action<string>? onLocalDirectoryChanged = null)
     {
         Profile = profile;
         FileTransfer = fileTransfer;
-        LocalBrowser = new LocalFileBrowserViewModel(dialogs);
+        LocalBrowser = new LocalFileBrowserViewModel(dialogs, initialLocalDirectory, onLocalDirectoryChanged);
         _closeCallback = closeCallback;
         Title = $"传输 · {profile.Name}";
 

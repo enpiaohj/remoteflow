@@ -376,6 +376,16 @@ public sealed class AppSettings
     /// <summary>高速画面解码兼容模式（自动优先硬解 / 兼容模式禁用混合解码器 / 强制软件解码）。</summary>
     public StreamDecoderMode StreamDecoderMode { get; set; } = StreamDecoderMode.Auto;
 
+    // ── 文件传输位置记忆（仅本机持久，不参与云同步）────────────────────
+    /// <summary>最近一次文件传输使用的本机目录（新连接无专属记录时作为默认起点）。</summary>
+    public string LastFileTransferLocalDirectory { get; set; } = string.Empty;
+
+    /// <summary>按设备（P2P 设备 ID 或连接 Profile ID）记住的最后一次文件传输本机目录。</summary>
+    public Dictionary<string, string> FileTransferLastLocalDirectories { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>按设备记住的最后一次文件传输远端目录。</summary>
+    public Dictionary<string, string> FileTransferLastRemoteDirectories { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
     public AppSettings Clone()
     {
         var copy = (AppSettings)MemberwiseClone();
@@ -387,6 +397,8 @@ public sealed class AppSettings
         copy.FastStreamDeviceRefreshRates = new(FastStreamDeviceRefreshRates ?? new(), StringComparer.OrdinalIgnoreCase);
         copy.FastStreamDeviceSingleLayerModes = new(FastStreamDeviceSingleLayerModes ?? new(), StringComparer.OrdinalIgnoreCase);
         copy.FastStreamDeviceAdaptResolutionModes = new(FastStreamDeviceAdaptResolutionModes ?? new(), StringComparer.OrdinalIgnoreCase);
+        copy.FileTransferLastLocalDirectories = new(FileTransferLastLocalDirectories ?? new(), StringComparer.OrdinalIgnoreCase);
+        copy.FileTransferLastRemoteDirectories = new(FileTransferLastRemoteDirectories ?? new(), StringComparer.OrdinalIgnoreCase);
         copy.Acceleration = Acceleration.Clone();
         copy.P2p = (P2p ?? new P2p.P2pSettings()).Clone();
         return copy;

@@ -72,11 +72,16 @@ public sealed partial class LocalFileBrowserViewModel : ObservableObject
     public const string ComputerRootPath = "::computer::";
 
     private readonly IDialogService? _dialogs;
+    private readonly Action<string>? _onDirectoryChanged;
     private IReadOnlyList<LocalFileItemViewModel> _allEntries = [];
 
-    public LocalFileBrowserViewModel(IDialogService? dialogs = null, string? initialDirectory = null)
+    public LocalFileBrowserViewModel(
+        IDialogService? dialogs = null,
+        string? initialDirectory = null,
+        Action<string>? onDirectoryChanged = null)
     {
         _dialogs = dialogs;
+        _onDirectoryChanged = onDirectoryChanged;
         QuickPlaces = BuildQuickPlaces();
 
         var startDir = !string.IsNullOrWhiteSpace(initialDirectory) && Directory.Exists(initialDirectory)
@@ -202,6 +207,7 @@ public sealed partial class LocalFileBrowserViewModel : ObservableObject
                 ApplyFilterAndSort();
             }
 
+            _onDirectoryChanged?.Invoke(normalized);
             return true;
         }
         catch (Exception ex)

@@ -1455,6 +1455,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 probeTarget: _sessions.GetSessionProbeTarget(session.SessionId),
                 openPowerShell: _sessions.SupportsSessionKind(session.Profile, SessionKind.PowerShell) ? OpenPowerShellAsync : null,
                 enableRemoting: _remotingEnabler is null || kind != SessionKind.PowerShell ? null : EnableRemotingAsync);
+            if (tab.FileTransfer is { } sideTransfer)
+            {
+                ConfigureRememberedFileTransferPaths(session.Profile, sideTransfer);
+            }
 
             // 会话工具条里的「全屏」由主窗口层处理（隐藏导航/详情、窗口去边框铺满）；
             // 协议专属动作（缩放、Ctrl+Alt+Del 等）由各协议视图自己订阅处理。
@@ -1621,8 +1625,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             _ui,
             _loggerFactory?.CreateLogger<FileTransferViewModel>() ?? NullLogger<FileTransferViewModel>.Instance,
             $"文件传输 · {profile.Name}");
+        var rememberedLocal = ResolveRememberedFileTransferLocalDirectory(profile);
+        ConfigureRememberedFileTransferPaths(profile, viewModel);
 
-        var tab = new FileTransferTabViewModel(profile, viewModel, CloseFileTransferTabAsync, _dialogs);
+        var tab = new FileTransferTabViewModel(
+            profile,
+            viewModel,
+            CloseFileTransferTabAsync,
+            _dialogs,
+            initialLocalDirectory: rememberedLocal,
+            onLocalDirectoryChanged: dir => PersistFileTransferLocalDirectory(profile, dir));
         Tabs.Add(tab);
         SelectedTab = tab;
 
@@ -2372,6 +2384,102 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         => profile.Network.P2pTargetDeviceId is { } tid
             ? $"p2p:{tid:N}"
             : $"profile:{profile.Id:N}";
+
+    private string? ResolveRememberedFileTransferLocalDirectory(ConnectionProfile profile)
+    {
+        var key = ResolveFastStreamDeviceKey(profile);
+        if (_settings.FileTransferLastLocalDirectories is { } map
+            && map.TryGetValue(key, out var deviceLocal)
+            && !string.IsNullOrWhiteSpace(deviceLocal)
+            && System.IO.Directory.Exists(deviceLocal))
+        {
+            return deviceLocal;
+        }
+
+        if (!string.IsNullOrWhiteSpace(_settings.LastFileTransferLocalDirectory)
+            && System.IO.Directory.Exists(_settings.LastFileTransferLocalDirectory))
+        {
+            return _settings.LastFileTransferLocalDirectory;
+        }
+
+        return null;
+    }
+
+    private string? ResolveRememberedFileTransferRemoteDirectory(ConnectionProfile profile)
+    {
+        var key = ResolveFastStreamDeviceKey(profile);
+        if (_settings.FileTransferLastRemoteDirectories is { } map
+            && map.TryGetValue(key, out var remotePath)
+            && !string.IsNullOrWhiteSpace(remotePath))
+        {
+            return remotePath;
+        }
+
+        return null;
+    }
+
+    private void ConfigureRememberedFileTransferPaths(ConnectionProfile profile, FileTransferViewModel fileTransfer)
+    {
+        fileTransfer.ConfigureRememberedLocations(
+            ResolveRememberedFileTransferRemoteDirectory(profile),
+            ResolveRememberedFileTransferLocalDirectory(profile),
+            remoteDir => PersistFileTransferRemoteDirectory(profile, remoteDir),
+            localDir => PersistFileTransferLocalDirectory(profile, localDir));
+    }
+
+    private void PersistFileTransferLocalDirectory(ConnectionProfile profile, string localDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(localDirectory)
+            || localDirectory == LocalFileBrowserViewModel.ComputerRootPath
+            || !System.IO.Directory.Exists(localDirectory))
+        {
+            return;
+        }
+
+        var key = ResolveFastStreamDeviceKey(profile);
+        _settings.FileTransferLastLocalDirectories ??= new(StringComparer.OrdinalIgnoreCase);
+        var changed = false;
+        if (!_settings.FileTransferLastLocalDirectories.TryGetValue(key, out var prevDevice)
+            || !string.Equals(prevDevice, localDirectory, StringComparison.OrdinalIgnoreCase))
+        {
+            _settings.FileTransferLastLocalDirectories[key] = localDirectory;
+            changed = true;
+        }
+
+        if (!string.Equals(_settings.LastFileTransferLocalDirectory, localDirectory, StringComparison.OrdinalIgnoreCase))
+        {
+            _settings.LastFileTransferLocalDirectory = localDirectory;
+            changed = true;
+        }
+
+        if (changed && _settingsStore is not null)
+        {
+            _ = _settingsStore.SaveAsync(_settings);
+        }
+    }
+
+    private void PersistFileTransferRemoteDirectory(ConnectionProfile profile, string remoteDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(remoteDirectory))
+        {
+            return;
+        }
+
+        var normalized = Core.FileTransfer.RemotePath.Normalize(remoteDirectory);
+        var key = ResolveFastStreamDeviceKey(profile);
+        _settings.FileTransferLastRemoteDirectories ??= new(StringComparer.OrdinalIgnoreCase);
+        if (_settings.FileTransferLastRemoteDirectories.TryGetValue(key, out var prev)
+            && string.Equals(prev, normalized, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _settings.FileTransferLastRemoteDirectories[key] = normalized;
+        if (_settingsStore is not null)
+        {
+            _ = _settingsStore.SaveAsync(_settings);
+        }
+    }
 
     private void ApplyRememberedFastStreamQuality(ConnectionProfile profile, SessionKind kind)
     {

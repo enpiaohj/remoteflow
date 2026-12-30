@@ -277,6 +277,26 @@ public sealed class P2pFileTransferTests
             Assert.True(local.IsAtComputerRoot);
             Assert.NotEmpty(local.Entries);
             Assert.All(local.Entries, e => Assert.True(e.IsDrive));
+
+            // 记忆本地目录与导航回调
+            var recorded = new List<string>();
+            var subDir = Path.Combine(tempRoot, "AlphaFolder");
+            var tracked = new RemoteFlow.Presentation.ViewModels.LocalFileBrowserViewModel(
+                initialDirectory: tempRoot,
+                onDirectoryChanged: dir => recorded.Add(dir));
+            Assert.Equal(Path.GetFullPath(tempRoot), tracked.CurrentPath);
+            Assert.Contains(Path.GetFullPath(tempRoot), recorded);
+            Assert.True(tracked.Navigate(subDir));
+            Assert.Equal(Path.GetFullPath(subDir), recorded[^1]);
+
+            // AppSettings Clone 保留文件传输最后位置字典
+            var settings = new AppSettings { LastFileTransferLocalDirectory = subDir };
+            settings.FileTransferLastLocalDirectories["p2p:abc"] = subDir;
+            settings.FileTransferLastRemoteDirectories["p2p:abc"] = "/Users/demo/Downloads";
+            var cloned = settings.Clone();
+            Assert.Equal(subDir, cloned.LastFileTransferLocalDirectory);
+            Assert.Equal(subDir, cloned.FileTransferLastLocalDirectories["p2p:abc"]);
+            Assert.Equal("/Users/demo/Downloads", cloned.FileTransferLastRemoteDirectories["p2p:abc"]);
         }
         finally
         {

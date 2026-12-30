@@ -51,6 +51,9 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
     private int _listVersion;
     private string? _lastDownloadFolder;
     private string? _initialRemotePath;
+    private string? _preferredInitialRemotePath;
+    private Action<string>? _onRemoteDirectoryChanged;
+    private Action<string>? _onLocalDirectoryUsed;
     private IReadOnlyList<RemoteFileItemViewModel> _allEntries = [];
     private int _disposed;
 
@@ -73,6 +76,25 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
             OnPropertyChanged(nameof(HasFinishedTransfers));
             RefreshQueueSummary();
         };
+    }
+
+    /// <summary>配置上次记住的本地/远端传输目录及变更持久化回调（在首次连接前调用）。</summary>
+    public void ConfigureRememberedLocations(
+        string? preferredInitialRemotePath,
+        string? initialLocalDirectory,
+        Action<string>? onRemoteDirectoryChanged,
+        Action<string>? onLocalDirectoryUsed)
+    {
+        _preferredInitialRemotePath = string.IsNullOrWhiteSpace(preferredInitialRemotePath)
+            ? null
+            : RemotePath.Normalize(preferredInitialRemotePath);
+        if (!string.IsNullOrWhiteSpace(initialLocalDirectory))
+        {
+            _lastDownloadFolder = initialLocalDirectory;
+        }
+
+        _onRemoteDirectoryChanged = onRemoteDirectoryChanged;
+        _onLocalDirectoryUsed = onLocalDirectoryUsed;
     }
 
     /// <summary>某笔传输成功完成时触发（参数：方向、目标目录），供双栏视图自动刷新对应侧目录。</summary>
@@ -260,8 +282,15 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         State = FileTransferConnectionState.Connected;
         NotifyDerivedState();
 
-        // 初始目录打不开（如家目录被删）时退回根目录，别让用户面对一片空白。
-        if (!await NavigateAsync(fileSystem.InitialPath) && RemotePath.Normalize(fileSystem.InitialPath) != RemotePath.Root)
+        // 优先回到上次记住的远端目录；若该目录已不存在或打不开，静默回落到默认初始目录与根目录。
+        var navigated = false;
+        if (!string.IsNullOrWhiteSpace(_preferredInitialRemotePath))
+        {
+            navigated = await NavigateCoreAsync(_preferredInitialRemotePath, suppressErrorNotice: true);
+        }
+
+        if (!navigated && !await NavigateAsync(fileSystem.InitialPath)
+            && RemotePath.Normalize(fileSystem.InitialPath) != RemotePath.Root)
         {
             await NavigateAsync(RemotePath.Root);
         }
@@ -339,7 +368,9 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
     // ── 导航 ──────────────────────────────────────────────────────
 
     /// <summary>进入目录。失败时保持在原目录并给出提示；返回是否成功。</summary>
-    public async Task<bool> NavigateAsync(string path)
+    public Task<bool> NavigateAsync(string path) => NavigateCoreAsync(path, suppressErrorNotice: false);
+
+    private async Task<bool> NavigateCoreAsync(string path, bool suppressErrorNotice)
     {
         var fileSystem = _fileSystem;
         if (fileSystem is null || State != FileTransferConnectionState.Connected)
@@ -374,7 +405,11 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         }
         catch (Exception ex) when (version == _listVersion)
         {
-            HandleOperationError(ex, "无法打开该目录");
+            if (!suppressErrorNotice)
+            {
+                HandleOperationError(ex, "无法打开该目录");
+            }
+
             PathText = CurrentPath; // 路径框回退，不停留在打不开的路径上
             return false;
         }
@@ -403,6 +438,7 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         }
 
         NotifyDerivedState();
+        _onRemoteDirectoryChanged?.Invoke(path);
     }
 
     private void ApplyFilterAndSort()
@@ -554,8 +590,24 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
             return;
         }
 
+        var pathList = localPaths.Where(static p => !string.IsNullOrWhiteSpace(p)).ToList();
+        if (pathList.Count == 0)
+        {
+            return;
+        }
+
         NoticeMessage = string.Empty;
-        service.EnqueueUploads(localPaths, targetDir, ResolveConflictAsync);
+        _onRemoteDirectoryChanged?.Invoke(targetDir);
+        var sourceLocalDir = System.IO.Directory.Exists(pathList[0])
+            ? System.IO.Path.GetDirectoryName(pathList[0].TrimEnd('\\', '/')) ?? pathList[0]
+            : System.IO.Path.GetDirectoryName(pathList[0]);
+        if (!string.IsNullOrWhiteSpace(sourceLocalDir) && System.IO.Directory.Exists(sourceLocalDir))
+        {
+            _lastDownloadFolder = sourceLocalDir;
+            _onLocalDirectoryUsed?.Invoke(sourceLocalDir);
+        }
+
+        service.EnqueueUploads(pathList, targetDir, ResolveConflictAsync);
     }
 
     /// <summary>直接把当前选中的远端项目下载到指定本地目录（双栏一键下载/拖放下载，免弹选目录框）。</summary>
@@ -597,6 +649,8 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         }
 
         _lastDownloadFolder = localDirectory;
+        _onLocalDirectoryUsed?.Invoke(localDirectory);
+        _onRemoteDirectoryChanged?.Invoke(CurrentPath);
         NoticeMessage = string.Empty;
         service.EnqueueDownloads(entries, localDirectory, ResolveConflictAsync);
         return true;
@@ -630,6 +684,8 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         }
 
         _lastDownloadFolder = folder;
+        _onLocalDirectoryUsed?.Invoke(folder);
+        _onRemoteDirectoryChanged?.Invoke(CurrentPath);
         NoticeMessage = string.Empty;
         service.EnqueueDownloads(selected.Select(e => e.Entry), folder, ResolveConflictAsync);
     }

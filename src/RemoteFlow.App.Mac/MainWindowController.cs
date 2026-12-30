@@ -1224,6 +1224,51 @@ public sealed class MainWindowController : NSWindowController
             logger,
             $"文件传输 · {profile.Name}");
 
+        var appSettings = _services.GetRequiredService<AppSettings>();
+        var settingsStore = _services.GetService<RemoteFlow.Infrastructure.Settings.JsonSettingsStore>();
+        var deviceKey = profile.Network.P2pTargetDeviceId is { } tid ? $"p2p:{tid:N}" : $"profile:{profile.Id:N}";
+        appSettings.FileTransferLastRemoteDirectories ??= new(StringComparer.OrdinalIgnoreCase);
+        appSettings.FileTransferLastLocalDirectories ??= new(StringComparer.OrdinalIgnoreCase);
+        appSettings.FileTransferLastRemoteDirectories.TryGetValue(deviceKey, out var savedRemote);
+        appSettings.FileTransferLastLocalDirectories.TryGetValue(deviceKey, out var savedLocal);
+        if (string.IsNullOrWhiteSpace(savedLocal) || !System.IO.Directory.Exists(savedLocal))
+        {
+            savedLocal = System.IO.Directory.Exists(appSettings.LastFileTransferLocalDirectory)
+                ? appSettings.LastFileTransferLocalDirectory
+                : null;
+        }
+
+        ftVm.ConfigureRememberedLocations(
+            savedRemote,
+            savedLocal,
+            remoteDir =>
+            {
+                var norm = RemoteFlow.Core.FileTransfer.RemotePath.Normalize(remoteDir);
+                if (!appSettings.FileTransferLastRemoteDirectories.TryGetValue(deviceKey, out var prev)
+                    || !string.Equals(prev, norm, StringComparison.Ordinal))
+                {
+                    appSettings.FileTransferLastRemoteDirectories[deviceKey] = norm;
+                    if (settingsStore is not null) _ = settingsStore.SaveAsync(appSettings);
+                }
+            },
+            localDir =>
+            {
+                if (string.IsNullOrWhiteSpace(localDir) || !System.IO.Directory.Exists(localDir)) return;
+                var changed = false;
+                if (!appSettings.FileTransferLastLocalDirectories.TryGetValue(deviceKey, out var prev)
+                    || !string.Equals(prev, localDir, StringComparison.OrdinalIgnoreCase))
+                {
+                    appSettings.FileTransferLastLocalDirectories[deviceKey] = localDir;
+                    changed = true;
+                }
+                if (!string.Equals(appSettings.LastFileTransferLocalDirectory, localDir, StringComparison.OrdinalIgnoreCase))
+                {
+                    appSettings.LastFileTransferLocalDirectory = localDir;
+                    changed = true;
+                }
+                if (changed && settingsStore is not null) _ = settingsStore.SaveAsync(appSettings);
+            });
+
         var tabId = Guid.NewGuid();
         var view = new FileTransferPaneView(ftVm);
         _sessionViews[tabId] = view;
