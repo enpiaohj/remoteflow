@@ -1,0 +1,345 @@
+using System.Security.Cryptography;
+using System.Text;
+
+namespace RemoteFlow.Core.Sessions;
+
+/// <summary>
+/// 高速画面（WinStream / MacStream）共用的剪贴板文件分块接收器与发送器。
+/// 支持单次剪贴板最多 50 个常规文件、总计 2 GB，严格净化文件名（禁止路径穿越）并自动清理历史暂存批。
+/// </summary>
+public sealed class ClipboardFileBatchReceiver : IDisposable
+{
+    public const int MaxFilesPerBatch = 50;
+    public const long MaxBatchTotalBytes = 2L * 1024 * 1024 * 1024;
+    public const int ChunkBytes = 96 * 1024;
+
+    private readonly string _stagingRoot;
+    private readonly object _lock = new();
+    private readonly Dictionary<string, BatchState> _batches = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ActiveFile> _activeFiles = new(StringComparer.Ordinal);
+    private bool _cleanedOnce;
+    private bool _disposed;
+
+    private sealed class BatchState(string dirPath, int expectedCount)
+    {
+        public string DirPath { get; } = dirPath;
+        public int ExpectedCount { get; } = expectedCount;
+        public long TotalBytes { get; set; }
+        public List<string> CompletedPaths { get; } = new(expectedCount);
+    }
+
+    private sealed class ActiveFile(string batchId, string tempPath, string finalPath, FileStream stream)
+    {
+        public string BatchId { get; } = batchId;
+        public string TempPath { get; } = tempPath;
+        public string FinalPath { get; } = finalPath;
+        public FileStream Stream { get; } = stream;
+        public long WrittenBytes { get; set; }
+    }
+
+    public ClipboardFileBatchReceiver(string? stagingRoot = null)
+    {
+        _stagingRoot = string.IsNullOrWhiteSpace(stagingRoot)
+            ? Path.Combine(Path.GetTempPath(), "RemoteFlowClipboard")
+            : stagingRoot;
+    }
+
+    public bool Begin(string batchId, string fileId, string rawFileName, long expectedSize, int batchCount)
+    {
+        if (_disposed
+            || string.IsNullOrWhiteSpace(batchId) || batchId.Length > 64
+            || string.IsNullOrWhiteSpace(fileId) || fileId.Length > 64
+            || expectedSize < 0 || expectedSize > MaxBatchTotalBytes
+            || batchCount is < 1 or > MaxFilesPerBatch)
+        {
+            return false;
+        }
+
+        var safeName = SanitizeFileName(rawFileName);
+        if (string.IsNullOrEmpty(safeName)) return false;
+
+        lock (_lock)
+        {
+            if (!_cleanedOnce)
+            {
+                _cleanedOnce = true;
+                TryCleanupOldBatches();
+            }
+
+            if (!_batches.TryGetValue(batchId, out var batch))
+            {
+                if (_batches.Count >= 4) return false;
+                var safeBatch = SanitizeToken(batchId);
+                var batchDir = Path.Combine(_stagingRoot, safeBatch);
+                Directory.CreateDirectory(batchDir);
+                batch = new BatchState(batchDir, batchCount);
+                _batches[batchId] = batch;
+            }
+
+            if (batch.CompletedPaths.Count + 1 > batch.ExpectedCount) return false;
+            if (batch.TotalBytes + expectedSize > MaxBatchTotalBytes) return false;
+
+            var finalPath = ResolveUniquePath(batch.DirPath, safeName);
+            var tempPath = finalPath + ".rfpart";
+            try
+            {
+                var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 64 * 1024);
+                _activeFiles[fileId] = new ActiveFile(batchId, tempPath, finalPath, fs);
+                batch.TotalBytes += expectedSize;
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
+
+    public bool AppendChunk(string fileId, string base64Data)
+    {
+        if (_disposed || string.IsNullOrWhiteSpace(fileId) || string.IsNullOrEmpty(base64Data)) return false;
+        byte[] bytes;
+        try { bytes = Convert.FromBase64String(base64Data); }
+        catch { return false; }
+
+        lock (_lock)
+        {
+            if (!_activeFiles.TryGetValue(fileId, out var af)) return false;
+            if (af.WrittenBytes + bytes.Length > MaxBatchTotalBytes)
+            {
+                AbortFileLocked(fileId);
+                return false;
+            }
+            try
+            {
+                af.Stream.Write(bytes, 0, bytes.Length);
+                af.WrittenBytes += bytes.Length;
+                return true;
+            }
+            catch
+            {
+                AbortFileLocked(fileId);
+                return false;
+            }
+        }
+    }
+
+    /// <summary>完成单个文件；当该批次全部文件均已接收完毕时返回最终落盘路径列表，否则返回 null。</summary>
+    public IReadOnlyList<string>? End(string batchId, string fileId)
+    {
+        lock (_lock)
+        {
+            if (!_activeFiles.Remove(fileId, out var af)) return null;
+            try
+            {
+                af.Stream.Flush();
+                af.Stream.Dispose();
+                if (File.Exists(af.FinalPath)) File.Delete(af.FinalPath);
+                File.Move(af.TempPath, af.FinalPath);
+            }
+            catch
+            {
+                try { File.Delete(af.TempPath); } catch { }
+                return null;
+            }
+
+            var bid = string.IsNullOrWhiteSpace(batchId) ? af.BatchId : batchId;
+            if (!_batches.TryGetValue(bid, out var batch)) return null;
+            batch.CompletedPaths.Add(af.FinalPath);
+            if (batch.CompletedPaths.Count >= batch.ExpectedCount)
+            {
+                _batches.Remove(bid);
+                return batch.CompletedPaths.ToList();
+            }
+            return null;
+        }
+    }
+
+    private void AbortFileLocked(string fileId)
+    {
+        if (_activeFiles.Remove(fileId, out var af))
+        {
+            try { af.Stream.Dispose(); } catch { }
+            try { File.Delete(af.TempPath); } catch { }
+        }
+    }
+
+    private void TryCleanupOldBatches()
+    {
+        try
+        {
+            if (!Directory.Exists(_stagingRoot)) return;
+            var cutoff = DateTime.UtcNow.AddHours(-2);
+            foreach (var dir in Directory.EnumerateDirectories(_stagingRoot))
+            {
+                try
+                {
+                    if (Directory.GetLastWriteTimeUtc(dir) < cutoff)
+                        Directory.Delete(dir, recursive: true);
+                }
+                catch { }
+            }
+        }
+        catch { }
+    }
+
+    public static string SanitizeFileName(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+        var name = Path.GetFileName(raw.Replace('\\', '/').Trim());
+        if (string.IsNullOrWhiteSpace(name) || name is "." or "..") return string.Empty;
+        var invalid = Path.GetInvalidFileNameChars();
+        var sb = new StringBuilder(name.Length);
+        foreach (var ch in name)
+        {
+            if (!char.IsControl(ch) && Array.IndexOf(invalid, ch) < 0)
+                sb.Append(ch);
+        }
+        var clean = sb.ToString().Trim().TrimEnd('.');
+        return clean.Length > 180 ? clean[..180] : clean;
+    }
+
+    private static string SanitizeToken(string raw)
+    {
+        var sb = new StringBuilder(raw.Length);
+        foreach (var ch in raw)
+        {
+            if (char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_') sb.Append(ch);
+        }
+        return sb.Length > 0 ? sb.ToString() : Guid.NewGuid().ToString("N")[..12];
+    }
+
+    private static string ResolveUniquePath(string dir, string fileName)
+    {
+        var candidate = Path.Combine(dir, fileName);
+        if (!File.Exists(candidate)) return candidate;
+        var stem = Path.GetFileNameWithoutExtension(fileName);
+        var ext = Path.GetExtension(fileName);
+        for (int i = 1; i <= 999; i++)
+        {
+            var next = Path.Combine(dir, $"{stem} ({i}){ext}");
+            if (!File.Exists(next)) return next;
+        }
+        return Path.Combine(dir, $"{stem}-{Guid.NewGuid().ToString("N")[..6]}{ext}");
+    }
+
+    public void Dispose()
+    {
+        lock (_lock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            foreach (var af in _activeFiles.Values)
+            {
+                try { af.Stream.Dispose(); } catch { }
+                try { File.Delete(af.TempPath); } catch { }
+            }
+            _activeFiles.Clear();
+            _batches.Clear();
+        }
+    }
+}
+
+public static class ClipboardFileSender
+{
+    public static List<FileInfo> FilterRegularFiles(IEnumerable<string> paths)
+    {
+        var list = new List<FileInfo>();
+        long total = 0;
+        foreach (var raw in paths)
+        {
+            if (list.Count >= ClipboardFileBatchReceiver.MaxFilesPerBatch) break;
+            if (string.IsNullOrWhiteSpace(raw) || Directory.Exists(raw) || !File.Exists(raw)) continue;
+            try
+            {
+                var fi = new FileInfo(raw);
+                if (fi.Length < 0 || total + fi.Length > ClipboardFileBatchReceiver.MaxBatchTotalBytes) continue;
+                total += fi.Length;
+                list.Add(fi);
+            }
+            catch { }
+        }
+        return list;
+    }
+
+    public static string ComputeFilesDigest(IReadOnlyList<FileInfo> files)
+    {
+        var sb = new StringBuilder();
+        foreach (var f in files)
+        {
+            sb.Append(f.Name).Append('|').Append(f.Length).Append('|').Append(f.LastWriteTimeUtc.Ticks).Append('\n');
+        }
+        return "F:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString())));
+    }
+
+    public static async Task SendFilesAsync(
+        IReadOnlyList<string> rawPaths,
+        Func<object, CancellationToken, Task> sendJsonAsync,
+        Action<string>? onProgress = null,
+        CancellationToken ct = default)
+    {
+        var files = FilterRegularFiles(rawPaths);
+        if (files.Count == 0) return;
+
+        var batchId = Guid.NewGuid().ToString("N")[..12];
+        var buf = new byte[ClipboardFileBatchReceiver.ChunkBytes];
+
+        for (int i = 0; i < files.Count; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var info = files[i];
+            var fileId = $"{batchId}-{i}";
+            if (files.Count == 1)
+                onProgress?.Invoke($"正在同步剪贴板文件：{info.Name}…");
+            else
+                onProgress?.Invoke($"正在同步剪贴板文件（{i + 1}/{files.Count}）：{info.Name}…");
+
+            await sendJsonAsync(new
+            {
+                t = "clip_file_begin",
+                batch = batchId,
+                id = fileId,
+                name = info.Name,
+                size = info.Length,
+                index = i,
+                count = files.Count,
+            }, ct).ConfigureAwait(false);
+
+            await using var fs = new FileStream(info.FullName, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024, useAsync: true);
+            long sent = 0;
+            var lastPct = -1;
+            while (!ct.IsCancellationRequested)
+            {
+                var n = await fs.ReadAsync(buf.AsMemory(), ct).ConfigureAwait(false);
+                if (n <= 0) break;
+                await sendJsonAsync(new
+                {
+                    t = "clip_file_chunk",
+                    id = fileId,
+                    d = Convert.ToBase64String(buf, 0, n),
+                }, ct).ConfigureAwait(false);
+                sent += n;
+                if (info.Length >= 2 * 1024 * 1024)
+                {
+                    var pct = (int)(sent * 100 / Math.Max(1, info.Length));
+                    if (pct >= lastPct + 15)
+                    {
+                        lastPct = pct;
+                        onProgress?.Invoke($"正在同步剪贴板文件“{info.Name}”：{pct}%");
+                    }
+                }
+            }
+
+            await sendJsonAsync(new
+            {
+                t = "clip_file_end",
+                batch = batchId,
+                id = fileId,
+            }, ct).ConfigureAwait(false);
+        }
+
+        onProgress?.Invoke(files.Count == 1
+            ? $"已将“{files[0].Name}”同步到远端剪贴板，可直接粘贴。"
+            : $"已将 {files.Count} 个文件同步到远端剪贴板，可直接粘贴。");
+    }
+}

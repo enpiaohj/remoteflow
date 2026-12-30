@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+<defs>
+  <linearGradient id="DeviceIcon-Blue" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#46C7FF" />
+    <stop offset="0.52" stop-color="#1685E8" />
+    <stop offset="1" stop-color="#2453D5" />
+  </linearGradient>
+</defs>
+  <rect x="9" y="7" width="44" height="53" rx="7" ry="7" fill="#002B78" fill-opacity="0.149" />
+  <rect x="7" y="4" width="44" height="53" rx="7" ry="7" fill="url(#DeviceIcon-Blue)" />
+  <rect x="12" y="10" width="34" height="11" rx="2.5" ry="2.5" fill="#EAF8FF" />
+  <rect x="12" y="25" width="34" height="11" rx="2.5" ry="2.5" fill="#EAF8FF" />
+  <rect x="12" y="40" width="20" height="11" rx="2.5" ry="2.5" fill="#EAF8FF" />
+  <ellipse cx="40" cy="15.5" rx="2.2" ry="2.2" fill="#3DD68C" />
+  <ellipse cx="40" cy="30.5" rx="2.2" ry="2.2" fill="#3DD68C" />
+  <path d="M36,44 C36,42.3 37.3,41 39,41 H45 L48,44 H57 C58.7,44 60,45.3 60,47 V57 C60,58.7 58.7,60 57,60 H39 C37.3,60 36,58.7 36,57 Z" fill="#F2B234" fill-rule="nonzero" />
+  <path d="M36,48 H60 V57 C60,58.7 58.7,60 57,60 H39 C37.3,60 36,58.7 36,57 Z" fill="#FFD36B" fill-rule="nonzero" />
+</svg>

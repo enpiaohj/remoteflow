@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <!-- 底座柔光投影 -->
+    <radialGradient id="rdp-shadow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#0A1438" stop-opacity="0.34" />
+      <stop offset="68%" stop-color="#0A1438" stop-opacity="0.12" />
+      <stop offset="100%" stop-color="#0A1438" stop-opacity="0" />
+    </radialGradient>
+    <!-- Pro Display 极窄蓝宝石金属外框 -->
+    <linearGradient id="rdp-bezel" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#769EFF" />
+      <stop offset="45%" stop-color="#3558E6" />
+      <stop offset="100%" stop-color="#192A82" />
+    </linearGradient>
+    <!-- 金属外框顶沿高光 -->
+    <linearGradient id="rdp-rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.62" />
+      <stop offset="38%" stop-color="#93C5FD" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#1E3A8A" stop-opacity="0.08" />
+    </linearGradient>
+    <!-- 深邃曜石玻璃屏底 -->
+    <linearGradient id="rdp-screen" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0C1530" />
+      <stop offset="52%" stop-color="#122148" />
+      <stop offset="100%" stop-color="#091126" />
+    </linearGradient>
+    <!-- 屏内极光氛围光晕 -->
+    <radialGradient id="rdp-aura-cyan" cx="78%" cy="22%" r="64%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.40" />
+      <stop offset="58%" stop-color="#3B82F6" stop-opacity="0.12" />
+      <stop offset="100%" stop-color="#3B82F6" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="rdp-aura-indigo" cx="18%" cy="86%" r="58%">
+      <stop offset="0%" stop-color="#6366F1" stop-opacity="0.32" />
+      <stop offset="100%" stop-color="#6366F1" stop-opacity="0" />
+    </radialGradient>
+    <!-- 主远程悬浮窗毛玻璃底 -->
+    <linearGradient id="rdp-card-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#223A75" stop-opacity="0.90" />
+      <stop offset="100%" stop-color="#13234C" stop-opacity="0.96" />
+    </linearGradient>
+    <!-- 右下角蓝青流光徽标（高光远程传输） -->
+    <linearGradient id="rdp-accent-a" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#E0F2FE" />
+      <stop offset="55%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#2563EB" />
+    </linearGradient>
+    <linearGradient id="rdp-accent-b" x1="1" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="55%" stop-color="#7DD3FC" />
+      <stop offset="100%" stop-color="#3B82F6" />
+    </linearGradient>
+    <!-- 精密渐变支架与底座 -->
+    <linearGradient id="rdp-stand" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1C3188" />
+      <stop offset="35%" stop-color="#4D71EB" />
+      <stop offset="100%" stop-color="#263FA8" />
+    </linearGradient>
+    <linearGradient id="rdp-base" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#2640B0" />
+      <stop offset="50%" stop-color="#6F98FF" />
+      <stop offset="100%" stop-color="#1F3696" />
+    </linearGradient>
+    <clipPath id="rdp-screen-clip">
+      <rect x="6.5" y="9.5" width="51" height="35" rx="4.2" />
+    </clipPath>
+  </defs>
+
+  <!-- 桌面柔光投影 -->
+  <ellipse cx="32" cy="57.6" rx="20" ry="3.1" fill="url(#rdp-shadow)" />
+
+  <!-- 精密渐变支架与底座 -->
+  <path d="M27.8,45.8 L36.2,45.8 L38.2,53.8 L25.8,53.8 Z" fill="url(#rdp-stand)" />
+  <rect x="19" y="53" width="26" height="3.3" rx="1.65" fill="url(#rdp-base)" />
+  <rect x="21" y="53.3" width="22" height="0.8" rx="0.4" fill="#FFFFFF" fill-opacity="0.46" />
+
+  <!-- Pro 极窄蓝宝石外框 -->
+  <rect x="4" y="7" width="56" height="40" rx="6.8" fill="url(#rdp-bezel)" />
+  <rect x="4.5" y="7.5" width="55" height="39" rx="6.3" fill="none" stroke="url(#rdp-rim)" stroke-width="1" />
+
+  <!-- 曜石玻璃内屏 -->
+  <rect x="6.5" y="9.5" width="51" height="35" rx="4.2" fill="url(#rdp-screen)" />
+  <g clip-path="url(#rdp-screen-clip)">
+    <rect x="6.5" y="9.5" width="51" height="35" fill="url(#rdp-aura-cyan)" />
+    <rect x="6.5" y="9.5" width="51" height="35" fill="url(#rdp-aura-indigo)" />
+    <!-- 玻璃斜向高光扫面 -->
+    <path d="M6.5,9.5 H30 L14.5,44.5 H6.5 Z" fill="#FFFFFF" fill-opacity="0.055" />
+
+    <!-- 背景远端辅助桌面窗 -->
+    <rect x="10.5" y="13.5" width="25" height="18" rx="2.6" fill="#3B82F6" fill-opacity="0.16" stroke="#93C5FD" stroke-opacity="0.28" stroke-width="0.9" />
+    <circle cx="13.6" cy="16.2" r="0.9" fill="#93C5FD" fill-opacity="0.58" />
+    <circle cx="16.4" cy="16.2" r="0.9" fill="#93C5FD" fill-opacity="0.35" />
+
+    <!-- 前景远程桌面毛玻璃悬浮窗 -->
+    <rect x="20" y="16" width="33" height="24.5" rx="3.2" fill="url(#rdp-card-bg)" stroke="#7DD3FC" stroke-opacity="0.58" stroke-width="1.05" />
+    <path d="M20.5,19.2 Q20.5,16.5 23.2,16.5 H49.8 Q52.5,16.5 52.5,19.2 V20.8 H20.5 Z" fill="#38BDF8" fill-opacity="0.18" />
+    <circle cx="23.8" cy="18.7" r="1.05" fill="#7DD3FC" />
+    <circle cx="27" cy="18.7" r="1.05" fill="#60A5FA" fill-opacity="0.78" />
+    <circle cx="30.2" cy="18.7" r="1.05" fill="#818CF8" fill-opacity="0.62" />
+
+    <!-- 经典现代 Fluent 风格对向斜错双流光折翼（高辨识远程桌面传输，小尺寸锐利不糊） -->
+    <path d="M35.5,24.4 L41.5,28.8 L35.5,33.2" fill="none" stroke="url(#rdp-accent-b)" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M37.5,36.8 L31.5,32.4 L37.5,28.0" fill="none" stroke="url(#rdp-accent-a)" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+</svg>

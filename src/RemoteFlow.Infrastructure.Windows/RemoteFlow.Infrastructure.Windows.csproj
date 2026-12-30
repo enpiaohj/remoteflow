@@ -1,0 +1,50 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    RemoteFlow.Infrastructure.Windows —— Infrastructure 中依赖 Windows 专属 API 的部分。
+    目前只有 DpapiCredentialVault（Windows Data Protection API）。
+    把它从 RemoteFlow.Infrastructure 剥离出来，使后者可以降到平台无关的 net10.0，
+    让 SQLite 仓储 / 设置 / 日志在 macOS 与 Windows 两端共用同一份实现。
+    对应 macOS 版技术方案 §6.2。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <RootNamespace>RemoteFlow.Infrastructure</RootNamespace>
+    <!-- Smb 下 WNet / NetShareEnum 的 [LibraryImport] 源生成器需要 unsafe 上下文 -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <Hy2Payload>$(MSBuildThisFileDirectory)..\..\native\hy2\win-x64\remoteflow-hy2.exe.gz</Hy2Payload>
+    <VddPayload>$(MSBuildThisFileDirectory)..\..\native\vdd\win-x64\VirtualDisplayDriver-x64.Driver.Only.zip</VddPayload>
+    <FakerInputPayload>$(MSBuildThisFileDirectory)..\..\native\fakerinput\win-x64\FakerInput-0.1.1-x64.zip</FakerInputPayload>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="$(Hy2Payload)" LogicalName="RemoteFlow.Acceleration.remoteflow-hy2.exe.gz" />
+    <EmbeddedResource Include="$(VddPayload)" LogicalName="RemoteFlow.WinStream.VirtualDisplayDriver.zip" />
+    <EmbeddedResource Include="$(FakerInputPayload)" LogicalName="RemoteFlow.WinStream.FakerInputDriver.zip" />
+  </ItemGroup>
+  <Target Name="VerifyHy2Payload" BeforeTargets="PrepareResources">
+    <VerifyFileHash File="$(Hy2Payload)" Algorithm="SHA256" Hash="D36C7CB83934D8D88C3E96DFBE25CBBB0056053085AF1CD7B1F96358B171B2A3" />
+    <VerifyFileHash File="$(VddPayload)" Algorithm="SHA256" Hash="9238068C6288E05445381E7BFB111D71E1A554D44F5F9293D5156D181C83C066" />
+    <VerifyFileHash File="$(FakerInputPayload)" Algorithm="SHA256" Hash="5A2B97F13B334E069D34D13B21734851E208A47A1CA1DE1D707CA7C725A7588E" />
+  </Target>
+
+  <ItemGroup>
+    <!-- SMB 路径映射 / 错误翻译等 internal 逻辑由 Windows 集成测试直接覆盖。 -->
+    <InternalsVisibleTo Include="RemoteFlow.IntegrationTests.Windows" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\RemoteFlow.Core\RemoteFlow.Core.csproj" />
+    <ProjectReference Include="..\RemoteFlow.Infrastructure\RemoteFlow.Infrastructure.csproj" />
+    <ProjectReference Include="..\RemoteFlow.P2p\RemoteFlow.P2p.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" />
+    <PackageReference Include="System.ServiceProcess.ServiceController" />
+  </ItemGroup>
+
+</Project>

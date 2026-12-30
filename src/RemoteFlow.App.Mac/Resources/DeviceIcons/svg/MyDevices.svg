@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+<defs>
+  <linearGradient id="DeviceIcon-Blue" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#46C7FF" />
+    <stop offset="0.52" stop-color="#1685E8" />
+    <stop offset="1" stop-color="#2453D5" />
+  </linearGradient>
+  <linearGradient id="anon-MyDevices-1" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#5FD08B" />
+    <stop offset="1" stop-color="#2FA864" />
+  </linearGradient>
+</defs>
+  <rect x="4" y="11" width="46" height="32" rx="6" ry="6" fill="#002867" fill-opacity="0.137" />
+  <rect x="3" y="8" width="47" height="32" rx="5" ry="5" fill="url(#DeviceIcon-Blue)" />
+  <rect x="8" y="13" width="37" height="21" rx="2" ry="2" fill="#EAF8FF" />
+  <path d="M23,40 H30 V46 H38 V50 H15 V46 H23 Z" fill="#2B6FB9" fill-rule="nonzero" />
+  <ellipse cx="48" cy="48" rx="14" ry="14" fill="#001839" fill-opacity="0.129" />
+  <ellipse cx="47" cy="46" rx="13" ry="13" fill="url(#anon-MyDevices-1)" />
+  <ellipse cx="47" cy="42" rx="4.2" ry="4.2" fill="#FFFFFF" />
+  <path d="M39.5,54 C40.2,49.8 43.3,47.6 47,47.6 C50.7,47.6 53.8,49.8 54.5,54 C52.5,55.6 50,56.5 47,56.5 C44,56.5 41.5,55.6 39.5,54 Z" fill="#FFFFFF" fill-rule="nonzero" />
+  <path d="M8,13 H22 L8,25 Z" fill="#FFFFFF" fill-opacity="0.333" fill-rule="nonzero" />
+</svg>

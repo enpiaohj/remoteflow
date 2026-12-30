@@ -1,0 +1,1309 @@
+<Window x:Class="RemoteFlow.App.Views.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="clr-namespace:RemoteFlow.App.Views"
+        xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
+        xmlns:conv="clr-namespace:RemoteFlow.App.Converters"
+        xmlns:vm="clr-namespace:RemoteFlow.Presentation.ViewModels;assembly=RemoteFlow.Presentation"
+        xmlns:pages="clr-namespace:RemoteFlow.App.Views.Pages"
+        xmlns:sessions="clr-namespace:RemoteFlow.App.Views.Sessions"
+        Title="RemoteFlow"
+        Height="940" Width="1560"
+        MinHeight="640" MinWidth="960"
+        WindowStartupLocation="CenterScreen"
+        Background="{DynamicResource Bg.Base}"
+        UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Display"
+        TextElement.Foreground="{DynamicResource Text.Primary}"
+        FontFamily="{StaticResource UiFont}">
+
+    <!-- 自定义标题栏：把全局搜索与「新建连接」直接放进标题栏，
+         省掉一整条工具栏，也避免传统「文件/编辑/查看」式菜单栏。 -->
+    <shell:WindowChrome.WindowChrome>
+        <shell:WindowChrome CaptionHeight="48"
+                            ResizeBorderThickness="6"
+                            CornerRadius="0"
+                            GlassFrameThickness="0"
+                            UseAeroCaptionButtons="False" />
+    </shell:WindowChrome.WindowChrome>
+
+    <Window.Resources>
+        <conv:BoolToVisibilityConverter x:Key="BoolToVisibility" />
+        <conv:InverseBoolToVisibilityConverter x:Key="InverseBoolToVisibility" />
+        <conv:NullToVisibilityConverter x:Key="NullToVisibility" />
+        <conv:CountToVisibilityConverter x:Key="CountToVisibility" />
+        <conv:ResourceKeyToBrushConverter x:Key="KeyToBrush" />
+        <conv:PageIconImageConverter x:Key="PageIconImage" />
+        <conv:ColorStringToBrushConverter x:Key="ColorToBrush" />
+        <conv:MaximizedPaddingConverter x:Key="MaximizedPadding" />
+        <conv:EnumToBoolConverter x:Key="EnumToBool" />
+        <conv:FullScreenRowHeightConverter x:Key="FullScreenRowHeight" />
+        <conv:FullScreenSizeConverter x:Key="FullScreenSize" />
+
+        <!-- 页面 ViewModel → 页面视图 -->
+        <DataTemplate DataType="{x:Type vm:HomePageViewModel}">
+            <pages:HomePage />
+        </DataTemplate>
+        <DataTemplate DataType="{x:Type vm:ConnectionsPageViewModel}">
+            <pages:ConnectionsPage />
+        </DataTemplate>
+        <DataTemplate DataType="{x:Type vm:CredentialsPageViewModel}">
+            <pages:CredentialsPage />
+        </DataTemplate>
+        <DataTemplate DataType="{x:Type vm:TunnelsPageViewModel}">
+            <pages:TunnelsPage />
+        </DataTemplate>
+        <DataTemplate DataType="{x:Type vm:VmwarePageViewModel}">
+            <pages:VmwarePage />
+        </DataTemplate>
+        <DataTemplate DataType="{x:Type vm:SettingsPageViewModel}">
+            <pages:SettingsPage />
+        </DataTemplate>
+        <DataTemplate DataType="{x:Type vm:HelpPageViewModel}">
+            <pages:HelpPage />
+        </DataTemplate>
+        <DataTemplate DataType="{x:Type vm:AboutPageViewModel}">
+            <pages:AboutPage />
+        </DataTemplate>
+
+        <!-- 标题栏会话工具条：会话 Tab 激活时显示，页面 Tab（连接工作台 / 首页等）为空 -->
+        <DataTemplate DataType="{x:Type vm:SessionTabViewModel}">
+            <sessions:SessionToolsBar />
+        </DataTemplate>
+        <!-- 页面不占用右侧会话工具条；返回入口位于紧凑会话选择器与左侧导航栏。 -->
+        <DataTemplate DataType="{x:Type vm:PageTabViewModel}">
+            <Grid Width="0" />
+        </DataTemplate>
+        <DataTemplate DataType="{x:Type vm:FileTransferTabViewModel}">
+            <Grid Width="0" />
+        </DataTemplate>
+
+        <!-- 会话 Tab 右键菜单：普通 Tab 头与紧凑选择器的行共用一份定义。
+             x:Shared=False：两处引用各自实例化，动作统一在代码后置分发。 -->
+        <ContextMenu x:Key="SessionTabContextMenu"
+                     x:Shared="False"
+                     Opened="OnTabContextMenuOpened">
+            <MenuItem Header="重新连接" views:MenuItemAssist.IconKey="Ui.Refresh" Click="OnTabReconnectClick" />
+            <MenuItem Tag="filetransfer" Header="文件传输" views:MenuItemAssist.IconKey="Ui.FileTransfer" Click="OnTabFileTransferClick" />
+            <Separator Tag="macstreamGroup" Visibility="Collapsed" />
+            <MenuItem Tag="macstreamQuality" Header="画面画质" views:MenuItemAssist.IconKey="Ui.Resolution" Visibility="Collapsed" />
+            <MenuItem Tag="macstreamCtrlCmd" Header="Ctrl 映射为 Command (⌘)" IsCheckable="True" Visibility="Collapsed" />
+            <MenuItem Tag="macstreamRestart" Header="重启 Mac 轻代理" views:MenuItemAssist.IconKey="Ui.Refresh" Visibility="Collapsed" />
+            <MenuItem Tag="macstreamStdVnc" Header="以标准 VNC 打开" views:MenuItemAssist.IconKey="Ui.ProtocolVnc" Visibility="Collapsed" />
+            <MenuItem Header="复制地址" views:MenuItemAssist.IconKey="Ui.Copy" Click="OnTabCopyAddressClick" />
+            <MenuItem Header="全屏" InputGestureText="F11" views:MenuItemAssist.IconKey="Ui.FullScreen" Click="OnTabFullScreenClick" />
+            <Separator />
+            <!-- 标题栏里横向排列叫「左移 / 右移」，折叠列表里纵向排列叫「上移 / 下移」，文案与图标打开时按位置切换 -->
+            <MenuItem Tag="moveBack" Header="左移" views:MenuItemAssist.IconKey="Ui.ChevronLeft" Click="OnTabMoveBackClick" />
+            <MenuItem Tag="moveForward" Header="右移" views:MenuItemAssist.IconKey="Ui.ChevronRight" Click="OnTabMoveForwardClick" />
+            <Separator />
+            <MenuItem Header="关闭会话" InputGestureText="Ctrl+W" views:MenuItemAssist.IconKey="Ui.Close" Click="OnTabCloseClick" />
+            <MenuItem Tag="closeOthers"
+                      Header="关闭其他会话"
+                      Click="OnTabCloseOthersClick" />
+            <MenuItem Tag="closeRight"
+                      Header="关闭右侧会话"
+                      Click="OnTabCloseRightClick" />
+            <Separator />
+            <MenuItem Header="关闭全部会话" views:MenuItemAssist.IconKey="Ui.Sessions" views:MenuItemAssist.IsDanger="True" Click="OnTabCloseAllClick" />
+            <MenuItem Tag="restartDevice" Header="重启…" views:MenuItemAssist.IconKey="Ui.Refresh" views:MenuItemAssist.IsDanger="True" Visibility="Collapsed" />
+            <MenuItem Tag="shutdownDevice" Header="关机…" views:MenuItemAssist.IconKey="Ui.Power" views:MenuItemAssist.IsDanger="True" Visibility="Collapsed" />
+        </ContextMenu>
+
+        <!-- 页面列表：点页面标签（已在页面上时）或标签上的小箭头弹出。点击项在代码后置里直接调用 NavigateTo，
+             已在当前页时再点也会回到该页（从会话标签回到页面）；当前页在打开时由代码后置加粗标出。 -->
+        <ContextMenu x:Key="PageMenu" x:Shared="False" Placement="Bottom">
+            <MenuItem Header="首页" InputGestureText="Ctrl+1" views:MenuItemAssist.IconKey="Ui.Home"
+                      Tag="{x:Static vm:NavigationPage.Home}" Click="OnLogoMenuNavigate" />
+            <MenuItem Header="连接工作台" InputGestureText="Ctrl+2" views:MenuItemAssist.IconKey="Ui.Connections"
+                      Tag="{x:Static vm:NavigationPage.Connections}" Click="OnLogoMenuNavigate" />
+            <MenuItem Header="虚拟化" ToolTip="ESXi / vCenter" InputGestureText="Ctrl+3" views:MenuItemAssist.IconKey="Ui.Server"
+                      Tag="{x:Static vm:NavigationPage.Vmware}" Click="OnLogoMenuNavigate" />
+            <MenuItem Header="凭据" InputGestureText="Ctrl+4" views:MenuItemAssist.IconKey="Ui.Credential"
+                      Tag="{x:Static vm:NavigationPage.Credentials}" Click="OnLogoMenuNavigate" />
+            <MenuItem Header="反向隧道" views:MenuItemAssist.IconKey="Ui.Connect"
+                      Tag="{x:Static vm:NavigationPage.Tunnels}" Click="OnLogoMenuNavigate" />
+            <Separator />
+            <MenuItem Header="设置" InputGestureText="Ctrl+," views:MenuItemAssist.IconKey="Ui.Settings"
+                      Tag="{x:Static vm:NavigationPage.Settings}" Click="OnLogoMenuNavigate" />
+        </ContextMenu>
+
+        <!-- Logo 菜单：页面入口已移到页面标签上，这里只留帮助、版本与检查更新。 -->
+        <ContextMenu x:Key="LogoMenu" x:Shared="False" Placement="Bottom">
+            <MenuItem Header="使用指南" InputGestureText="F1" views:MenuItemAssist.IconKey="Ui.Help"
+                      Tag="{x:Static vm:NavigationPage.Help}" Click="OnLogoMenuNavigate" />
+            <Separator />
+            <MenuItem Header="{Binding AppVersion}" HeaderStringFormat="RemoteFlow {0}" IsEnabled="False" />
+            <MenuItem Header="检查更新" views:MenuItemAssist.IconKey="Ui.Download" Command="{Binding Update.CheckCommand}" />
+        </ContextMenu>
+
+        <!-- 标题栏「+」菜单：新建连接 / 凭据 / 分组 / 虚拟化来源。动作直接走主视图模型命令。 -->
+        <ContextMenu x:Key="NewItemMenu" x:Shared="False" Placement="Bottom">
+            <MenuItem Header="新建连接" InputGestureText="Ctrl+N" views:MenuItemAssist.IconKey="Ui.Connections"
+                      Command="{Binding NewConnectionCommand}" />
+            <MenuItem Header="新建凭据" views:MenuItemAssist.IconKey="Ui.Credential"
+                      Command="{Binding NewCredentialCommand}" />
+            <MenuItem Header="新建分组" views:MenuItemAssist.IconKey="Ui.Folder"
+                      Command="{Binding NewGroupCommand}" />
+            <Separator />
+            <MenuItem Header="添加 ESXi / vCenter 来源" views:MenuItemAssist.IconKey="Ui.Server"
+                      Command="{Binding AddVmwareSourceCommand}" />
+        </ContextMenu>
+
+        <!-- 文件传输 Tab 右键菜单：它不是会话，只有复制地址与关闭 -->
+        <ContextMenu x:Key="FileTransferTabContextMenu" x:Shared="False" Opened="OnTransferTabContextMenuOpened">
+            <MenuItem Header="复制地址" views:MenuItemAssist.IconKey="Ui.Copy" Click="OnTransferTabCopyAddressClick" />
+            <Separator />
+            <MenuItem Tag="moveBack" Header="左移" views:MenuItemAssist.IconKey="Ui.ChevronLeft" Click="OnTabMoveBackClick" />
+            <MenuItem Tag="moveForward" Header="右移" views:MenuItemAssist.IconKey="Ui.ChevronRight" Click="OnTabMoveForwardClick" />
+            <Separator />
+            <MenuItem Header="关闭文件传输" InputGestureText="Ctrl+W" views:MenuItemAssist.IconKey="Ui.Close" Click="OnTransferTabCloseClick" />
+        </ContextMenu>
+
+        <!-- 标题栏窗口按钮：不使用系统按钮，以便跟随应用主题 -->
+        <Style x:Key="CaptionButton" TargetType="Button">
+            <Setter Property="Width" Value="46" />
+            <Setter Property="Height" Value="48" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource Text.Primary}" />
+            <Setter Property="FontFamily" Value="{StaticResource IconFont}" />
+            <Setter Property="FontSize" Value="10" />
+            <Setter Property="shell:WindowChrome.IsHitTestVisibleInChrome" Value="True" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Root" Background="{TemplateBinding Background}">
+                            <Path Data="{TemplateBinding Content}" Width="12" Height="12" Stretch="Uniform"
+                                  Fill="{TemplateBinding Foreground}"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Root" Property="Background" Value="{DynamicResource Bg.Hover}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="CaptionCloseButton" TargetType="Button" BasedOn="{StaticResource CaptionButton}">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Root" Background="{TemplateBinding Background}">
+                            <Path x:Name="Content" Data="{TemplateBinding Content}" Width="12" Height="12" Stretch="Uniform"
+                                  Fill="{TemplateBinding Foreground}"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Root" Property="Background" Value="#C42B1C" />
+                                <Setter Property="Foreground" Value="White" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 会话 Tab 头（方案 A：Fluent 经典连体式 + 智能竖向分隔线 + 工作台/会话分区线 + 顶部 2px 协议色条） -->
+        <Style x:Key="WorkspaceTabHeader" TargetType="RadioButton">
+            <Setter Property="GroupName" Value="WorkspaceTabs" />
+            <Setter Property="Height" Value="36" />
+            <Setter Property="Foreground" Value="{DynamicResource Text.Primary}" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="shell:WindowChrome.IsHitTestVisibleInChrome" Value="True" />
+            <!-- 系统虚线焦点框在标签上很突兀（点过标签后一直挂着）：改由模板在键盘焦点时描品牌色边 -->
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <!-- S2：标签栏就是标题栏。当前标签与下方内容区同底色（Bg.Workspace），向下覆盖 1px 基准线，
+                             标签像内容区向上长出的一块；非激活标签之间由 1px×16px 智能竖向分隔线隔开。 -->
+                        <Grid x:Name="OuterGrid" Margin="0,0,2,0">
+                            <!-- 内凹圆角：当前标签两侧各一小块与内容区同色的反向圆角，标签和下面的内容连成一体 -->
+                            <Path x:Name="CornerLeft" Width="8" Height="8" Margin="-8,0,0,0"
+                                  HorizontalAlignment="Left" VerticalAlignment="Bottom"
+                                  Data="M8,0 L8,8 L0,8 A8,8 0 0 0 8,0 Z"
+                                  Fill="{DynamicResource Bg.Workspace}" Visibility="Collapsed" IsHitTestVisible="False" />
+                            <Path x:Name="CornerRight" Width="8" Height="8" Margin="0,0,-8,0"
+                                  HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                  Data="M0,0 A8,8 0 0 0 8,8 L0,8 Z"
+                                  Fill="{DynamicResource Bg.Workspace}" Visibility="Collapsed" IsHitTestVisible="False" />
+                            <Border x:Name="Root"
+                                    Background="Transparent"
+                                    BorderBrush="Transparent"
+                                    BorderThickness="1,1,1,0"
+                                    CornerRadius="8,8,0,0"
+                                    SnapsToDevicePixels="True">
+                                <Grid>
+                                    <!-- 激活标签顶部 2px 圆角协议/品牌色条：多开会话时余光即可锁定当前焦点 -->
+                                    <Border x:Name="TopAccent"
+                                            Height="2"
+                                            Margin="9,0,9,0"
+                                            VerticalAlignment="Top"
+                                            CornerRadius="0,0,1.5,1.5"
+                                            Background="{Binding AccentBrushKey, Converter={StaticResource KeyToBrush}}"
+                                            Visibility="Collapsed"
+                                            IsHitTestVisible="False" />
+                                    <ContentPresenter VerticalAlignment="Center" />
+                                </Grid>
+                            </Border>
+                            <!-- 非激活标签右侧智能分隔线（位于中间高度，不触及底部圆角；相邻激活或悬停时自动隐藏） -->
+                            <Rectangle x:Name="RightDivider"
+                                       Width="1" Height="16"
+                                       HorizontalAlignment="Right" VerticalAlignment="Center"
+                                       Margin="0,0,-1,0"
+                                       Fill="{DynamicResource Stroke.Default}"
+                                       Opacity="0.65"
+                                       SnapsToDevicePixels="True"
+                                       Visibility="Collapsed"
+                                       IsHitTestVisible="False" />
+                            <!-- 固定页面标签（连接工作台）与远端会话区之间的结构分区线 -->
+                            <Rectangle x:Name="ZoneDivider"
+                                       Width="1" Height="18"
+                                       HorizontalAlignment="Right" VerticalAlignment="Center"
+                                       Margin="0,0,-6,0"
+                                       Fill="{DynamicResource Stroke.Default}"
+                                       Opacity="{Binding Path=(views:TabHeaderAssist.ZoneDividerOpacity), RelativeSource={RelativeSource TemplatedParent}}"
+                                       SnapsToDevicePixels="True"
+                                       Visibility="Collapsed"
+                                       IsHitTestVisible="False" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="views:TabHeaderAssist.ShowRightDivider" Value="True">
+                                <Setter TargetName="RightDivider" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                            <Trigger Property="views:TabHeaderAssist.ShowZoneDivider" Value="True">
+                                <Setter TargetName="OuterGrid" Property="Margin" Value="0,0,11,0" />
+                                <Setter TargetName="ZoneDivider" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Root" Property="Background" Value="{DynamicResource Bg.Hover}" />
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Root" Property="Background" Value="{DynamicResource Bg.Workspace}" />
+                                <!-- 当前标签描一圈中性细边（上、左、右），会话画面是深色时也能看清哪个是当前标签 -->
+                                <Setter TargetName="Root" Property="BorderBrush" Value="{DynamicResource Stroke.Default}" />
+                                <Setter TargetName="TopAccent" Property="Visibility" Value="Visible" />
+                                <Setter TargetName="CornerLeft" Property="Visibility" Value="Visible" />
+                                <Setter TargetName="CornerRight" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Root" Property="BorderBrush" Value="{DynamicResource Brand.Default}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <!-- 标签标题：当前标签用主文字色，其余降为次要文字色。字重保持不变，避免切换时标签宽度跳动。 -->
+        <Style x:Key="Workspace.TabTitle" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource Text.Secondary}" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsActive}" Value="True">
+                    <Setter Property="Foreground" Value="{DynamicResource Text.Primary}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+
+        <!-- 页面标签上的小箭头：点了弹出页面列表 -->
+        <Style x:Key="Workspace.PageMenuArrow" TargetType="Button">
+            <Setter Property="Width" Value="18" />
+            <Setter Property="Height" Value="18" />
+            <Setter Property="Margin" Value="6,0,0,0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="ToolTip" Value="切换页面（Ctrl+1～4）" />
+            <Setter Property="AutomationProperties.Name" Value="切换页面" />
+            <Setter Property="shell:WindowChrome.IsHitTestVisibleInChrome" Value="True" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Root" CornerRadius="5" Background="Transparent">
+                            <Path x:Name="Glyph" Style="{StaticResource UiIcon}" Data="{StaticResource Ui.ChevronDown}" Width="9" Height="9"
+                                  Fill="{DynamicResource Text.Tertiary}" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Root" Property="Background" Value="{DynamicResource Bg.Hover}" />
+                                <Setter TargetName="Glyph" Property="Fill" Value="{DynamicResource Text.Primary}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 标签条上的小图标按钮：滚动箭头、新建「+」 -->
+        <Style x:Key="Workspace.TabBarButton" TargetType="Button" BasedOn="{StaticResource Button.Icon}">
+            <Setter Property="Width" Value="28" />
+            <Setter Property="Height" Value="28" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="VerticalAlignment" Value="Bottom" />
+            <Setter Property="Margin" Value="0,0,0,4" />
+            <Setter Property="shell:WindowChrome.IsHitTestVisibleInChrome" Value="True" />
+        </Style>
+
+        <!-- 页面 Tab 图标（DataContext = PageTabViewModel）：与连接资源栏、会话标签同一套立体图标；非当前页略淡 -->
+        <Style x:Key="Workspace.PageTabIcon" TargetType="Image" BasedOn="{StaticResource DeviceIcon.Image}">
+            <Setter Property="Width" Value="18" />
+            <Setter Property="Height" Value="18" />
+            <Setter Property="Margin" Value="12,0" />
+            <Setter Property="Opacity" Value="0.8" />
+            <Setter Property="Source" Value="{Binding IconKey, Converter={StaticResource PageIconImage}}" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsActive}" Value="True">
+                    <Setter Property="Opacity" Value="1" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+
+    </Window.Resources>
+
+    <Window.InputBindings>
+        <!-- 键盘效率设计（产品设计文档 §7.12） -->
+        <!-- Ctrl+K：命令面板（搜会话、设备、操作，输入地址直接连）；Ctrl+F：工作台页内搜索 -->
+        <KeyBinding Key="K" Modifiers="Ctrl" Command="{Binding OpenCommandPaletteCommand}" />
+        <KeyBinding Key="F" Modifiers="Ctrl" Command="{Binding FocusSearchCommand}" />
+        <KeyBinding Key="N" Modifiers="Ctrl" Command="{Binding NewConnectionCommand}" />
+        <!-- 页面入口在页面标签的下拉列表里；快捷键与列表里标注的一致 -->
+        <KeyBinding Key="D1" Modifiers="Ctrl" Command="{Binding NavigateToCommand}" CommandParameter="{x:Static vm:NavigationPage.Home}" />
+        <KeyBinding Key="D2" Modifiers="Ctrl" Command="{Binding NavigateToCommand}" CommandParameter="{x:Static vm:NavigationPage.Connections}" />
+        <KeyBinding Key="D3" Modifiers="Ctrl" Command="{Binding NavigateToCommand}" CommandParameter="{x:Static vm:NavigationPage.Vmware}" />
+        <KeyBinding Key="D4" Modifiers="Ctrl" Command="{Binding NavigateToCommand}" CommandParameter="{x:Static vm:NavigationPage.Credentials}" />
+        <KeyBinding Key="OemComma" Modifiers="Ctrl" Command="{Binding NavigateToCommand}" CommandParameter="{x:Static vm:NavigationPage.Settings}" />
+        <KeyBinding Key="F1" Command="{Binding NavigateToCommand}" CommandParameter="{x:Static vm:NavigationPage.Help}" />
+        <!-- 从工作台跳到凭据 / 虚拟化之后，Alt+← 回到工作台（鼠标侧键「后退」同样，见代码后台） -->
+        <KeyBinding Key="Left" Modifiers="Alt" Command="{Binding GoBackCommand}" />
+    </Window.InputBindings>
+
+    <!--
+        最大化时补偿 WindowChrome 的边缘溢出，避免内容被屏幕边缘裁切；
+        但全屏会话（WindowStyle=None）没有 Chrome，不能再补 8px，否则四周留边。
+    -->
+    <Border x:Name="RootPadding">
+        <Grid>
+            <Grid.RowDefinitions>
+                <!-- 仅「完全全屏」档隐藏应用标题栏；窗口最大化档保留标题栏与边框 -->
+                <RowDefinition Height="{Binding IsScreenFull, Converter={StaticResource FullScreenRowHeight}}" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <!-- S2：没有左栏。窗口最顶行就是标签栏（Logo 菜单 | 页面标签 + 会话标签 | 命令入口 | 窗口按钮），
+                 下面是内容区，最底下是状态栏。页面入口都在 Logo 菜单。 -->
+            <!-- ══ 标题栏 = 标签栏 ══ -->
+            <Grid Grid.Row="0"
+                  Background="{DynamicResource Bg.Sidebar}"
+                  Visibility="{Binding IsScreenFull, Converter={StaticResource InverseBoolToVisibility}}"
+                  MouseRightButtonUp="OnTitleBarSystemMenu">
+                <Grid.ColumnDefinitions>
+                    <!-- 品牌区（LOGO + 产品名 + 版本号）固定占宽，
+                         Tab 条列用 *：受剩余宽度约束，会话多时内部横向滚动，
+                         不再把工具条 / 窗口按钮挤出视口 -->
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <!-- 标题栏底部通栏 1px 基准线：激活标签（Panel.ZIndex=1）用 Bg.Workspace 与底部内凹圆角无缝破线融入下方内容区 -->
+                <Rectangle Grid.ColumnSpan="4"
+                           Height="1"
+                           VerticalAlignment="Bottom"
+                           Fill="{DynamicResource Stroke.Default}"
+                           SnapsToDevicePixels="True"
+                           IsHitTestVisible="False"
+                           Panel.ZIndex="0" />
+
+                <!-- 品牌区：LOGO 由左侧图标栏栏顶承担（见下方 Rail），这里放产品名 + 版本号，
+                     与栏顶 LOGO 垂直居中对齐成连续品牌单元；非交互展示件，
+                     保留在标题栏拖拽区内（可右键系统菜单） -->
+                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="2,0,4,0">
+                    <!-- Logo 菜单按钮：页面入口、版本号与检查更新都在菜单里 -->
+                    <Button x:Name="LogoMenuButton"
+                            Margin="6,6,2,0" Height="34" Cursor="Hand" Focusable="True"
+                            ToolTip="RemoteFlow 菜单"
+                            AutomationProperties.Name="RemoteFlow 菜单"
+                            shell:WindowChrome.IsHitTestVisibleInChrome="True"
+                            Click="OnLogoMenuClick">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border x:Name="Root" Background="Transparent" CornerRadius="7" Padding="7,0,5,0">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Image Width="26" Height="26"
+                                               Source="pack://application:,,,/Assets/RemoteFlow-logo-small.png"
+                                               RenderOptions.BitmapScalingMode="HighQuality" VerticalAlignment="Center" />
+                                        <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.ChevronDown}"
+                                              Width="9" Height="9" Margin="5,1,0,0"
+                                              Fill="{DynamicResource Text.Tertiary}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Border>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True">
+                                        <Setter TargetName="Root" Property="Background" Value="{DynamicResource Bg.Hover}" />
+                                    </Trigger>
+                                    <Trigger Property="IsKeyboardFocused" Value="True">
+                                        <Setter TargetName="Root" Property="Background" Value="{DynamicResource Bg.Hover}" />
+                                    </Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Button.Template>
+                    </Button>
+                    <!-- 更新提示：淡色底、细同色描边的小胶囊（上箭头 + 「新版本」，版本号在悬停提示里），指向时填成实色；
+                         指向时右上角出现小 ✕（本次不提示）。不发光不闪动。
+                         单击直接做当前这一步（下载 → 重启；失败时重试）；次要操作在右键菜单。 -->
+                    <Grid x:Name="UpdateHintPill" Margin="8,9,2,0" VerticalAlignment="Center" Background="Transparent"
+                          Visibility="{Binding Update.ShowUpdateHint, Converter={StaticResource BoolToVisibility}, FallbackValue=Collapsed, TargetNullValue=Collapsed}">
+                        <Button x:Name="UpdateHintButton" Cursor="Hand" Focusable="False"
+                                    ToolTip="{Binding Update.HintToolTip}"
+                                    AutomationProperties.Name="软件更新"
+                                    AutomationProperties.HelpText="{Binding Update.HintLabel}"
+                                    shell:WindowChrome.IsHitTestVisibleInChrome="True"
+                                    Command="{Binding Update.PrimaryHintCommand}">
+                                <Button.Template>
+                                    <ControlTemplate TargetType="Button">
+                                        <Grid Height="22">
+                                            <Border x:Name="Fill" CornerRadius="11" Background="{DynamicResource Brand.Subtle}" />
+                                            <Border x:Name="Ring" CornerRadius="11" BorderThickness="1" Opacity="0.35"
+                                                    BorderBrush="{DynamicResource Brand.Default}" />
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,10,0">
+                                                <Path x:Name="Arrow" Data="M4,10.5 V1 M0.5,4.5 L4,1 L7.5,4.5" Width="9" Height="11.5" Margin="0,0,5,0"
+                                                      VerticalAlignment="Center" Stroke="{DynamicResource Brand.Default}" StrokeThickness="1.7"
+                                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+                                                <TextBlock x:Name="Label" Text="{Binding Update.HintLabel}" FontSize="11.5" FontWeight="SemiBold"
+                                                           VerticalAlignment="Center" Margin="0,0,0,1" Foreground="{DynamicResource Brand.Default}" />
+                                            </StackPanel>
+                                        </Grid>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="Fill" Property="Background" Value="{DynamicResource Brand.Default}" />
+                                                <Setter TargetName="Arrow" Property="Stroke" Value="{DynamicResource Text.OnAccent}" />
+                                                <Setter TargetName="Label" Property="Foreground" Value="{DynamicResource Text.OnAccent}" />
+                                            </Trigger>
+                                            <Trigger Property="IsPressed" Value="True">
+                                                <Setter TargetName="Fill" Property="Background" Value="{DynamicResource Brand.Pressed}" />
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Button.Template>
+                                <Button.ContextMenu>
+                                    <ContextMenu DataContext="{Binding PlacementTarget.DataContext.Update, RelativeSource={RelativeSource Self}}">
+                                        <MenuItem Header="查看更新内容" ToolTip="打开下载页" Command="{Binding OpenReleasePageCommand}"
+                                                  Visibility="{Binding CanOpenReleasePage, Converter={StaticResource BoolToVisibility}}" />
+                                        <MenuItem Header="取消下载" Command="{Binding CancelDownloadCommand}"
+                                                  Visibility="{Binding IsDownloading, Converter={StaticResource BoolToVisibility}}" />
+                                        <MenuItem Header="本次不提示" ToolTip="下次启动时再提示" Command="{Binding DismissUpdateHintCommand}"
+                                                  Visibility="{Binding CanDismissHint, Converter={StaticResource BoolToVisibility}}" />
+                                    </ContextMenu>
+                                </Button.ContextMenu>
+                        </Button>
+                        <!-- 右上角的 ✕：只在指向提示时出现 -->
+                        <Grid HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-6,-5,0"
+                              Visibility="{Binding Update.CanDismissHint, Converter={StaticResource BoolToVisibility}, FallbackValue=Collapsed}">
+                            <Button Width="14" Height="14" Cursor="Hand" Focusable="False"
+                                    ToolTip="本次不提示（下次启动时再提示）"
+                                    AutomationProperties.Name="本次不更新"
+                                    shell:WindowChrome.IsHitTestVisibleInChrome="True"
+                                    Command="{Binding Update.DismissUpdateHintCommand}">
+                                <Button.Style>
+                                    <Style TargetType="Button">
+                                        <Setter Property="Opacity" Value="0" />
+                                        <Setter Property="IsHitTestVisible" Value="False" />
+                                        <Setter Property="Template">
+                                            <Setter.Value>
+                                                <ControlTemplate TargetType="Button">
+                                                    <Border CornerRadius="7" Background="{DynamicResource Bg.Popup}"
+                                                            BorderThickness="1" BorderBrush="{DynamicResource Stroke.Default}">
+                                                        <Path Data="M0,0 L5,5 M5,0 L0,5" Width="5" Height="5"
+                                                              HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                              Stroke="{DynamicResource Text.Secondary}" StrokeThickness="1.2"
+                                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                                    </Border>
+                                                </ControlTemplate>
+                                            </Setter.Value>
+                                        </Setter>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsMouseOver, ElementName=UpdateHintPill}" Value="True">
+                                                <Setter Property="Opacity" Value="1" />
+                                                <Setter Property="IsHitTestVisible" Value="True" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Button.Style>
+                            </Button>
+                        </Grid>
+                    </Grid>
+                </StackPanel>
+
+
+                    <!-- 标签条：常驻标题栏行（浏览器式），无会话 / 有会话统一；
+                         完全全屏时随标题栏整行收起。
+                         双呈现：Normal = 普通 Tab 列表；Compact = 工作台 Tab 固定 +
+                         「当前会话」选择器（会话达阈值或宽度放不下时切换）。
+                         Normal 在紧凑态用 Hidden 保持测量（紧凑判定依赖其 ExtentWidth），
+                         Hidden 不可命中点击。 -->
+                    <Border Grid.Column="1"
+                            x:Name="TabStripHost"
+                            VerticalAlignment="Bottom"
+                            Background="Transparent"
+                            Padding="8,4,8,0"
+                            Panel.ZIndex="1">
+                        <Border.Style>
+                            <Style TargetType="Border">
+                                <Setter Property="Visibility" Value="Visible" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsScreenFull}" Value="True">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Border.Style>
+                        <Grid>
+                            <Border x:Name="NormalTabStrip">
+                              <StackPanel Orientation="Horizontal" HorizontalAlignment="Left">
+                                <!-- 「横向滚动」模式（类似 Excel 工作表）：标签放不下时左侧出现的滚动箭头 -->
+                                <Button x:Name="TabNavPrevButton"
+                                        Style="{StaticResource Workspace.TabBarButton}"
+                                        Content="{StaticResource Ui.ChevronLeft}"
+                                        ToolTip="向左滚动标签"
+                                        AutomationProperties.Name="向左滚动标签"
+                                        Visibility="Collapsed"
+                                        Click="OnTabNavPrevClick" />
+                                <Button x:Name="TabNavNextButton"
+                                        Style="{StaticResource Workspace.TabBarButton}"
+                                        Content="{StaticResource Ui.ChevronRight}"
+                                        ToolTip="向右滚动标签"
+                                        AutomationProperties.Name="向右滚动标签"
+                                        Visibility="Collapsed"
+                                        Click="OnTabNavNextClick" />
+                                <ScrollViewer x:Name="TabScrollViewer"
+                                              ScrollChanged="OnTabStripScrollChanged"
+                                              PreviewMouseWheel="OnTabStripMouseWheel"
+                                              HorizontalScrollBarVisibility="Hidden"
+                                              VerticalScrollBarVisibility="Disabled">
+                                    <Grid>
+                                        <ItemsControl x:Name="TabHeadersItemsControl"
+                                                      Padding="8,0"
+                                                      ItemsSource="{Binding Tabs}"
+                                                      PreviewMouseDown="OnTabStripPreviewMouseDown"
+                                                      PreviewMouseLeftButtonDown="OnTabDragStart"
+                                                      PreviewMouseMove="OnTabDragMove"
+                                                      PreviewMouseLeftButtonUp="OnTabDragEnd"
+                                                      MouseMove="OnTabStripHoverMove"
+                                                      MouseLeave="OnTabStripHoverLeave"
+                                                      LostMouseCapture="OnTabDragLostCapture">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <StackPanel Orientation="Horizontal" />
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.Resources>
+                                            <!-- 页面标签（S2）：只有一个，固定在最左、不能关闭；显示当前页面的图标和名称，
+                                                 从 Logo 菜单切换页面时跟着变。 -->
+                                            <!-- 页面标签（S2）：只有一个，固定在最左、不能关闭；显示当前页面的图标和名称。
+                                                 它本身就是页面切换器：正在看会话时点它 = 回到页面（同普通标签）；
+                                                 已在页面上再点 = 弹出页面列表；小箭头任何时候都弹出列表。 -->
+                                            <DataTemplate DataType="{x:Type vm:PageTabViewModel}">
+                                                <RadioButton Style="{StaticResource WorkspaceTabHeader}"
+                                                             IsChecked="{Binding IsActive, Mode=OneWay}"
+                                                             Checked="OnTabHeaderChecked"
+                                                             PreviewMouseLeftButtonDown="OnPageTabPreviewMouseDown"
+                                                             PreviewMouseLeftButtonUp="OnPageTabPreviewMouseUp"
+                                                             ContextMenuOpening="OnTabContextMenuOpening"
+                                                             ToolTip="切换页面"
+                                                             AutomationProperties.Name="{Binding Title}">
+                                                    <StackPanel Orientation="Horizontal" Margin="12,0,8,0">
+                                                        <Image Style="{StaticResource Workspace.PageTabIcon}" Margin="0" />
+                                                        <TextBlock Text="{Binding Title}" Style="{StaticResource Workspace.TabTitle}"
+                                                                   Margin="8,0,0,0" FontSize="13" FontWeight="SemiBold"
+                                                                   VerticalAlignment="Center" />
+                                                        <Button Style="{StaticResource Workspace.PageMenuArrow}" Click="OnPageMenuArrowClick" />
+                                                    </StackPanel>
+                                                </RadioButton>
+                                            </DataTemplate>
+                                            <!-- 会话 Tab：图标 + 名称 + 状态点 + 关闭 -->
+                                            <DataTemplate DataType="{x:Type vm:SessionTabViewModel}">
+                                                <RadioButton x:Name="TabRoot" Style="{StaticResource WorkspaceTabHeader}"
+                                                             MinWidth="120"
+                                                             IsChecked="{Binding IsActive, Mode=OneWay}"
+                                                             Checked="OnTabHeaderChecked"
+                                                             ContextMenuOpening="OnTabContextMenuOpening"
+                                                             ContextMenu="{DynamicResource SessionTabContextMenu}"
+                                                             AutomationProperties.HelpText="{Binding AttentionHelpText}">
+                                                    <!-- 会话标签只留三样：类型标记（RDP / SSH / VNC / PS，已说明会话类型，不再另放设备图标）、
+                                                         名称、关闭。状态圆点只在没连上时出现（正常连接不打扰）；
+                                                         关闭按钮只在当前标签或悬停时显示，用 Hidden 保留占位，标签宽度不跳。 -->
+                                                    <StackPanel Orientation="Horizontal" Margin="12,0,6,0"
+                                                                ToolTip="{Binding TabToolTip}">
+                                                        <ContentControl Content="{Binding}"
+                                                                        ContentTemplate="{StaticResource SessionKindBadge.Template}"
+                                                                        VerticalAlignment="Center"
+                                                                        Focusable="False" />
+                                                        <TextBlock Text="{Binding TabTitle}"
+                                                                   Style="{StaticResource Workspace.TabTitle}"
+                                                                   Margin="7,0,0,0"
+                                                                   MaxWidth="120"
+                                                                   TextTrimming="CharacterEllipsis"
+                                                                   VerticalAlignment="Center"
+                                                                   FontSize="13" />
+
+                                                        <ContentControl Content="{Binding}"
+                                                                        ContentTemplate="{StaticResource SessionRouteBadge.Template}"
+                                                                        Visibility="{Binding HasRoute, Converter={StaticResource BoolToVisibility}}"
+                                                                        Margin="6,0,0,0" VerticalAlignment="Center" Focusable="False" />
+
+                                                        <Ellipse Width="7" Height="7" Margin="8,0,0,0" VerticalAlignment="Center"
+                                                                 Fill="{Binding StateBrushKey, Converter={StaticResource KeyToBrush}}">
+                                                            <Ellipse.Style>
+                                                                <Style TargetType="Ellipse">
+                                                                    <Setter Property="Visibility" Value="Visible" />
+                                                                    <Style.Triggers>
+                                                                        <DataTrigger Binding="{Binding IsConnected}" Value="True">
+                                                                            <Setter Property="Visibility" Value="Collapsed" />
+                                                                        </DataTrigger>
+                                                                        <DataTrigger Binding="{Binding CanClose}" Value="False">
+                                                                            <Setter Property="Visibility" Value="Collapsed" />
+                                                                        </DataTrigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </Ellipse.Style>
+                                                            <Ellipse.ToolTip>
+                                                                <ToolTip Content="{Binding StateText}" />
+                                                            </Ellipse.ToolTip>
+                                                        </Ellipse>
+
+                                                        <!-- 提醒标记：这个会话在后台发出了响铃或终端通知 -->
+                                                        <Ellipse Width="8" Height="8" Margin="7,0,0,0" VerticalAlignment="Center"
+                                                                 Fill="{DynamicResource Status.Warning}"
+                                                                 ToolTip="{Binding AttentionToolTip}"
+                                                                 AutomationProperties.Name="需要查看"
+                                                                 Visibility="{Binding HasAttention, Converter={StaticResource BoolToVisibility}}" />
+
+                                                        <Button Width="26" Height="26" Margin="4,0,-2,0"
+                                                                FontSize="11"
+                                                                Content="{StaticResource Ui.Close}"
+                                                                ToolTip="关闭会话 (Ctrl+W)"
+                                                                AutomationProperties.Name="关闭会话"
+                                                                Command="{Binding CloseCommand}">
+                                                            <Button.Style>
+                                                                <Style TargetType="Button" BasedOn="{StaticResource Button.Icon}">
+                                                                    <Setter Property="Visibility" Value="Hidden" />
+                                                                    <Style.Triggers>
+                                                                        <DataTrigger Binding="{Binding IsActive}" Value="True">
+                                                                            <Setter Property="Visibility" Value="Visible" />
+                                                                        </DataTrigger>
+                                                                        <DataTrigger Binding="{Binding IsMouseOver, ElementName=TabRoot}" Value="True">
+                                                                            <Setter Property="Visibility" Value="Visible" />
+                                                                        </DataTrigger>
+                                                                        <DataTrigger Binding="{Binding CanClose}" Value="False">
+                                                                            <Setter Property="Visibility" Value="Collapsed" />
+                                                                        </DataTrigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </Button.Style>
+                                                        </Button>
+                                                    </StackPanel>
+                                                </RadioButton>
+                                            </DataTemplate>
+                                            <!-- 文件传输 Tab：设备图标 + 名称 + 关闭（不是会话，没有状态点） -->
+                                            <DataTemplate DataType="{x:Type vm:FileTransferTabViewModel}">
+                                                <RadioButton Style="{StaticResource WorkspaceTabHeader}"
+                                                             IsChecked="{Binding IsActive, Mode=OneWay}"
+                                                             Checked="OnTabHeaderChecked"
+                                                             ContextMenuOpening="OnTabContextMenuOpening"
+                                                             ContextMenu="{DynamicResource FileTransferTabContextMenu}">
+                                                    <StackPanel Orientation="Horizontal" Margin="12,0,8,0"
+                                                                ToolTip="{Binding TabToolTip}">
+                                                        <Image Width="16" Height="16" VerticalAlignment="Center"
+                                                               Source="{Binding DeviceIconKey, Converter={StaticResource KeyToImageSource}}">
+                                                            <Image.Style>
+                                                                <Style TargetType="Image" BasedOn="{StaticResource DeviceIcon.Image}">
+                                                                    <Setter Property="Opacity" Value="0.8" />
+                                                                    <Style.Triggers>
+                                                                        <DataTrigger Binding="{Binding IsActive}" Value="True">
+                                                                            <Setter Property="Opacity" Value="1" />
+                                                                        </DataTrigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </Image.Style>
+                                                        </Image>
+                                                        <TextBlock Text="{Binding Title}"
+                                                                   Style="{StaticResource Workspace.TabTitle}"
+                                                                   Margin="8,0,0,0"
+                                                                   MaxWidth="150"
+                                                                   TextTrimming="CharacterEllipsis"
+                                                                   VerticalAlignment="Center"
+                                                                   FontSize="13" />
+                                                        <Button Style="{StaticResource Button.Icon}"
+                                                                Width="26" Height="26" Margin="6,0,-2,0"
+                                                                FontSize="11"
+                                                                Content="{StaticResource Ui.Close}"
+                                                                ToolTip="关闭文件传输 (Ctrl+W)"
+                                                                Command="{Binding CloseCommand}" />
+                                                    </StackPanel>
+                                                </RadioButton>
+                                            </DataTemplate>
+                                        </ItemsControl.Resources>
+                                        </ItemsControl>
+                                        <!-- 拖拽重排会话标签时的 2px 品牌色插入指示竖线 -->
+                                        <Border x:Name="TabDragInsertLine"
+                                                Width="2" Height="24"
+                                                CornerRadius="1"
+                                                HorizontalAlignment="Left"
+                                                VerticalAlignment="Center"
+                                                Background="{DynamicResource Brand.Default}"
+                                                Visibility="Collapsed"
+                                                IsHitTestVisible="False"
+                                                Panel.ZIndex="200" />
+                                    </Grid>
+                                </ScrollViewer>
+                              </StackPanel>
+                            </Border>
+
+                            <!-- 紧凑：模块入口（图标，名称由页面标题唯一展示）+ 当前会话选择器 -->
+                            <!-- 两列 Grid 而非横向 StackPanel：StackPanel 给选择器无限宽度，标题栏放不下时
+                                 选择器按完整宽度排列后被外层裁掉（会话名切成半个字、关闭与箭头不可见）。
+                                 星号列 + 靠左，让选择器拿到真实剩余宽度，名称才会省略。 -->
+                            <Border x:Name="CompactTabStrip" Visibility="Collapsed">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <RadioButton Grid.Column="0" Style="{StaticResource WorkspaceTabHeader}"
+                                                 DataContext="{Binding WorkspaceTab}"
+                                                 IsChecked="{Binding IsActive, Mode=OneWay}"
+                                                 Checked="OnTabHeaderChecked"
+                                                 PreviewMouseLeftButtonDown="OnPageTabPreviewMouseDown"
+                                                 PreviewMouseLeftButtonUp="OnPageTabPreviewMouseUp"
+                                                 ToolTip="{Binding Title}"
+                                                 AutomationProperties.Name="{Binding Title}">
+                                        <!-- DockPanel 而非 StackPanel：本区块不放 StackPanel（见 CompactTabStrip_GivesSelectorRealWidth） -->
+                                        <DockPanel LastChildFill="False" Margin="12,0,8,0">
+                                            <Image Style="{StaticResource Workspace.PageTabIcon}" Margin="0" />
+                                            <TextBlock Text="{Binding Title}" Style="{StaticResource Workspace.TabTitle}"
+                                                       Margin="8,0,0,0" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                            <Button Style="{StaticResource Workspace.PageMenuArrow}" Click="OnPageMenuArrowClick" />
+                                        </DockPanel>
+                                    </RadioButton>
+
+                                    <Rectangle Grid.Column="1"
+                                               Width="1" Height="18"
+                                               Margin="5,0,5,0"
+                                               VerticalAlignment="Center"
+                                               Fill="{DynamicResource Stroke.Default}"
+                                               Opacity="0.7"
+                                               SnapsToDevicePixels="True"
+                                               IsHitTestVisible="False" />
+
+                                    <sessions:SessionTabSelector x:Name="SessionSelector"
+                                                                 Grid.Column="2"
+                                                                 HorizontalAlignment="Left"
+                                                                 VerticalAlignment="Bottom" />
+                                </Grid>
+                            </Border>
+                        </Grid>
+                    </Border>
+
+                <!-- 会话工具（选中会话时）+ 命令面板入口（Ctrl+K）。看会话时搜索框收成放大镜，宽度让给会话工具。 -->
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                <ContentControl x:Name="SessionToolsHost" Content="{Binding SelectedTab}"
+                                VerticalAlignment="Center" Focusable="False" Margin="0,0,2,0"
+                                shell:WindowChrome.IsHitTestVisibleInChrome="True"
+                                Visibility="{Binding IsSessionSelected, Converter={StaticResource BoolToVisibility}}" />
+                <Button x:Name="CommandSearchButton"
+                        Margin="8,0,6,0" Height="28" Width="270" Cursor="Hand"
+                        VerticalAlignment="Center"
+                        ToolTip="搜索主机、会话或命令（Ctrl+K）"
+                        AutomationProperties.Name="搜索主机、会话或命令"
+                        shell:WindowChrome.IsHitTestVisibleInChrome="True"
+                        Command="{Binding OpenCommandPaletteCommand}">
+                    <Button.Template>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="Root" CornerRadius="7" BorderThickness="1"
+                                    BorderBrush="{DynamicResource Stroke.Default}"
+                                    Background="{DynamicResource Bg.Workspace}" Padding="10,0,6,0">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.Search}" Width="13" Height="13"
+                                          Fill="{DynamicResource Text.Tertiary}" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="Label" Grid.Column="1" Text="搜索主机、会话或命令" Margin="8,0,0,0"
+                                               Style="{StaticResource Text.Caption}" VerticalAlignment="Center"
+                                               TextTrimming="CharacterEllipsis" />
+                                    <Border x:Name="Hint" Grid.Column="2" BorderThickness="1" BorderBrush="{DynamicResource Stroke.Default}"
+                                            CornerRadius="4" Padding="5,0" VerticalAlignment="Center">
+                                        <TextBlock Text="Ctrl+K" FontSize="10.5" Foreground="{DynamicResource Text.Tertiary}" />
+                                    </Border>
+                                </Grid>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Root" Property="BorderBrush" Value="{DynamicResource Text.Tertiary}" />
+                                </Trigger>
+                                <!-- 窄窗口（代码后台按宽度设 Tag=Compact）：收成放大镜图标，把宽度让给会话标签 -->
+                                <Trigger Property="Tag" Value="Compact">
+                                    <Setter TargetName="Label" Property="Visibility" Value="Collapsed" />
+                                    <Setter TargetName="Hint" Property="Visibility" Value="Collapsed" />
+                                    <Setter TargetName="Root" Property="Padding" Value="9,0" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Button.Template>
+                </Button>
+                </StackPanel>
+
+                <!-- 窗口控制 -->
+                <StackPanel Grid.Column="3" Orientation="Horizontal">
+                    <!-- 新建入口：与窗口按钮同款，新建连接 / 凭据 / 分组 / 虚拟化来源 -->
+                    <Button x:Name="NewTabButton" Style="{StaticResource CaptionButton}"
+                            Content="{StaticResource Ui.Add}"
+                            Click="OnNewTabButtonClick"
+                            ToolTip="新建（连接 / 凭据 / 分组 / 虚拟化来源）"
+                            ToolTipService.Placement="Left"
+                            AutomationProperties.Name="新建" />
+                    <Button x:Name="SettingsShortcutButton" Style="{StaticResource CaptionButton}"
+                            Content="{StaticResource Ui.Settings}"
+                            Command="{Binding NavigateToCommand}"
+                            CommandParameter="{x:Static vm:NavigationPage.Settings}"
+                            ToolTip="设置 (Ctrl+,)"
+                            ToolTipService.Placement="Left"
+                            AutomationProperties.Name="设置" />
+                    <Button Style="{StaticResource CaptionButton}" Content="{StaticResource Ui.WindowMinimize}"
+                            Click="OnMinimizeClick" ToolTip="最小化" />
+                    <Button x:Name="MaximizeButton" Style="{StaticResource CaptionButton}" Content="{StaticResource Ui.WindowMaximize}"
+                            Click="OnMaximizeClick" ToolTip="最大化" />
+                    <Button Style="{StaticResource CaptionCloseButton}" Content="{StaticResource Ui.Close}"
+                            Click="OnCloseClick" ToolTip="关闭" />
+                </StackPanel>
+            </Grid>
+
+            <!-- ══ 主体 ════════════════════════════════════════════ -->
+            <Grid Grid.Row="1">
+
+                <!-- ── 中央工作区 ────────────────────────────────── -->
+                <Grid Margin="0,0,0,0">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <!-- 会话工具已移到标题栏右侧（与标签同一行），内容区顶部不再单独占一行。 -->
+
+
+                    <!-- 内容区：所有 Tab 内容常驻，仅切换可见性，保证会话不被销毁。
+                         按最新反馈还原为白色内容区（Bg.Layer），不再跟随 Windows 11
+                         灰机身配色思路——这条改动是应用级的，覆盖首页在内的所有页面，
+                         不能只在某一页面单独还原。
+                         会话 Tab（RDP/SSH/VNC）自己在 SessionHostView 里画深色背景，
+                         互不影响。
+                         会话全屏时必须去掉描边和圆角：否则远程画面四周会露出一圈边框。 -->
+                    <!-- S2：内容区与当前标签同底色、贴边铺满，不再是嵌在外框里的圆角卡片（左上角接缝的来源）。 -->
+                    <Border Grid.Row="1"
+                            Background="{DynamicResource Bg.Workspace}"
+                            SnapsToDevicePixels="True">
+                      <Grid>
+                        <!-- 页面数据加载失败横幅：静默失败会让用户对着空白页发懵 -->
+                        <Border Panel.ZIndex="20"
+                                VerticalAlignment="Top"
+                                Background="{DynamicResource Bg.Subtle}"
+                                BorderBrush="{DynamicResource Status.Warning}"
+                                BorderThickness="0,0,0,2"
+                                Padding="16,10"
+                                Visibility="{Binding PageLoadError.Length, Converter={StaticResource CountToVisibility}}">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.Warning}" Width="15" Height="15" Grid.Column="0" Fill="{DynamicResource Status.Warning}" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="1" Text="{Binding PageLoadError}"
+                                           Style="{StaticResource Text.Caption}"
+                                           TextWrapping="Wrap"
+                                           VerticalAlignment="Center"
+                                           Margin="10,0,12,0" />
+                                <Button Grid.Column="2" Style="{StaticResource Button.Secondary}"
+                                        Content="重试" VerticalAlignment="Center"
+                                        Command="{Binding RetryPageLoadCommand}" />
+                            </Grid>
+                        </Border>
+
+                        <!-- 画面宿主绑 HostTabs（顺序固定）：标签换位不能让会话画面重建，否则 RDP / 终端 / VNC 会黑屏 -->
+                        <ItemsControl x:Name="ContentHost" ItemsSource="{Binding HostTabs}"
+                                      HorizontalContentAlignment="Stretch"
+                                      VerticalContentAlignment="Stretch">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <Grid />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemContainerStyle>
+                                <Style TargetType="ContentPresenter">
+                                    <Setter Property="HorizontalAlignment" Value="Stretch" />
+                                    <Setter Property="VerticalAlignment" Value="Stretch" />
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                    <Style.Triggers>
+                                        <!-- 后台自动重连出来的标签：参与布局让会话视图生成并开始连接，但不显示 -->
+                                        <DataTrigger Binding="{Binding IsStartingInBackground, FallbackValue=False}" Value="True">
+                                            <Setter Property="Visibility" Value="Hidden" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding IsActive}" Value="True">
+                                            <Setter Property="Visibility" Value="Visible" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </ItemsControl.ItemContainerStyle>
+                            <ItemsControl.Resources>
+                                <DataTemplate DataType="{x:Type vm:PageTabViewModel}">
+                                    <ContentControl Content="{Binding Page}"
+                                                    HorizontalContentAlignment="Stretch"
+                                                    VerticalContentAlignment="Stretch" />
+                                </DataTemplate>
+                                <DataTemplate DataType="{x:Type vm:SessionTabViewModel}">
+                                    <sessions:SessionHostView />
+                                </DataTemplate>
+                                <!-- 文件传输 Tab：铺满内容区，背景 Bg.Layer 随主题（浅色白 / 深色深灰），无外框。 -->
+                                <DataTemplate DataType="{x:Type vm:FileTransferTabViewModel}">
+                                    <sessions:FileTransferPanel DataContext="{Binding FileTransfer}"
+                                                                ShowCloseButton="False" />
+                                </DataTemplate>
+                            </ItemsControl.Resources>
+                        </ItemsControl>
+                      </Grid>
+                    </Border>
+                </Grid>
+
+            </Grid>
+
+            <!-- ══ 底部状态栏：一条细条，与内容区拉开、给窗口一个明确的下边界 ══ -->
+            <Border Grid.Row="2" Height="24" Background="{DynamicResource Bg.Chrome}"
+                    BorderBrush="{DynamicResource Stroke.Subtle}" BorderThickness="0,1,0,0"
+                    Visibility="{Binding IsSessionFullScreen, Converter={StaticResource InverseBoolToVisibility}}">
+                <Grid Margin="16,0,14,0">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Ellipse Width="7" Height="7" VerticalAlignment="Center"
+                                 Fill="{Binding SessionStatusBrushKey, Converter={StaticResource KeyToBrush}}" />
+                        <Button Style="{StaticResource Text.StatLink}" Content="{Binding SessionStatusText}" Margin="6,0,0,0" FontSize="11"
+                                ToolTip="切换到会话" Click="OnStatusSessionsClick" />
+                        <!-- 当前激活为 Mac 高速画面会话时，在 24px 状态栏轻度展示单行实时流遥测，单击弹出详情卡片 -->
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center"
+                                    Visibility="{Binding ActiveMacStreamTab, Converter={StaticResource NullToVisibility}}">
+                            <Border Width="1" Height="11" Margin="10,0" Background="{DynamicResource Stroke.Default}" VerticalAlignment="Center" />
+                            <Button Style="{StaticResource Text.StatLink}"
+                                    Content="{Binding ActiveMacStreamTab.MacStatusBarSummary}"
+                                    FontFamily="{StaticResource MonoFont}"
+                                    FontSize="10.5"
+                                    AutomationProperties.Name="Mac 高速画面实时遥测"
+                                    ToolTip="单击查看 Mac 高速画面连接质量与完整流遥测"
+                                    Click="OnStatusBarMacTelemetryClick" />
+                        </StackPanel>
+                        <!-- 当前激活为 Windows 高速画面会话时，在 24px 状态栏展示实时编码/帧率/延迟/FEC 遥测，单击弹出详情卡片 -->
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center"
+                                    Visibility="{Binding ActiveWinStreamTab, Converter={StaticResource NullToVisibility}}">
+                            <Border Width="1" Height="11" Margin="10,0" Background="{DynamicResource Stroke.Default}" VerticalAlignment="Center" />
+                            <Button Style="{StaticResource Text.StatLink}"
+                                    Content="{Binding ActiveWinStreamTab.WinStreamStatusBarSummary}"
+                                    FontFamily="{StaticResource MonoFont}"
+                                    FontSize="10.5"
+                                    AutomationProperties.Name="Windows 高速画面实时遥测"
+                                    ToolTip="单击查看 Windows 高速画面连接质量与完整流遥测"
+                                    Click="OnStatusBarWinStreamTelemetryClick" />
+                        </StackPanel>
+                        <!-- 直连设备上下线实时状态提示（12 秒后自动隐去） -->
+                        <StackPanel x:Name="P2pPresenceStatusBlock" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed">
+                            <Border Width="1" Height="11" Margin="10,0" Background="{DynamicResource Stroke.Default}" VerticalAlignment="Center" />
+                            <Ellipse x:Name="P2pPresenceStatusDot" Width="6" Height="6" Margin="0,0,5,0" VerticalAlignment="Center" />
+                            <TextBlock x:Name="P2pPresenceStatusText" FontSize="11" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource Text.Secondary}" />
+                        </StackPanel>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                        <!-- 连接工作台分页：放在状态栏右侧，不占列表区域。仅在连接工作台（非会话模式）且开启分页、有数据时显示。 -->
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,14,0">
+                            <StackPanel.Resources>
+                                <Style x:Key="Pager.Button" TargetType="Button" BasedOn="{StaticResource Button.Subtle}">
+                                    <Setter Property="MinWidth" Value="20" />
+                                    <Setter Property="MinHeight" Value="20" />
+                                    <Setter Property="Height" Value="20" />
+                                    <Setter Property="Padding" Value="5,0" />
+                                    <Setter Property="Margin" Value="1,0" />
+                                    <Setter Property="FontSize" Value="11.5" />
+                                </Style>
+                            </StackPanel.Resources>
+                            <StackPanel.Style>
+                                <Style TargetType="StackPanel">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                    <Style.Triggers>
+                                        <MultiDataTrigger>
+                                            <MultiDataTrigger.Conditions>
+                                                <Condition Binding="{Binding CurrentPage}" Value="{x:Static vm:NavigationPage.Connections}" />
+                                                <Condition Binding="{Binding ConnectionsPage.IsPagerVisible}" Value="True" />
+                                                <!-- 会话模式（选中的是会话 Tab）不显示：分页只属于连接工作台。 -->
+                                                <Condition Binding="{Binding IsSessionSelected}" Value="False" />
+                                            </MultiDataTrigger.Conditions>
+                                            <Setter Property="Visibility" Value="Visible" />
+                                        </MultiDataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </StackPanel.Style>
+                            <Button Style="{StaticResource Pager.Button}" Content="‹" FontSize="14" ToolTip="上一页"
+                                    IsEnabled="{Binding ConnectionsPage.CanGoPrevious}" Command="{Binding ConnectionsPage.PreviousPageCommand}" />
+                            <ItemsControl ItemsSource="{Binding ConnectionsPage.PageButtons}" VerticalAlignment="Center">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate><StackPanel Orientation="Horizontal" /></ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Button Content="{Binding Label}"
+                                                Command="{Binding DataContext.ConnectionsPage.GoToPageCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                CommandParameter="{Binding Number}">
+                                            <Button.Style>
+                                                <Style TargetType="Button" BasedOn="{StaticResource Pager.Button}">
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsEllipsis}" Value="True">
+                                                            <Setter Property="IsEnabled" Value="False" />
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding IsCurrent}" Value="True">
+                                                            <Setter Property="Background" Value="{DynamicResource Brand.Default}" />
+                                                            <Setter Property="Foreground" Value="White" />
+                                                            <Setter Property="FontWeight" Value="SemiBold" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Button.Style>
+                                        </Button>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <Button Style="{StaticResource Pager.Button}" Content="›" FontSize="14" ToolTip="下一页"
+                                    IsEnabled="{Binding ConnectionsPage.CanGoNext}" Command="{Binding ConnectionsPage.NextPageCommand}" />
+                            <ComboBox Style="{StaticResource Filter.Pill.ComboBox.Neutral}" MinWidth="92" MinHeight="20" Height="20" Margin="6,0,0,0"
+                                      FontSize="11.5" ToolTip="每页显示条数" SelectedValuePath="Value"
+                                      ItemsSource="{Binding ConnectionsPage.PageSizeOptions}" SelectedValue="{Binding ConnectionsPage.PageSize}">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding Text}" />
+                                    </DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
+                        </StackPanel>
+                        <!-- 高性能加速通道指示器：语义状态圆点 + 图标 + 关键连接信息，单击直达设置，单击「停止」立即恢复。 -->
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,14,0"
+                                    Visibility="{Binding ShowAccelerationStatus, Converter={StaticResource BoolToVisibility}}">
+                            <Button Cursor="Hand" Focusable="True" VerticalAlignment="Center"
+                                    Foreground="{DynamicResource Text.Secondary}"
+                                    ToolTip="{Binding AccelerationStatusTooltip}"
+                                    Command="{Binding OpenAccelerationStatusCommand}">
+                                <Button.Template>
+                                    <ControlTemplate TargetType="Button">
+                                        <Border x:Name="Root" Background="Transparent" CornerRadius="4" Padding="4,1">
+                                            <ContentPresenter VerticalAlignment="Center" />
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="Root" Property="Background" Value="{DynamicResource Bg.Hover}" />
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Button.Template>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Ellipse Width="7" Height="7" VerticalAlignment="Center" Margin="0,0,5,0"
+                                             Fill="{Binding AccelerationStatusBrushKey, Converter={StaticResource KeyToBrush}}" />
+                                    <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.Proxy}" Width="13" Height="13"
+                                          Fill="{Binding AccelerationStatusBrushKey, Converter={StaticResource KeyToBrush}}" VerticalAlignment="Center" />
+                                    <TextBlock Text="{Binding AccelerationStatusDetail}" FontSize="11"
+                                               Foreground="{DynamicResource Text.Secondary}"
+                                               Margin="5,0,0,0" TextTrimming="CharacterEllipsis" MaxWidth="340" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button Style="{StaticResource Text.StatLink}" Content="停止" FontSize="11" Margin="8,0,0,0"
+                                    ToolTip="停止网络代理并恢复原有系统代理设置"
+                                    Visibility="{Binding CanStopAcceleration, Converter={StaticResource BoolToVisibility}}"
+                                    Command="{Binding StopAccelerationCommand}" />
+                        </StackPanel>
+                        <Button Style="{StaticResource Text.StatLink}" Content="{Binding ConnectionsPage.TotalConnectionsDisplay}" FontSize="11"
+                                ToolTip="在连接工作台查看在线设备" Command="{Binding ShowOnlineDevicesCommand}" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- ══ 命令面板（Ctrl+K）══
+                 用 Popup：它是独立窗口，能盖在远程桌面原生画面（ActiveX）之上，不会被遮住。 -->
+            <Popup x:Name="CommandPalettePopup"
+                   IsOpen="{Binding CommandPalette.IsOpen, Mode=TwoWay}"
+                   Placement="Center" PlacementTarget="{Binding ElementName=RootPadding}"
+                   VerticalOffset="-150"
+                   StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade"
+                   Opened="OnCommandPaletteOpened" Closed="OnCommandPaletteClosed">
+                <Border Width="620" Margin="16" CornerRadius="12" BorderThickness="1"
+                        Background="{DynamicResource Bg.Popup}" BorderBrush="{DynamicResource Stroke.Default}"
+                        DataContext="{Binding CommandPalette}"
+                        TextElement.Foreground="{DynamicResource Text.Primary}">
+                    <Border.Effect>
+                        <DropShadowEffect BlurRadius="28" ShadowDepth="8" Opacity="0.35" Color="#000000" />
+                    </Border.Effect>
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <!-- 输入框 -->
+                        <Grid Height="50" Margin="16,0,12,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Path Style="{StaticResource UiIcon}" Data="{StaticResource Ui.Search}" Width="16" Height="16"
+                                  Fill="{DynamicResource Text.Tertiary}" VerticalAlignment="Center" />
+                            <TextBox x:Name="CommandPaletteInput" Grid.Column="1" Margin="10,0,8,0"
+                                     Text="{Binding Query, UpdateSourceTrigger=PropertyChanged}"
+                                     BorderThickness="0" Background="Transparent" FontSize="14"
+                                     Foreground="{DynamicResource Text.Primary}" CaretBrush="{DynamicResource Brand.Default}"
+                                     VerticalAlignment="Center"
+                                     AutomationProperties.Name="搜索主机、会话或命令"
+                                     PreviewKeyDown="OnCommandPaletteKeyDown" />
+                            <TextBlock Grid.Column="1" Margin="12,0,8,0" IsHitTestVisible="False" VerticalAlignment="Center"
+                                       Text="输入主机名、IP、设备或会话名称；输入 &gt; 只看操作" FontSize="14"
+                                       Foreground="{DynamicResource Text.Tertiary}">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding Query}" Value="">
+                                                <Setter Property="Visibility" Value="Visible" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                            <Border Grid.Column="2" BorderThickness="1" BorderBrush="{DynamicResource Stroke.Default}"
+                                    CornerRadius="4" Padding="5,0" VerticalAlignment="Center">
+                                <TextBlock Text="Esc" FontSize="10.5" Foreground="{DynamicResource Text.Tertiary}" />
+                            </Border>
+                        </Grid>
+
+                        <!-- 结果 -->
+                        <Border Grid.Row="1" BorderBrush="{DynamicResource Stroke.Subtle}" BorderThickness="0,1,0,0">
+                            <Grid>
+                                <ListBox x:Name="CommandPaletteList" MaxHeight="420" Margin="6,4,6,6"
+                                         ItemsSource="{Binding Items}" SelectedItem="{Binding Selected, Mode=TwoWay}"
+                                         Background="Transparent" BorderThickness="0"
+                                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                         KeyboardNavigation.TabNavigation="None" Focusable="False"
+                                         PreviewMouseLeftButtonUp="OnCommandPaletteItemClick">
+                                    <ListBox.ItemContainerStyle>
+                                        <Style TargetType="ListBoxItem">
+                                            <Setter Property="Focusable" Value="False" />
+                                            <Setter Property="AutomationProperties.Name" Value="{Binding Title}" />
+                                            <Setter Property="Template">
+                                                <Setter.Value>
+                                                    <ControlTemplate TargetType="ListBoxItem">
+                                                        <StackPanel>
+                                                            <TextBlock Text="{Binding Group}" FontSize="11" FontWeight="SemiBold"
+                                                                       Foreground="{DynamicResource Text.Tertiary}" Margin="12,10,0,4"
+                                                                       Visibility="{Binding IsFirstInGroup, Converter={StaticResource BoolToVisibility}}" />
+                                                            <Border x:Name="Row" CornerRadius="8" Padding="10,0" Height="38" Background="Transparent">
+                                                                <ContentPresenter VerticalAlignment="Center" />
+                                                            </Border>
+                                                        </StackPanel>
+                                                        <ControlTemplate.Triggers>
+                                                            <Trigger Property="IsSelected" Value="True">
+                                                                <Setter TargetName="Row" Property="Background" Value="{DynamicResource Bg.Selected}" />
+                                                            </Trigger>
+                                                            <Trigger SourceName="Row" Property="IsMouseOver" Value="True">
+                                                                <Setter TargetName="Row" Property="Background" Value="{DynamicResource Bg.Hover}" />
+                                                            </Trigger>
+                                                        </ControlTemplate.Triggers>
+                                                    </ControlTemplate>
+                                                </Setter.Value>
+                                            </Setter>
+                                        </Style>
+                                    </ListBox.ItemContainerStyle>
+                                    <ListBox.ItemTemplate>
+                                        <DataTemplate DataType="{x:Type vm:CommandPaletteItem}">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="28" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <Image Width="22" Height="22" Style="{StaticResource DeviceIcon.Image}"
+                                                       Source="{Binding DeviceIconKey, Converter={StaticResource KeyToImageSource}}"
+                                                       Visibility="{Binding DeviceIconKey, Converter={StaticResource NullToVisibility}}" />
+                                                <Path Width="15" Height="15" Stretch="Uniform" Fill="{DynamicResource Text.Secondary}"
+                                                      HorizontalAlignment="Center"
+                                                      Data="{Binding IconKey, Converter={StaticResource UiIconGeometry}}"
+                                                      Visibility="{Binding IconKey, Converter={StaticResource NullToVisibility}}" />
+                                                <Grid Grid.Column="1" Margin="6,0,0,0" VerticalAlignment="Center"
+                                                      Visibility="{Binding BadgeText, Converter={StaticResource NullToVisibility}}">
+                                                    <Border CornerRadius="6" Opacity="0.13"
+                                                            Background="{Binding BadgeBrushKey, Converter={StaticResource KeyToBrush}}" />
+                                                    <StackPanel Orientation="Horizontal" Margin="3,1,6,1">
+                                                        <Image Style="{StaticResource DeviceIcon.Image}" Width="16" Height="16"
+                                                               Source="{Binding BadgeIconKey, Converter={StaticResource KeyToImageSource}}" />
+                                                        <TextBlock Text="{Binding BadgeText}" FontSize="10" FontWeight="SemiBold" Margin="4,0,0,0" VerticalAlignment="Center"
+                                                                   Foreground="{Binding BadgeBrushKey, Converter={StaticResource KeyToBrush}}" />
+                                                    </StackPanel>
+                                                </Grid>
+                                                <TextBlock Grid.Column="2" Text="{Binding Title}" Margin="8,0,0,0" VerticalAlignment="Center" FontSize="13" Foreground="{DynamicResource Text.Primary}" />
+                                                <TextBlock Grid.Column="3" Text="{Binding Subtitle}" Margin="10,0,8,0" VerticalAlignment="Center"
+                                                           FontFamily="{StaticResource MonoFont}" FontSize="11.5"
+                                                           Foreground="{DynamicResource Text.Tertiary}" TextTrimming="CharacterEllipsis" />
+                                                <TextBlock Grid.Column="4" Text="{Binding Hint}" VerticalAlignment="Center" FontSize="11.5"
+                                                           Foreground="{DynamicResource Text.Tertiary}" />
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ListBox.ItemTemplate>
+                                </ListBox>
+                                <TextBlock Margin="18,16" Text="没有找到。输入完整的主机名或 IP（例如 192.0.2.10）可以直接连接。"
+                                           Style="{StaticResource Text.Caption}" TextWrapping="Wrap"
+                                           Visibility="{Binding IsEmpty, Converter={StaticResource BoolToVisibility}}" />
+                            </Grid>
+                        </Border>
+
+                        <!-- 底部提示 -->
+                        <Border Grid.Row="2" BorderBrush="{DynamicResource Stroke.Subtle}" BorderThickness="0,1,0,0" Padding="16,7">
+                            <TextBlock Style="{StaticResource Text.Caption}" FontSize="11.5"
+                                       Text="↑↓ 选择　↵ 打开　Esc 关闭　·　直接连接不保存设备，密码也不会被记住" />
+                        </Border>
+                    </Grid>
+                </Border>
+            </Popup>
+
+            <!-- 直连设备上下线非打扰浮层提示（右下角状态栏上方，4.5 秒后自动隐去，全屏时自动隐藏） -->
+            <Border x:Name="P2pPresenceToast"
+                    Grid.RowSpan="3"
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Bottom"
+                    Margin="0,0,18,34"
+                    Padding="12,8"
+                    CornerRadius="10"
+                    BorderThickness="1"
+                    Background="{DynamicResource Bg.Popup}"
+                    BorderBrush="{DynamicResource Stroke.Default}"
+                    IsHitTestVisible="False"
+                    Visibility="Collapsed">
+                <Border.Effect>
+                    <DropShadowEffect BlurRadius="14" ShadowDepth="2" Opacity="0.22" Color="#000000" />
+                </Border.Effect>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Ellipse x:Name="P2pPresenceToastDot" Width="8" Height="8" Margin="0,0,8,0" VerticalAlignment="Center" />
+                    <TextBlock x:Name="P2pPresenceToastText" FontSize="12.5" FontWeight="Medium"
+                               Foreground="{DynamicResource Text.Primary}" VerticalAlignment="Center" />
+                </StackPanel>
+            </Border>
+        </Grid>
+    </Border>
+</Window>

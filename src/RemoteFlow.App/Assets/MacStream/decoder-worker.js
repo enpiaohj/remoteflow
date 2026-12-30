@@ -1,0 +1,726 @@
+// Web Worker: receives raw binary H.264 / HEVC Annex-B frames from loopback WebSocket,
+// renders zero-copy GPU VideoFrames via WebGL2 (D3D11/ANGLE) -> Canvas2D,
+// locked to VSync via requestAnimationFrame, and forwards control JSON over the same WebSocket.
+
+let canvas = null;
+let gl = null;
+let glProgram = null;
+let glTex = null;
+let glVao = null;
+let glTexelSizeLoc = null;
+let glSharpnessLoc = null;
+let ctx2d = null;
+let rendererName = '2D';
+
+let decoder = null;
+let ws = null;
+let waitingForKey = true;
+let decodedFrames = 0;
+let framesThisWindow = 0;
+let lastFpsReportMs = performance.now();
+let currentCodec = '';
+let lastDetectedKey = '';
+let currentIsHevc = false;
+let usingHardware = true;
+let hwErrorCount = 0;
+let initializing = false;
+let pendingKeyframe = null;
+// 网易 UU 远程同款零队列最新帧优先渲染（Zero-Queue Latest-Frame-Wins on VSync）：
+// 仅保留 1 帧待呈槽位，若 VSync 前到达更新的解码帧则立刻丢弃旧未呈现帧直接画最新帧；
+// 彻底杜绝多帧 FIFO 缓冲与人工推迟 VSync 带来的操作粘滞、跟手延迟与节奏抖动。
+let pendingFrame = null;
+let rafPending = false;
+let hevcFallbackSent = false;
+let rejectHevc = false;
+let expectedW = 0;
+let expectedH = 0;
+let activeTargetW = 0;
+let activeTargetH = 0;
+let viewportW = 0;
+let viewportH = 0;
+let lastVideoW = 0;
+let lastVideoH = 0;
+let hasUploadedTexture = false;
+let lastPresentMs = 0;
+const frameArrivalMs = new Map();
+let decodeMsSum = 0;
+let decodeMsCount = 0;
+
+function clearPendingFrame() {
+  if (pendingFrame) {
+    try { pendingFrame.close(); } catch {}
+    pendingFrame = null;
+  }
+}
+
+async function initRenderer(offscreen) {
+  canvas = offscreen;
+
+  // 优先使用 WebGL2（Windows Chromium ANGLE/D3D11 零拷贝 GPU 纹理）：
+  // 保持 preserveDrawingBuffer:true 确保静屏、切窗或跳过空帧时画布后缓冲绝不清空闪屏。
+  try {
+    const context = canvas.getContext('webgl2', {
+      alpha: false,
+      antialias: false,
+      depth: false,
+      stencil: false,
+      desynchronized: false,
+      powerPreference: 'high-performance',
+      preserveDrawingBuffer: true,
+    });
+    if (context) {
+      const vsSrc = `#version 300 es
+        const vec2 pos[4] = vec2[4](vec2(-1.0,-1.0), vec2(1.0,-1.0), vec2(-1.0,1.0), vec2(1.0,1.0));
+        const vec2 uv[4]  = vec2[4](vec2(0.0,0.0),   vec2(1.0,0.0),  vec2(0.0,1.0),  vec2(1.0,1.0));
+        out vec2 vUv;
+        void main() {
+          vUv = uv[gl_VertexID];
+          gl_Position = vec4(pos[gl_VertexID], 0.0, 1.0);
+        }`;
+      const fsSrc = `#version 300 es
+        precision mediump float;
+        uniform sampler2D uTex;
+        uniform vec2 uTexelSize;
+        uniform float uSharpness;
+        in vec2 vUv;
+        out vec4 fragColor;
+        void main() {
+          vec3 c = texture(uTex, vUv).rgb;
+          if (uSharpness <= 0.001) {
+            fragColor = vec4(c, 1.0);
+            return;
+          }
+          // 轻量级单通道对比度自适应锐化（CAS 简化版）：零 CPU 开销增强文字与 UI 边缘锐度，抑制振铃效应。
+          vec3 n = texture(uTex, vUv + vec2(0.0, -uTexelSize.y)).rgb;
+          vec3 s = texture(uTex, vUv + vec2(0.0,  uTexelSize.y)).rgb;
+          vec3 e = texture(uTex, vUv + vec2( uTexelSize.x, 0.0)).rgb;
+          vec3 w = texture(uTex, vUv + vec2(-uTexelSize.x, 0.0)).rgb;
+          vec3 mn = min(min(n, s), min(e, w));
+          vec3 mx = max(max(n, s), max(e, w));
+          vec3 minC = min(c, mn);
+          vec3 maxC = max(c, mx);
+          vec3 amp = clamp(min(minC, 1.0 - maxC) / max(maxC, vec3(0.0001)), 0.0, 1.0);
+          float peak = -1.0 / mix(8.0, 5.0, uSharpness);
+          vec3 wt = sqrt(amp) * peak;
+          vec3 outRgb = clamp((c + (n + s + e + w) * wt) / (1.0 + 4.0 * wt), 0.0, 1.0);
+          fragColor = vec4(outRgb, 1.0);
+        }`;
+      const vs = context.createShader(context.VERTEX_SHADER);
+      context.shaderSource(vs, vsSrc);
+      context.compileShader(vs);
+      const fs = context.createShader(context.FRAGMENT_SHADER);
+      context.shaderSource(fs, fsSrc);
+      context.compileShader(fs);
+      const prog = context.createProgram();
+      context.attachShader(prog, vs);
+      context.attachShader(prog, fs);
+      context.linkProgram(prog);
+      if (context.getProgramParameter(prog, context.LINK_STATUS)) {
+        gl = context;
+        glProgram = prog;
+        glVao = gl.createVertexArray();
+        gl.bindVertexArray(glVao);
+        glTex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, glTex);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.useProgram(glProgram);
+        glTexelSizeLoc = gl.getUniformLocation(glProgram, 'uTexelSize');
+        glSharpnessLoc = gl.getUniformLocation(glProgram, 'uSharpness');
+        rendererName = 'WebGL2';
+        return;
+      }
+    }
+  } catch {
+    gl = null;
+  }
+
+  ctx2d = canvas.getContext('2d', { alpha: false, desynchronized: false });
+  rendererName = '2D';
+}
+
+function triggerHevcFallback(reason) {
+  if (hevcFallbackSent) return;
+  hevcFallbackSent = true;
+  rejectHevc = true;
+  waitingForKey = true;
+  decodedFrames = 0;
+  lastDetectedKey = '';
+  pendingKeyframe = null;
+  clearPendingFrame();
+  hasUploadedTexture = false;
+  if (decoder) {
+    try { decoder.close(); } catch {}
+    decoder = null;
+  }
+  self.postMessage({ type: 'fallbackH264', reason: reason || 'HEVC 解码不兼容' });
+}
+
+function syncCanvasBackingSize(fw, fh) {
+  if (!canvas) return;
+  if (fw > 0 && fh > 0 && (fw !== lastVideoW || fh !== lastVideoH)) {
+    lastVideoW = fw;
+    lastVideoH = fh;
+    self.postMessage({ type: 'size', width: fw, height: fh });
+  }
+  // 非 1:1 缩放（无论缩小还是放大，如 2558×1288→2280×1148 或 1920×1080→2291×1289）均让离屏画布直接匹配物理视口尺寸，
+  // 由 WebGL2 单次采样 + 自适应锐化直接输出到物理像素网格，避免先在源分辨率锐化后再被浏览器二次双线性拉伸发糊。
+  // 1:1 像素对齐时保持原始视频分辨率（fw × fh）。
+  const isNativeScale = fw > 0 && fh > 0 && viewportW > 0 && viewportH > 0
+    && Math.abs(viewportW - fw) <= 1 && Math.abs(viewportH - fh) <= 1;
+  const useViewportGrid = fw > 0 && fh > 0 && viewportW > 0 && viewportH > 0 && !isNativeScale;
+  const targetW = useViewportGrid ? viewportW : (fw > 0 ? fw : canvas.width);
+  const targetH = useViewportGrid ? viewportH : (fh > 0 ? fh : canvas.height);
+  if (targetW > 0 && targetH > 0 && (canvas.width !== targetW || canvas.height !== targetH)) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+    if (gl) {
+      gl.viewport(0, 0, targetW, targetH);
+    }
+  }
+}
+
+function drawVideoFrame(frame, fw, fh) {
+  if (!canvas) return;
+  syncCanvasBackingSize(fw, fh);
+
+  if (gl && glTex) {
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.bindTexture(gl.TEXTURE_2D, glTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, frame);
+    hasUploadedTexture = true;
+    if (glTexelSizeLoc && glSharpnessLoc) {
+      gl.uniform2f(glTexelSizeLoc, 1.0 / Math.max(1, canvas.width), 1.0 / Math.max(1, canvas.height));
+      // 1:1 像素直出时不锐化（保留原像素），非 1:1 缩放时在物理输出网格施加 0.32 轻度自适应锐化，提升 Retina 字体锐度。
+      const isNativeScale = viewportW > 0 && viewportH > 0
+        && Math.abs(viewportW - fw) <= 1 && Math.abs(viewportH - fh) <= 1;
+      gl.uniform1f(glSharpnessLoc, isNativeScale ? 0.0 : 0.32);
+    }
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  } else if (ctx2d) {
+    ctx2d.drawImage(frame, 0, 0, canvas.width, canvas.height);
+  }
+}
+
+function redrawLastTexture() {
+  if (!canvas || !gl || !glTex || !hasUploadedTexture || lastVideoW <= 0 || lastVideoH <= 0) return;
+  syncCanvasBackingSize(lastVideoW, lastVideoH);
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  gl.bindTexture(gl.TEXTURE_2D, glTex);
+  if (glTexelSizeLoc && glSharpnessLoc) {
+    gl.uniform2f(glTexelSizeLoc, 1.0 / Math.max(1, canvas.width), 1.0 / Math.max(1, canvas.height));
+    const isNativeScale = viewportW > 0 && viewportH > 0
+      && Math.abs(viewportW - lastVideoW) <= 1 && Math.abs(viewportH - lastVideoH) <= 1;
+    gl.uniform1f(glSharpnessLoc, isNativeScale ? 0.0 : 0.32);
+  }
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+}
+
+function presentPendingFrame() {
+  rafPending = false;
+  const frame = pendingFrame;
+  pendingFrame = null;
+  if (!frame) return;
+  renderOneFrame(frame);
+}
+
+function renderOneFrame(frame) {
+  try {
+    const fw = frame.displayWidth || frame.codedWidth;
+    const fh = frame.displayHeight || frame.codedHeight;
+    const refW = activeTargetW || expectedW;
+    const refH = activeTargetH || expectedH;
+
+    // 关键兜底：部分 Windows D3D11/MFT HEVC 驱动在 WebCodecs Annex-B 下仍会忽略 SPS 尺寸并强行裁切为 1280×720。
+    // 若首帧/分辨率切换后检测到解码输出与 SPS/Mac 实际尺寸严重不符（>16px），立即丢弃错帧并无感切换 H.264。
+    if (currentIsHevc && !hevcFallbackSent && refW >= 320 && refH >= 240 &&
+        (Math.abs(fw - refW) > 16 || Math.abs(fh - refH) > 16)) {
+      triggerHevcFallback(`HEVC 解码输出尺寸异常（实际 ${fw}×${fh}，coded=${frame.codedWidth}×${frame.codedHeight}，预期 ${refW}×${refH}）`);
+      return;
+    }
+
+    drawVideoFrame(frame, fw, fh);
+    const presentNow = performance.now();
+    // 静屏超过 220ms 后突然收到新视频帧（如桌面右键弹出菜单），立即通知主线程 0ms 隐去旧静态补丁层。
+    if (lastPresentMs > 0 && (presentNow - lastPresentMs) >= 220) {
+      self.postMessage({ type: 'frameWake' });
+    }
+    lastPresentMs = presentNow;
+    const arrival = frameArrivalMs.get(frame.timestamp);
+    if (arrival !== undefined) {
+      frameArrivalMs.delete(frame.timestamp);
+      const elapsed = presentNow - arrival;
+      if (elapsed >= 0 && elapsed < 1000) {
+        decodeMsSum += elapsed;
+        decodeMsCount++;
+      }
+    }
+    decodedFrames++;
+    framesThisWindow++;
+    if (decodedFrames === 1) {
+      self.postMessage({
+        type: 'firstFrame',
+        width: fw,
+        height: fh,
+        codedW: frame.codedWidth || 0,
+        codedH: frame.codedHeight || 0,
+        expectedW: refW,
+        expectedH: refH,
+        codec: currentCodec
+      });
+    }
+    const now = presentNow;
+    if (now - lastFpsReportMs >= 1000) {
+      const fps = Math.round((framesThisWindow * 1000) / (now - lastFpsReportMs));
+      const decMs = decodeMsCount > 0 ? Math.round((decodeMsSum / decodeMsCount) * 10) / 10 : 0;
+      framesThisWindow = 0;
+      decodeMsSum = 0;
+      decodeMsCount = 0;
+      lastFpsReportMs = now;
+      self.postMessage({
+        type: 'decoderInfo',
+        hw: usingHardware,
+        fps,
+        decMs,
+        codec: currentCodec,
+        isHevc: currentIsHevc,
+        renderer: rendererName
+      });
+    }
+  } finally {
+    frame.close();
+  }
+}
+
+function enqueueRenderFrame(frame) {
+  if (pendingFrame) {
+    try { pendingFrame.close(); } catch {}
+  }
+  pendingFrame = frame;
+  if (!rafPending) {
+    rafPending = true;
+    self.requestAnimationFrame(presentPendingFrame);
+  }
+}
+
+function extractAvcCodecFromAnnexB(bytes) {
+  for (let i = 0; i + 7 < bytes.length; i++) {
+    let startLen = 0;
+    if (bytes[i] === 0 && bytes[i + 1] === 0 && bytes[i + 2] === 1) startLen = 3;
+    else if (bytes[i] === 0 && bytes[i + 1] === 0 && bytes[i + 2] === 0 && bytes[i + 3] === 1) startLen = 4;
+    if (startLen > 0) {
+      const nalIdx = i + startLen;
+      const nalType = bytes[nalIdx] & 0x1f;
+      if (nalType === 7 && nalIdx + 3 < bytes.length) {
+        const p = bytes[nalIdx + 1].toString(16).padStart(2, '0');
+        const c = bytes[nalIdx + 2].toString(16).padStart(2, '0');
+        const l = bytes[nalIdx + 3].toString(16).padStart(2, '0');
+        return `avc1.${p}${c}${l}`;
+      }
+      i = nalIdx;
+    }
+  }
+  return 'avc1.4d0033';
+}
+
+function reverseBits32(v) {
+  let r = 0;
+  for (let i = 0; i < 32; i++) {
+    r = ((r << 1) | ((v >>> i) & 1)) >>> 0;
+  }
+  return r;
+}
+
+// 解析 HEVC Annex-B 关键帧中的 SPS (NAL type 33)，提取精确 codedWidth / codedHeight 与 RFC 6381 codec 字符串，
+// 避免 Chromium WebCodecs 在省略 codedWidth/codedHeight 时退回默认的 1280×720 裁剪框。
+function parseHevcSps(bytes) {
+  const nals = [];
+  for (let i = 0; i + 3 < bytes.length; i++) {
+    let startLen = 0;
+    if (bytes[i] === 0 && bytes[i + 1] === 0 && bytes[i + 2] === 1) startLen = 3;
+    else if (bytes[i] === 0 && bytes[i + 1] === 0 && bytes[i + 2] === 0 && bytes[i + 3] === 1) startLen = 4;
+    if (startLen > 0) {
+      if (nals.length > 0) nals[nals.length - 1].end = i;
+      nals.push({ start: i + startLen, end: bytes.length });
+      i += startLen - 1;
+    }
+  }
+
+  for (const nal of nals) {
+    if (nal.end - nal.start < 16) continue;
+    const nalType = (bytes[nal.start] >> 1) & 0x3f;
+    if (nalType !== 33) continue; // SPS_NUT
+
+    // 去模拟竞争字节 00 00 03 -> 00 00（跳过 2 字节 HEVC NAL 头）
+    const rbsp = [];
+    for (let p = nal.start + 2; p < nal.end; p++) {
+      if (p + 2 < nal.end && bytes[p] === 0 && bytes[p + 1] === 0 && bytes[p + 2] === 3) {
+        rbsp.push(0, 0);
+        p += 2;
+      } else {
+        rbsp.push(bytes[p]);
+      }
+    }
+
+    let bitPos = 0;
+    const totalBits = rbsp.length * 8;
+    const readBits = (n) => {
+      let val = 0;
+      for (let k = 0; k < n; k++) {
+        if (bitPos >= totalBits) return 0;
+        const b = (rbsp[bitPos >> 3] >> (7 - (bitPos & 7))) & 1;
+        val = (val * 2) + b;
+        bitPos++;
+      }
+      return val;
+    };
+    const readUE = () => {
+      let zeros = 0;
+      while (bitPos < totalBits && readBits(1) === 0 && zeros < 31) zeros++;
+      if (zeros === 0) return 0;
+      return ((1 << zeros) - 1) + readBits(zeros);
+    };
+
+    try {
+      readBits(4); // sps_video_parameter_set_id
+      const maxSubLayersMinus1 = readBits(3);
+      readBits(1); // sps_temporal_id_nesting_flag
+
+      const profileSpace = readBits(2);
+      const tierFlag = readBits(1);
+      const profileIdc = readBits(5);
+      const profileCompat = readBits(32) >>> 0;
+      const constraints = [readBits(8), readBits(8), readBits(8), readBits(8), readBits(8), readBits(8)];
+      const levelIdc = readBits(8);
+
+      const subProf = [];
+      const subLvl = [];
+      for (let i = 0; i < maxSubLayersMinus1; i++) {
+        subProf.push(readBits(1));
+        subLvl.push(readBits(1));
+      }
+      if (maxSubLayersMinus1 > 0) {
+        for (let i = maxSubLayersMinus1; i < 8; i++) readBits(2);
+      }
+      for (let i = 0; i < maxSubLayersMinus1; i++) {
+        if (subProf[i]) { readBits(32); readBits(32); readBits(24); }
+        if (subLvl[i]) { readBits(8); }
+      }
+
+      readUE(); // sps_seq_parameter_set_id
+      const chromaFormatIdc = readUE();
+      if (chromaFormatIdc === 3) readBits(1); // separate_colour_plane_flag
+
+      const picW = readUE();
+      const picH = readUE();
+      let cropL = 0, cropR = 0, cropT = 0, cropB = 0;
+      if (readBits(1) === 1) {
+        cropL = readUE();
+        cropR = readUE();
+        cropT = readUE();
+        cropB = readUE();
+      }
+      const subW = (chromaFormatIdc === 1 || chromaFormatIdc === 2) ? 2 : 1;
+      const subH = (chromaFormatIdc === 1) ? 2 : 1;
+      const width = picW - subW * (cropL + cropR);
+      const height = picH - subH * (cropT + cropB);
+
+      if (width >= 320 && width <= 8192 && height >= 240 && height <= 8192) {
+        const spaceStr = ['', 'A', 'B', 'C'][profileSpace] || '';
+        const compatHex = reverseBits32(profileCompat).toString(16).toUpperCase();
+        const tierChar = tierFlag ? 'H' : 'L';
+        let lastNonZero = constraints.length - 1;
+        while (lastNonZero > 0 && constraints[lastNonZero] === 0) lastNonZero--;
+        const cStr = constraints.slice(0, lastNonZero + 1).map(b => b.toString(16).toUpperCase()).join('.');
+        const codec = `hev1.${spaceStr}${profileIdc}.${compatHex}.${tierChar}${levelIdc}.${cStr}`;
+        return { width, height, codec };
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+async function initDecoder(isHevc, codecStr, codedW, codedH, preferHardware) {
+  if (initializing) return false;
+  initializing = true;
+  try {
+    if (decoder) {
+      try { decoder.close(); } catch {}
+      decoder = null;
+    }
+    if (typeof VideoDecoder === 'undefined') {
+      self.postMessage({ type: 'error', message: '当前 WebView2 运行时不支持 WebCodecs 硬件解码。' });
+      return false;
+    }
+
+    const sizeProps = (codedW >= 320 && codedH >= 240)
+      ? { codedWidth: codedW, codedHeight: codedH, displayAspectWidth: codedW, displayAspectHeight: codedH }
+      : {};
+
+    const candidates = isHevc
+      ? [
+          { codec: codecStr || 'hev1.1.6.L150.90', ...sizeProps, hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true },
+          { codec: 'hev1.1.6.L153.90', ...sizeProps, hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true },
+          { codec: 'hev1.1.6.L150.90', ...sizeProps, hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true },
+          { codec: 'hev1.1.6.L120.90', ...sizeProps, hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true },
+          { codec: codecStr || 'hev1.1.6.L150.90', ...sizeProps, hardwareAcceleration: 'no-preference', optimizeForLatency: true },
+        ]
+      : (preferHardware
+          ? [
+              { codec: codecStr, ...sizeProps, hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true },
+              // 部分 Windows GPU/Chromium 对高分辨率 H.264 显式 codedWidth/L5.2 的 isConfigSupported 过于保守，
+              // 去掉 sizeProps 或回退到标准 L5.1/L4.2 声明即可命中真实 D3D11/NVDEC 硬解（H.264 会自动按 SPS 自适应分辨率）。
+              { codec: codecStr, hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true },
+              { codec: 'avc1.4d0033', ...sizeProps, hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true },
+              { codec: 'avc1.4d0033', hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true },
+              { codec: 'avc1.640033', hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true },
+              { codec: 'avc1.4d002a', hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true },
+              { codec: codecStr, ...sizeProps, hardwareAcceleration: 'no-preference', optimizeForLatency: true },
+              { codec: codecStr, hardwareAcceleration: 'no-preference', optimizeForLatency: true },
+            ]
+          : [
+              { codec: codecStr, ...sizeProps, hardwareAcceleration: 'no-preference', optimizeForLatency: true },
+              { codec: codecStr, hardwareAcceleration: 'no-preference', optimizeForLatency: true },
+              { codec: 'avc1.4d0033', hardwareAcceleration: 'no-preference', optimizeForLatency: true },
+            ]);
+
+    let chosen = null;
+    const probeLog = [];
+    for (const cfg of candidates) {
+      try {
+        const res = await VideoDecoder.isConfigSupported(cfg);
+        probeLog.push(`${cfg.codec}/${cfg.hardwareAcceleration}${cfg.codedWidth ? `@${cfg.codedWidth}x${cfg.codedHeight}` : ''}=${!!(res && res.supported)}`);
+        if (res && res.supported) { chosen = cfg; break; }
+      } catch {
+        probeLog.push(`${cfg.codec}/${cfg.hardwareAcceleration}=err`);
+      }
+    }
+
+    if (!chosen) {
+      if (isHevc && !hevcFallbackSent) {
+        triggerHevcFallback(`硬件解码不支持 ${codecStr || 'HEVC'} (${codedW}×${codedH})`);
+        return false;
+      }
+      self.postMessage({ type: 'error', message: '未找到可用的硬件解码配置。' });
+      return false;
+    }
+
+    usingHardware = chosen.hardwareAcceleration === 'prefer-hardware';
+    currentCodec = chosen.codec;
+    currentIsHevc = isHevc;
+    activeTargetW = codedW || expectedW;
+    activeTargetH = codedH || expectedH;
+
+    self.postMessage({
+      type: 'decoderLog',
+      message: `选定解码器：${chosen.codec} (${chosen.hardwareAcceleration}${chosen.codedWidth ? ` ${chosen.codedWidth}x${chosen.codedHeight}` : ''})；探测：${probeLog.join(', ')}`
+    });
+
+    decoder = new VideoDecoder({
+      output: (frame) => {
+        hwErrorCount = 0;
+        enqueueRenderFrame(frame);
+      },
+      error: (err) => {
+        const msg = err?.message || String(err);
+        waitingForKey = true;
+        clearPendingFrame();
+        self.postMessage({ type: 'decoderLog', message: `VideoDecoder 错误（hw=${usingHardware}, errCount=${hwErrorCount + 1}）：${msg}` });
+        if (currentIsHevc && !hevcFallbackSent) {
+          triggerHevcFallback('HEVC 解码错误：' + msg);
+          return;
+        }
+        self.postMessage({ type: 'requestIdr' });
+        if (usingHardware) {
+          hwErrorCount++;
+          // 单次丢包/花帧导致的瞬时解码错误不应永久降级为软解，先用硬解重试 3 次，连续失败再兜底软解。
+          const keepHw = hwErrorCount < 3;
+          initDecoder(false, currentCodec || 'avc1.4d0033', activeTargetW, activeTargetH, keepHw);
+        } else {
+          self.postMessage({ type: 'error', message: '视频解码错误：' + msg });
+        }
+      }
+    });
+
+    decoder.configure(chosen);
+    waitingForKey = true;
+    self.postMessage({
+      type: 'decoderInfo',
+      hw: usingHardware,
+      fps: 0,
+      codec: currentCodec,
+      isHevc: currentIsHevc,
+      renderer: rendererName
+    });
+    return true;
+  } finally {
+    initializing = false;
+    if (pendingKeyframe) {
+      const k = pendingKeyframe;
+      pendingKeyframe = null;
+      feedFrame(true, k.tsUs, k.payload);
+    }
+  }
+}
+
+let lastWorkerIdrReqMs = 0;
+
+function requestIdrDebounced() {
+  const now = performance.now();
+  if (now - lastWorkerIdrReqMs < 180) return;
+  lastWorkerIdrReqMs = now;
+  self.postMessage({ type: 'requestIdr' });
+}
+
+function feedFrame(isKey, tsUs, payload) {
+  if (!decoder || decoder.state !== 'configured') return;
+  if (waitingForKey && !isKey) return;
+  if (isKey) waitingForKey = false;
+
+  // 严控硬解排队上限（≤4 帧），避免解码队列积压导致输入延迟。
+  if (!isKey && decoder.decodeQueueSize > 4) {
+    waitingForKey = true;
+    requestIdrDebounced();
+    return;
+  }
+
+  if (frameArrivalMs.size > 32) frameArrivalMs.clear();
+  frameArrivalMs.set(tsUs, performance.now());
+
+  try {
+    decoder.decode(new EncodedVideoChunk({
+      type: isKey ? 'key' : 'delta',
+      timestamp: tsUs,
+      data: payload
+    }));
+  } catch (err) {
+    waitingForKey = true;
+    clearPendingFrame();
+    if (currentIsHevc && !hevcFallbackSent) {
+      triggerHevcFallback('HEVC decode 异常：' + (err?.message || err));
+    } else {
+      requestIdrDebounced();
+    }
+  }
+}
+
+function connectWs(url) {
+  if (ws) {
+    try { ws.close(); } catch {}
+    ws = null;
+  }
+  ws = new WebSocket(url);
+  ws.binaryType = 'arraybuffer';
+  ws.onopen = () => {
+    waitingForKey = true;
+    self.postMessage({ type: 'wsOpen' });
+  };
+  ws.onmessage = (ev) => {
+    if (!(ev.data instanceof ArrayBuffer) || ev.data.byteLength <= 9) return;
+
+    const view = new DataView(ev.data);
+    const flags = view.getUint8(0);
+    const isKey = (flags & 1) !== 0;
+    const isHevc = (flags & 2) !== 0;
+    const tsUs = Number(view.getBigInt64(1, false));
+    const payload = new Uint8Array(ev.data, 9);
+
+    if (rejectHevc && isHevc) return;
+
+    if (isKey) {
+      let codecStr = 'avc1.4d0033';
+      let codedW = expectedW;
+      let codedH = expectedH;
+      if (isHevc) {
+        const sps = parseHevcSps(payload);
+        if (sps) {
+          codecStr = sps.codec;
+          codedW = sps.width;
+          codedH = sps.height;
+        } else {
+          codecStr = 'hev1.1.6.L150.90';
+        }
+      } else {
+        codecStr = extractAvcCodecFromAnnexB(payload);
+      }
+
+      const keySig = `${isHevc ? 'hevc' : 'h264'}:${codecStr}:${codedW}x${codedH}`;
+      if (!decoder || decoder.state !== 'configured' || keySig !== lastDetectedKey) {
+        lastDetectedKey = keySig;
+        pendingKeyframe = { tsUs, payload };
+        initDecoder(isHevc, codecStr, codedW, codedH, true);
+        return;
+      }
+    }
+
+    if (initializing) {
+      if (isKey) pendingKeyframe = { tsUs, payload };
+      return;
+    }
+
+    feedFrame(isKey, tsUs, payload);
+  };
+  ws.onerror = () => {
+    self.postMessage({ type: 'wsError' });
+  };
+}
+
+self.onmessage = async (ev) => {
+  const msg = ev.data;
+  if (!msg) return;
+  if (msg.type === 'ctrl') {
+    if (ws && ws.readyState === WebSocket.OPEN && msg.json) {
+      ws.send(msg.json);
+    }
+    return;
+  }
+  if (msg.type === 'expectedSize') {
+    if (msg.width > 0 && msg.height > 0) {
+      expectedW = msg.width | 0;
+      expectedH = msg.height | 0;
+    }
+    return;
+  }
+  if (msg.type === 'viewport') {
+    if (msg.width > 0 && msg.height > 0) {
+      viewportW = msg.width | 0;
+      viewportH = msg.height | 0;
+      if (hasUploadedTexture && !pendingFrame) {
+        redrawLastTexture();
+      }
+    }
+    return;
+  }
+  if (msg.type === 'redraw') {
+    if (hasUploadedTexture && !pendingFrame) {
+      redrawLastTexture();
+    }
+    return;
+  }
+  if (msg.type === 'init') {
+    if (msg.expectedWidth > 0 && msg.expectedHeight > 0) {
+      expectedW = msg.expectedWidth | 0;
+      expectedH = msg.expectedHeight | 0;
+    }
+    await initRenderer(msg.canvas);
+    if (msg.wsUrl) connectWs(msg.wsUrl);
+  } else if (msg.type === 'connect' && msg.wsUrl) {
+    if (msg.expectedWidth > 0 && msg.expectedHeight > 0) {
+      expectedW = msg.expectedWidth | 0;
+      expectedH = msg.expectedHeight | 0;
+    }
+    connectWs(msg.wsUrl);
+  } else if (msg.type === 'stop') {
+    clearPendingFrame();
+    hasUploadedTexture = false;
+    lastPresentMs = 0;
+    rafPending = false;
+    if (ws) { try { ws.close(); } catch {} ws = null; }
+    if (decoder) { try { decoder.close(); } catch {} decoder = null; }
+  }
+};

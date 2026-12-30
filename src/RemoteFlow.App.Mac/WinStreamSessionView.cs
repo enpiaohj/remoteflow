@@ -1,0 +1,646 @@
+using System.Text.Json;
+using AppKit;
+using CoreGraphics;
+using Foundation;
+using Microsoft.Extensions.Logging;
+using RemoteFlow.Core.Models;
+using RemoteFlow.Core.Sessions;
+using RemoteFlow.Core.WinStream;
+using RemoteFlow.Protocol.Vnc;
+
+namespace RemoteFlow.App.Mac;
+
+/// <summary>
+/// macOS 侧 Windows 高速画面（WinStream）会话视图 —— 完整对齐 Windows 版 <c>WinStreamSessionView</c>：
+/// <list type="bullet">
+///   <item>经 <see cref="StreamWebViewHost"/>（<c>http://127.0.0.1</c> 安全上下文 + WebCodecs VideoToolbox H.264/HEVC 硬解 + WebGL2）满幅铺满渲染，不单独占用顶部控制行；</item>
+///   <item>自动上报 HEVC 硬解能力与视口物理尺寸，响应分辨率动态变化（<c>expectedSize</c>）、8 秒首帧看门狗、双向剪贴板与按需警告横幅；</item>
+///   <item>通过 <see cref="IFastStreamSessionController"/> 将实时遥测与画质/缩放/刷新/切屏/Ctrl+Alt+Del/标准 RDP 回退内嵌到统一标题栏右侧。</item>
+/// </list>
+/// </summary>
+public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
+{
+    private readonly WinStreamSession _session;
+    private readonly ILogger? _logger;
+    private readonly StreamWebViewHost _host = new();
+    private readonly NSView _noticeBanner;
+    private readonly NSTextField _noticeLabel;
+    private readonly NSView _overlayCard;
+    private readonly NSTextField _statusLabel;
+    private readonly NSButton _reconnectBtn;
+    private readonly NSButton _fallbackRdpOverlayBtn;
+
+    private NSTimer? _clipboardTimer;
+    private NSTimer? _firstFrameTimer;
+    private NSTimer? _resizeTimer;
+    private string _lastClipboardText = string.Empty;
+    private bool _playerReady;
+    private bool _playerStarted;
+    private bool _firstFrameSeen;
+    private bool _supportsHevc;
+    private bool _fitMode = true;
+    private bool _detached;
+    private int _lastReportedW;
+    private int _lastReportedH;
+    private int _decodedFps;
+    private double _decodeMs;
+    private string _rendererName = "WebGL2";
+    private string _linkBadgeText = "连接中…";
+    private string _fullTelemetry = "正在建立 Windows 高速画面连接…";
+    private DateTime? _connectedSinceUtc;
+    private DateTime _lastTelemetryAt = DateTime.Now;
+    private int _lastRttMs = -1;
+    private int _jitterMs;
+    private double _lastEncodeMs;
+    private int _lastWidth;
+    private int _lastHeight;
+    private int _lastFps;
+    private int _lastBitrateKbps;
+    private long _lastFecRecovered;
+    private long _lastLostFrames;
+
+    public event EventHandler? ReconnectRequested;
+    public event EventHandler? FallbackStandardRdpRequested;
+    public event EventHandler? FullScreenRequested;
+    public event Action<string>? HudTextUpdated;
+    public event Action? SessionChromeUpdated;
+
+    public bool IsConnected => _session.State == ConnectionState.Connected;
+    public bool IsFailed => _session.State is ConnectionState.Failed or ConnectionState.Disconnected;
+    public string LinkBadgeText => _linkBadgeText;
+    public string FullTelemetryText => _fullTelemetry;
+    public int QualityIndex => (int)_session.CurrentQuality;
+    public string[] QualityLabels { get; } = ["流畅（低延迟）", "均衡（60Hz）", "超清原画（高刷）"];
+    public string CurrentQualityBadgeLabel
+    {
+        get
+        {
+            var fps = _session.TargetFps > 0 ? _session.TargetFps : (_session.CurrentQuality == WinStreamQuality.Smooth ? 30 : 60);
+            var name = _session.CurrentQuality switch
+            {
+                WinStreamQuality.Smooth => "流畅",
+                WinStreamQuality.Balanced => "均衡",
+                _ => "超清",
+            };
+            return $"{name} · {fps}Hz";
+        }
+    }
+    public bool IsFitMode => _fitMode;
+    public bool HasMultipleDisplays => _session.DisplayCount > 1;
+    public bool SupportsCtrlAltDel => true;
+    public string FallbackStandardLabel => "切换到标准 RDP";
+
+    public FastStreamQualitySnapshot GetQualitySnapshot()
+    {
+        var rtt = _lastRttMs;
+        var (grade, level) = !IsConnected
+            ? (IsFailed ? ("已断开", 3) : ("连接中", 2))
+            : rtt < 0 ? ("已连接", 0)
+            : rtt <= 40 ? ("优秀", 0)
+            : rtt <= 80 ? ("良好", 1)
+            : rtt <= 140 ? ("一般", 2)
+            : ("较差", 3);
+
+        var p2pId = _session.Profile.Network.P2pTargetDeviceId;
+        var hasCode = p2pId is { } targetGuid && targetGuid != Guid.Empty;
+        var devCodeLabel = hasCode ? "设备识别码" : "目标地址";
+        var devCodeVal = hasCode
+            ? RemoteFlow.Core.P2p.HardwareDeviceIdentity.FormatDeviceCode(p2pId!.Value)
+            : $"{_session.Profile.Host}:{_session.Profile.Port}";
+        var ep = _session.TransportEndpoint;
+        var route = string.IsNullOrWhiteSpace(ep) ? _session.TransportMode : $"{_session.TransportMode}（{ep}）";
+        var codec = _session.ActiveCodec.ToUpperInvariant();
+        var w = _lastWidth > 0 ? _lastWidth : _session.RemoteWidth;
+        var h = _lastHeight > 0 ? _lastHeight : _session.RemoteHeight;
+        var fps = _decodedFps > 0 ? _decodedFps : _lastFps;
+        var breakdown = $"编 {_lastEncodeMs:0.0}ms · 解 {_decodeMs:0.0}ms · 网 {(rtt >= 0 ? $"{rtt}ms" : "--")}";
+        var mbps = _lastBitrateKbps / 1000.0;
+        var proto = _session.Kind == SessionKind.WinStreamTunnel ? "SSH 隧道高速直连" : "点对点高速直连";
+        var encSummary = _session.Kind == SessionKind.WinStreamTunnel
+            ? $"SSH 加密隧道高速画面（{_session.Profile.Host}）"
+            : $"端到端加密 {_session.TransportMode} 点对点直连" + (string.IsNullOrWhiteSpace(ep) ? string.Empty : $"（{ep}）");
+
+        return new FastStreamQualitySnapshot(
+            SessionTitle: _session.Profile.Name,
+            StateText: IsConnected ? "已连接" : (IsFailed ? "已断开" : "连接中"),
+            IsConnected: IsConnected,
+            IsFailed: IsFailed,
+            QualityGrade: grade,
+            QualityLevel: level,
+            RttMs: rtt,
+            JitterMs: _jitterMs,
+            LossPercent: 0,
+            ConnectedSinceUtc: _connectedSinceUtc,
+            ReconnectCount: 0,
+            ProtocolDisplay: proto,
+            DeviceCodeLabel: devCodeLabel,
+            DeviceCodeValue: devCodeVal,
+            RouteDisplay: route,
+            TransportMode: _session.TransportMode,
+            CodecPipelineDisplay: $"{codec} 硬解 · {_rendererName}",
+            ResolutionFpsDisplay: IsConnected && fps <= 10 ? $"{w}×{h} · {fps} FPS（静屏节能）" : $"{w}×{h} · {fps} FPS",
+            ScaleModeDisplay: _fitMode ? "等比适应" : "原始 1:1",
+            LatencyBreakdownDisplay: breakdown,
+            BitrateDisplay: $"{mbps:0.1} Mbps",
+            DropFecDisplay: $"丢帧 0 · FEC 修复 {_lastFecRecovered} / 失帧 {_lastLostFrames}",
+            AgentRowLabel: "硬件编码器",
+            AgentRowValue: string.IsNullOrWhiteSpace(_session.EncoderName) ? "Windows Media Foundation" : _session.EncoderName,
+            EncryptionSummary: encSummary,
+            LastTelemetryTime: _lastTelemetryAt.ToString("HH:mm:ss"));
+    }
+
+    public WinStreamSessionView(WinStreamSession session, ILogger? logger = null)
+    {
+        _session = session;
+        _logger = logger;
+        TranslatesAutoresizingMaskIntoConstraints = false;
+        WantsLayer = true;
+        Layer!.BackgroundColor = NSColor.FromRgb(12 / 255f, 13 / 255f, 16 / 255f).CGColor;
+
+        // ── 按需警告横幅（UIPI / 安全桌面等提醒，正常时隐藏，浮于画面顶部）──
+        _noticeBanner = new NSView { TranslatesAutoresizingMaskIntoConstraints = false, WantsLayer = true, Hidden = true };
+        _noticeBanner.Layer!.BackgroundColor = NSColor.FromRgba(42 / 255f, 34 / 255f, 18 / 255f, 0.94f).CGColor;
+        _noticeLabel = new NSTextField
+        {
+            StringValue = string.Empty,
+            Bordered = false, Editable = false, Selectable = false, DrawsBackground = false,
+            Font = NSFont.SystemFontOfSize(12),
+            TextColor = NSColor.FromRgb(253 / 255f, 230 / 255f, 138 / 255f),
+            LineBreakMode = NSLineBreakMode.ByWordWrapping,
+            MaximumNumberOfLines = 2,
+            TranslatesAutoresizingMaskIntoConstraints = false,
+        };
+        var noticeRdpBtn = MakeBarButton("以标准 RDP 打开", () => FallbackStandardRdpRequested?.Invoke(this, EventArgs.Empty));
+        var noticeCloseBtn = MakeBarButton("知道了", () => _noticeBanner.Hidden = true);
+        _noticeBanner.AddSubview(_noticeLabel);
+        _noticeBanner.AddSubview(noticeRdpBtn);
+        _noticeBanner.AddSubview(noticeCloseBtn);
+        NSLayoutConstraint.ActivateConstraints(new[]
+        {
+            _noticeLabel.LeadingAnchor.ConstraintEqualTo(_noticeBanner.LeadingAnchor, 14),
+            _noticeLabel.CenterYAnchor.ConstraintEqualTo(_noticeBanner.CenterYAnchor),
+            _noticeLabel.TrailingAnchor.ConstraintLessThanOrEqualTo(noticeRdpBtn.LeadingAnchor, -10),
+            noticeRdpBtn.TrailingAnchor.ConstraintEqualTo(noticeCloseBtn.LeadingAnchor, -6),
+            noticeRdpBtn.CenterYAnchor.ConstraintEqualTo(_noticeBanner.CenterYAnchor),
+            noticeCloseBtn.TrailingAnchor.ConstraintEqualTo(_noticeBanner.TrailingAnchor, -10),
+            noticeCloseBtn.CenterYAnchor.ConstraintEqualTo(_noticeBanner.CenterYAnchor),
+            _noticeBanner.HeightAnchor.ConstraintEqualTo(36),
+        });
+
+        // ── 连接中 / 断开浮层卡片 ──
+        _overlayCard = new NSView { TranslatesAutoresizingMaskIntoConstraints = false, WantsLayer = true };
+        _overlayCard.Layer!.CornerRadius = 10;
+        _overlayCard.Layer.BackgroundColor = NSColor.FromRgba(20 / 255f, 22 / 255f, 28 / 255f, 0.90f).CGColor;
+        _overlayCard.Layer.BorderWidth = 1;
+        _overlayCard.Layer.BorderColor = NSColor.White.ColorWithAlphaComponent(0.10f).CGColor;
+
+        _statusLabel = new NSTextField
+        {
+            StringValue = "正在建立 Windows 高速画面连接…",
+            Bordered = false, Editable = false, Selectable = false, DrawsBackground = false,
+            Alignment = NSTextAlignment.Center,
+            Font = NSFont.SystemFontOfSize(13.5f, NSFontWeight.Medium),
+            TextColor = NSColor.White,
+            LineBreakMode = NSLineBreakMode.ByWordWrapping,
+            MaximumNumberOfLines = 4,
+            PreferredMaxLayoutWidth = 420,
+            TranslatesAutoresizingMaskIntoConstraints = false,
+        };
+        _reconnectBtn = MakeBarButton("重新连接", () => ReconnectRequested?.Invoke(this, EventArgs.Empty));
+        _reconnectBtn.Hidden = true;
+        _fallbackRdpOverlayBtn = MakeBarButton("以标准 RDP 打开", () => FallbackStandardRdpRequested?.Invoke(this, EventArgs.Empty));
+        _fallbackRdpOverlayBtn.Hidden = true;
+
+        var overlayBtns = new NSStackView
+        {
+            Orientation = NSUserInterfaceLayoutOrientation.Horizontal,
+            Spacing = 8,
+            DetachesHiddenViews = true,
+            TranslatesAutoresizingMaskIntoConstraints = false,
+        };
+        overlayBtns.AddArrangedSubview(_reconnectBtn);
+        overlayBtns.AddArrangedSubview(_fallbackRdpOverlayBtn);
+
+        var overlayCol = new NSStackView
+        {
+            Orientation = NSUserInterfaceLayoutOrientation.Vertical,
+            Alignment = NSLayoutAttribute.CenterX,
+            Spacing = 12,
+            EdgeInsets = new NSEdgeInsets(18, 24, 18, 24),
+            DetachesHiddenViews = true,
+            TranslatesAutoresizingMaskIntoConstraints = false,
+        };
+        overlayCol.AddArrangedSubview(_statusLabel);
+        overlayCol.AddArrangedSubview(overlayBtns);
+        _overlayCard.AddSubview(overlayCol);
+        NSLayoutConstraint.ActivateConstraints(new[]
+        {
+            overlayCol.LeadingAnchor.ConstraintEqualTo(_overlayCard.LeadingAnchor),
+            overlayCol.TrailingAnchor.ConstraintEqualTo(_overlayCard.TrailingAnchor),
+            overlayCol.TopAnchor.ConstraintEqualTo(_overlayCard.TopAnchor),
+            overlayCol.BottomAnchor.ConstraintEqualTo(_overlayCard.BottomAnchor),
+        });
+
+        AddSubview(_host);
+        AddSubview(_noticeBanner);
+        AddSubview(_overlayCard);
+
+        NSLayoutConstraint.ActivateConstraints(new[]
+        {
+            _host.LeadingAnchor.ConstraintEqualTo(LeadingAnchor),
+            _host.TrailingAnchor.ConstraintEqualTo(TrailingAnchor),
+            _host.TopAnchor.ConstraintEqualTo(TopAnchor),
+            _host.BottomAnchor.ConstraintEqualTo(BottomAnchor),
+
+            _noticeBanner.LeadingAnchor.ConstraintEqualTo(LeadingAnchor),
+            _noticeBanner.TrailingAnchor.ConstraintEqualTo(TrailingAnchor),
+            _noticeBanner.TopAnchor.ConstraintEqualTo(TopAnchor),
+
+            _overlayCard.CenterXAnchor.ConstraintEqualTo(_host.CenterXAnchor),
+            _overlayCard.CenterYAnchor.ConstraintEqualTo(_host.CenterYAnchor),
+        });
+
+        _host.MessageReceived += OnFrontendMessage;
+        _session.StateChanged += OnStateChanged;
+        _session.ConnectNoticeChanged += OnConnectNoticeChanged;
+        _session.VideoSizeChanged += OnVideoSizeChanged;
+        _session.PatchMessageReceived += OnPatchMessage;
+        _session.CursorMessageReceived += OnCursorMessage;
+        _session.ClipboardTextReceived += OnRemoteClipboardText;
+        _session.StatsUpdated += OnStatsUpdated;
+        _session.NoticeRaised += OnNoticeRaised;
+        _session.NoticeCleared += OnNoticeCleared;
+
+        _clipboardTimer = NSTimer.CreateRepeatingTimer(TimeSpan.FromMilliseconds(750), _ => PollLocalClipboard());
+        NSRunLoop.Main.AddTimer(_clipboardTimer, NSRunLoopMode.Common);
+
+        if (_session.State == ConnectionState.Connected)
+        {
+            OnConnectedUi();
+        }
+    }
+
+    public override void Layout()
+    {
+        base.Layout();
+        if (_detached || _session.State != ConnectionState.Connected) return;
+        _resizeTimer?.Invalidate();
+        _resizeTimer = NSTimer.CreateTimer(TimeSpan.FromMilliseconds(350), _ => ReportPhysicalViewport());
+        NSRunLoop.Main.AddTimer(_resizeTimer, NSRunLoopMode.Common);
+    }
+
+    public void Detach()
+    {
+        _detached = true;
+        _clipboardTimer?.Invalidate();
+        _clipboardTimer = null;
+        _firstFrameTimer?.Invalidate();
+        _firstFrameTimer = null;
+        _resizeTimer?.Invalidate();
+        _resizeTimer = null;
+
+        _host.MessageReceived -= OnFrontendMessage;
+        _session.StateChanged -= OnStateChanged;
+        _session.ConnectNoticeChanged -= OnConnectNoticeChanged;
+        _session.VideoSizeChanged -= OnVideoSizeChanged;
+        _session.PatchMessageReceived -= OnPatchMessage;
+        _session.CursorMessageReceived -= OnCursorMessage;
+        _session.ClipboardTextReceived -= OnRemoteClipboardText;
+        _session.StatsUpdated -= OnStatsUpdated;
+        _session.NoticeRaised -= OnNoticeRaised;
+        _session.NoticeCleared -= OnNoticeCleared;
+        _host.Teardown();
+    }
+
+    public void SelectQuality(int index)
+    {
+        if (index < 0 || index > 2) return;
+        _ = _session.SetQualityAsync((WinStreamQuality)index);
+        SessionChromeUpdated?.Invoke();
+    }
+
+    public void SetFitMode(bool fit)
+    {
+        if (_fitMode == fit) return;
+        _fitMode = fit;
+        _host.PostJson(new { type = "scale", scaleMode = _fitMode ? "fit" : "original" });
+        SessionChromeUpdated?.Invoke();
+    }
+
+    public void ToggleScaleMode() => SetFitMode(!_fitMode);
+
+    public void RefreshKeyFrame() => _ = _session.RequestKeyFrameAsync();
+
+    public void CycleDisplay()
+    {
+        if (_session.DisplayCount <= 1) return;
+        var next = (_session.ActiveDisplay + 1) % _session.DisplayCount;
+        _ = _session.SwitchDisplayAsync(next);
+    }
+
+    public void SendCtrlAltDel() => _ = _session.SendCtrlAltDelAsync();
+    public void RequestFallbackStandard() => FallbackStandardRdpRequested?.Invoke(this, EventArgs.Empty);
+    public void RequestReconnect() => ReconnectRequested?.Invoke(this, EventArgs.Empty);
+    public void RequestFullScreen() => FullScreenRequested?.Invoke(this, EventArgs.Empty);
+
+    private void ReportPhysicalViewport()
+    {
+        if (_detached || _session.State != ConnectionState.Connected) return;
+        var scale = Math.Min((double)(Window?.BackingScaleFactor ?? 1), 2.0);
+        var w = (int)Math.Round(_host.Bounds.Width * scale);
+        var h = (int)Math.Round(_host.Bounds.Height * scale);
+        if (w < 320 || h < 240) return;
+        if (Math.Abs(w - _lastReportedW) < 4 && Math.Abs(h - _lastReportedH) < 4) return;
+        _lastReportedW = w;
+        _lastReportedH = h;
+        _ = _session.SetClientViewportAsync(w, h);
+    }
+
+    private void OnConnectNoticeChanged(object? sender, EventArgs e)
+    {
+        var notice = _session.ConnectNotice;
+        if (string.IsNullOrWhiteSpace(notice)) return;
+        NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+        {
+            if (_detached || _firstFrameSeen) return;
+            _statusLabel.StringValue = notice;
+            _fullTelemetry = notice;
+            SessionChromeUpdated?.Invoke();
+        });
+    }
+
+    private void OnStateChanged(object? sender, SessionStateChangedEventArgs e)
+    {
+        NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+        {
+            if (_detached) return;
+            switch (e.NewState)
+            {
+                case ConnectionState.Connected:
+                    OnConnectedUi();
+                    break;
+                case ConnectionState.Failed:
+                case ConnectionState.Disconnected:
+                    _firstFrameTimer?.Invalidate();
+                    var msg = string.IsNullOrWhiteSpace(_session.ErrorMessage)
+                        ? "Windows 高速画面会话已断开"
+                        : _session.ErrorMessage;
+                    _statusLabel.StringValue = msg;
+                    _linkBadgeText = "已断开";
+                    _fullTelemetry = msg;
+                    _overlayCard.Hidden = false;
+                    _reconnectBtn.Hidden = false;
+                    _fallbackRdpOverlayBtn.Hidden = false;
+                    SessionChromeUpdated?.Invoke();
+                    break;
+            }
+        });
+    }
+
+    private void OnConnectedUi()
+    {
+        _connectedSinceUtc ??= DateTime.UtcNow;
+        _reconnectBtn.Hidden = true;
+        _fallbackRdpOverlayBtn.Hidden = true;
+        _linkBadgeText = _lastRttMs >= 0 ? $"{_session.TransportMode} {_lastRttMs}ms" : _session.TransportMode;
+        if (!_firstFrameSeen)
+        {
+            _statusLabel.StringValue = "已连接，正在等待 Windows 高速画面首帧…";
+        }
+        if (_supportsHevc)
+        {
+            _ = _session.SetPreferHevcAsync(true);
+        }
+        ReportPhysicalViewport();
+        TryStartPlayer();
+        SessionChromeUpdated?.Invoke();
+    }
+
+    private void TryStartPlayer()
+    {
+        if (_detached || !_playerReady || _playerStarted || _session.State != ConnectionState.Connected) return;
+        _playerStarted = true;
+        _logger?.LogInformation("WinStream (macOS) 启动播放器：expected={W}x{H} ws={Ws} hevc={Hevc}",
+            _session.RemoteWidth, _session.RemoteHeight, _session.BridgeWebSocketUrl, _supportsHevc);
+
+        _host.PostJson(new { type = "placeholder", visible = true, text = "正在等待 Windows 高速画面首帧…" });
+        _host.PostJson(new
+        {
+            type = "start",
+            wsUrl = _session.BridgeWebSocketUrl,
+            viewOnly = _session.Profile.Vnc.ViewOnly,
+            ctrlToCmd = false,
+            nativeKeyboard = false,
+            physicalOriginal = true,
+            scaleMode = _fitMode ? "fit" : "original",
+            expectedWidth = _session.RemoteWidth,
+            expectedHeight = _session.RemoteHeight,
+        });
+        _host.FocusWeb();
+
+        _firstFrameTimer?.Invalidate();
+        _firstFrameTimer = NSTimer.CreateTimer(TimeSpan.FromSeconds(8), _timer =>
+        {
+            if (_detached || _firstFrameSeen || _session.State != ConnectionState.Connected) return;
+            _logger?.LogWarning("WinStream (macOS) 8s 未收到首帧，补请求关键帧");
+            _statusLabel.StringValue = "已连接但首帧较慢，正在重新请求关键帧…";
+            _ = _session.RequestKeyFrameAsync();
+        });
+        NSRunLoop.Main.AddTimer(_firstFrameTimer, NSRunLoopMode.Common);
+    }
+
+    private void OnVideoSizeChanged(int width, int height)
+    {
+        if (_detached || width <= 0 || height <= 0) return;
+        _host.PostJson(new { type = "expectedSize", width, height });
+    }
+
+    private void OnFrontendMessage(JsonElement msg)
+    {
+        if (_detached || !msg.TryGetProperty("type", out var typeEl)) return;
+        var type = typeEl.GetString();
+        switch (type)
+        {
+            case "ready":
+                _playerReady = true;
+                _supportsHevc = msg.TryGetProperty("supportsHevc", out var hevcEl) && hevcEl.ValueKind == JsonValueKind.True;
+                var probe = msg.TryGetProperty("hevcProbe", out var pEl) ? pEl.GetString() : string.Empty;
+                _logger?.LogInformation("WinStream (macOS) WebCodecs 播放器就绪：supportsHevc={Hevc} probe={Probe}", _supportsHevc, probe);
+                if (_supportsHevc)
+                {
+                    _ = _session.SetPreferHevcAsync(true);
+                }
+                if (msg.TryGetProperty("viewportW", out var vw) && msg.TryGetProperty("viewportH", out var vh)
+                    && vw.GetInt32() >= 320 && vh.GetInt32() >= 240)
+                {
+                    _lastReportedW = vw.GetInt32();
+                    _lastReportedH = vh.GetInt32();
+                    _ = _session.SetClientViewportAsync(_lastReportedW, _lastReportedH);
+                }
+                NSApplication.SharedApplication.BeginInvokeOnMainThread(TryStartPlayer);
+                break;
+
+            case "ctrl":
+                if (msg.TryGetProperty("data", out var dataEl))
+                    _ = _session.SendFrontendControlJsonAsync(dataEl.GetRawText());
+                break;
+
+            case "control":
+                _ = _session.SendFrontendControlJsonAsync(msg.GetRawText());
+                break;
+
+            case "requestIdr":
+                _ = _session.RequestKeyFrameAsync();
+                break;
+
+            case "fallbackH264":
+                var reason = msg.TryGetProperty("reason", out var rEl) ? rEl.GetString() : "HEVC 解码不兼容";
+                _logger?.LogWarning("WinStream (macOS) 回退 H.264：{Reason}", reason);
+                _ = _session.FallbackToH264Async();
+                break;
+
+            case "firstFrame":
+                _firstFrameSeen = true;
+                _logger?.LogInformation("WinStream (macOS) 渲染首帧成功：{W}x{H} codec={Codec}",
+                    msg.TryGetProperty("width", out var fw) ? fw.GetInt32() : 0,
+                    msg.TryGetProperty("height", out var fh) ? fh.GetInt32() : 0,
+                    msg.TryGetProperty("codec", out var fc) ? fc.GetString() : "");
+                NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+                {
+                    _firstFrameTimer?.Invalidate();
+                    _overlayCard.Hidden = true;
+                    _host.FocusWeb();
+                });
+                break;
+
+            case "decoderInfo":
+                if (msg.TryGetProperty("fps", out var fpsEl)) _decodedFps = fpsEl.GetInt32();
+                if (msg.TryGetProperty("decMs", out var decEl)) _decodeMs = decEl.GetDouble();
+                if (msg.TryGetProperty("renderer", out var renEl) && renEl.GetString() is { Length: > 0 } rn) _rendererName = rn;
+                break;
+
+            case "decoderLog":
+                if (msg.TryGetProperty("message", out var logEl))
+                    _logger?.LogInformation("WinStream (macOS) Decoder: {Msg}", logEl.GetString());
+                break;
+
+            case "error":
+            case "consoleError":
+                var err = msg.TryGetProperty("message", out var errEl) ? errEl.GetString() : "解码器错误";
+                _logger?.LogWarning("WinStream (macOS) 播放器错误：{Err}", err);
+                if (type == "error")
+                {
+                    NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+                    {
+                        _statusLabel.StringValue = $"高速画面播放器异常：{err}";
+                        _overlayCard.Hidden = false;
+                        _reconnectBtn.Hidden = false;
+                        _fallbackRdpOverlayBtn.Hidden = false;
+                    });
+                }
+                break;
+
+            case "switchScale":
+                if (msg.TryGetProperty("scaleMode", out var sm))
+                {
+                    var isFit = sm.GetString() != "original";
+                    NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+                    {
+                        _fitMode = isFit;
+                        SessionChromeUpdated?.Invoke();
+                    });
+                }
+                break;
+
+            case "viewport":
+                if (msg.TryGetProperty("width", out var pw) && msg.TryGetProperty("height", out var ph))
+                    _ = _session.SetClientViewportAsync(pw.GetInt32(), ph.GetInt32());
+                break;
+        }
+    }
+
+    private void OnNoticeRaised(string notice)
+    {
+        if (string.IsNullOrWhiteSpace(notice)) return;
+        NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+        {
+            if (_detached) return;
+            _noticeLabel.StringValue = notice;
+            _noticeBanner.Hidden = false;
+        });
+    }
+
+    private void OnNoticeCleared()
+    {
+        NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+        {
+            if (!_detached) _noticeBanner.Hidden = true;
+        });
+    }
+
+    private void OnPatchMessage(string json) => _host.PostRawJson(json);
+    private void OnCursorMessage(string json) => _host.PostRawJson(json);
+
+    private void OnRemoteClipboardText(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return;
+        _lastClipboardText = text;
+        NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+        {
+            var pb = NSPasteboard.GeneralPasteboard;
+            pb.ClearContents();
+            pb.WriteObjects([(NSString)text]);
+        });
+    }
+
+    private void PollLocalClipboard()
+    {
+        if (_detached || _session.State != ConnectionState.Connected) return;
+        var text = NSPasteboard.GeneralPasteboard.GetStringForType(NSPasteboard.NSPasteboardTypeString);
+        if (!string.IsNullOrEmpty(text) && text != _lastClipboardText)
+        {
+            _lastClipboardText = text;
+            _ = _session.SendClipboardTextAsync(text);
+        }
+    }
+
+    private void OnStatsUpdated(WinStreamStats stats)
+    {
+        var fps = _decodedFps > 0 ? _decodedFps : (int)Math.Round((double)stats.Fps);
+        var codec = _session.ActiveCodec.ToUpperInvariant();
+        var mbps = stats.BitrateKbps / 1000.0;
+        var prevRtt = _lastRttMs;
+        if (prevRtt >= 0) _jitterMs = (int)Math.Round(_jitterMs * 0.7 + Math.Abs(stats.RttMs - prevRtt) * 0.3);
+        _lastRttMs = stats.RttMs;
+        _lastEncodeMs = stats.EncodeMs;
+        _lastWidth = stats.Width;
+        _lastHeight = stats.Height;
+        _lastFps = fps;
+        _lastBitrateKbps = stats.BitrateKbps;
+        _lastFecRecovered = stats.FecRecovered;
+        _lastLostFrames = stats.LostFrames;
+        _lastTelemetryAt = DateTime.Now;
+
+        var linkBadge = $"{stats.TransportMode} {stats.RttMs}ms";
+        var hud = $"{stats.Width}×{stats.Height} · {fps} FPS · {mbps:0.1} Mbps · {codec} ({_rendererName}) · {stats.TransportMode}";
+        if (_decodeMs > 0) hud += $" · 解码 {_decodeMs:0.0}ms";
+        NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+        {
+            if (_detached) return;
+            _linkBadgeText = linkBadge;
+            _fullTelemetry = hud;
+            HudTextUpdated?.Invoke(hud);
+            SessionChromeUpdated?.Invoke();
+        });
+    }
+
+    private static NSButton MakeBarButton(string title, Action onClick)
+    {
+        var btn = NSButton.CreateButton(title, onClick);
+        btn.BezelStyle = NSBezelStyle.Rounded;
+        btn.ControlSize = NSControlSize.Small;
+        btn.Font = NSFont.SystemFontOfSize(11.5f);
+        btn.TranslatesAutoresizingMaskIntoConstraints = false;
+        return btn;
+    }
+}
