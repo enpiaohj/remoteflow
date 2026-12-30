@@ -3498,6 +3498,7 @@ final class MacAdaptiveDisplayManager {
     private var ownerToken: UUID?
     private var virtualDisplay: AnyObject?
     private var virtualDisplayID: CGDirectDisplayID = 0
+    private var nextSerialNum: UInt32 = 1
     private var mirroredPhysicalID: CGDirectDisplayID = 0
     private var savedPhysicalDisplayID: CGDirectDisplayID = 0
     private var savedOriginalMode: CGDisplayMode?
@@ -3647,21 +3648,27 @@ final class MacAdaptiveDisplayManager {
     }
 
     private func resolvePhysicalMainDisplayLocked() -> CGDirectDisplayID {
-        if mirroredPhysicalID != 0 { return mirroredPhysicalID }
+        if mirroredPhysicalID != 0
+            && CGDisplayIsOnline(mirroredPhysicalID) != 0
+            && CGDisplayVendorNumber(mirroredPhysicalID) != 0x5246 {
+            return mirroredPhysicalID
+        }
         var count: UInt32 = 0
         var ids = [CGDirectDisplayID](repeating: 0, count: 16)
         if CGGetOnlineDisplayList(16, &ids, &count) == .success {
-            let active = Array(ids.prefix(Int(count)))
+            let active = Array(ids.prefix(Int(count))).filter {
+                $0 != virtualDisplayID && CGDisplayVendorNumber($0) != 0x5246
+            }
             let main = CGMainDisplayID()
-            if main != virtualDisplayID && active.contains(main) {
+            if active.contains(main) {
                 return main
             }
-            if let firstPhys = active.first(where: { $0 != virtualDisplayID }) {
+            if let firstPhys = active.first {
                 return firstPhys
             }
         }
         let main = CGMainDisplayID()
-        return main == virtualDisplayID ? 0 : main
+        return (main == virtualDisplayID || CGDisplayVendorNumber(main) == 0x5246) ? 0 : main
     }
 
     private func findMatchingPhysicalMode(displayID: CGDirectDisplayID, logW: Int, logH: Int, useHiDpi: Bool, desiredHz: Double) -> CGDisplayMode? {
@@ -3711,68 +3718,72 @@ final class MacAdaptiveDisplayManager {
             return nil
         }
 
-        typealias AllocFn = @convention(c) (AnyClass, Selector) -> AnyObject
-        typealias InitFn = @convention(c) (AnyObject, Selector) -> AnyObject
-        typealias ModeInitFn = @convention(c) (AnyObject, Selector, UInt32, UInt32, Double) -> AnyObject?
-        typealias VdispInitFn = @convention(c) (AnyObject, Selector, AnyObject) -> AnyObject?
+        typealias AllocFn = @convention(c) (AnyClass, Selector) -> Unmanaged<AnyObject>?
+        typealias InitFn = @convention(c) (Unmanaged<AnyObject>, Selector) -> Unmanaged<AnyObject>?
+        typealias ModeInitFn = @convention(c) (Unmanaged<AnyObject>, Selector, UInt32, UInt32, Double) -> Unmanaged<AnyObject>?
+        typealias VdispInitFn = @convention(c) (Unmanaged<AnyObject>, Selector, AnyObject) -> Unmanaged<AnyObject>?
 
         let allocSel = NSSelectorFromString("alloc")
         let initSel = NSSelectorFromString("init")
         let modeInitSel = NSSelectorFromString("initWithWidth:height:refreshRate:")
         let vdispInitSel = NSSelectorFromString("initWithDescriptor:")
 
-        func allocObj(_ cls: AnyClass) -> AnyObject? {
-            guard let meta = object_getClass(cls) else { return nil }
-            let imp = class_getMethodImplementation(meta, allocSel)
-            guard imp != nil else { return nil }
+        // Obj-C alloc / init* 返回 +1 所有权：必须用 Unmanaged + takeRetainedValue() 严格配平引用计数，
+        // 避免 Swift 自动额外 retain 成 +2 导致虚拟显示器无法释放泄漏。
+        func allocRaw(_ cls: AnyClass) -> Unmanaged<AnyObject>? {
+            guard let meta = object_getClass(cls),
+                  let imp = class_getMethodImplementation(meta, allocSel) else { return nil }
             return unsafeBitCast(imp, to: AllocFn.self)(cls, allocSel)
         }
 
-        func initObj(_ obj: AnyObject) -> AnyObject? {
-            let imp = class_getMethodImplementation(object_getClass(obj), initSel)
-            guard imp != nil else { return nil }
-            return unsafeBitCast(imp, to: InitFn.self)(obj, initSel)
+        func createDefault(_ cls: AnyClass) -> AnyObject? {
+            guard let raw = allocRaw(cls),
+                  let imp = class_getMethodImplementation(cls, initSel),
+                  let res = unsafeBitCast(imp, to: InitFn.self)(raw, initSel) else { return nil }
+            return res.takeRetainedValue()
         }
 
-        // 构造目标 CGVirtualDisplayMode（目标模式置首，确保系统立即激活它）
-        guard let rawMode = allocObj(modeCls),
+        // 只传唯一目标模式，确保 macOS 100% 精确激活该分辨率（不附带 1920×1080 兜底，防止小窗被拉大）
+        guard let rawMode = allocRaw(modeCls),
               let modeImp = class_getMethodImplementation(modeCls, modeInitSel),
-              let targetMode = unsafeBitCast(modeImp, to: ModeInitFn.self)(rawMode, modeInitSel, UInt32(logW), UInt32(logH), refreshHz) else {
+              let targetModeRef = unsafeBitCast(modeImp, to: ModeInitFn.self)(rawMode, modeInitSel, UInt32(logW), UInt32(logH), refreshHz) else {
+            macP2pLog("adaptive display: failed to create CGVirtualDisplayMode \(logW)x\(logH)@\(refreshHz)")
             return nil
         }
-        var modesList: [AnyObject] = [targetMode]
-        if (logW != 1920 || logH != 1080),
-           let rawFb = allocObj(modeCls),
-           let fbMode = unsafeBitCast(modeImp, to: ModeInitFn.self)(rawFb, modeInitSel, 1920, 1080, 60.0) {
-            modesList.append(fbMode)
-        }
+        let targetMode = targetModeRef.takeRetainedValue()
 
-        guard let rawSettings = allocObj(settingsCls),
-              let settingsObj = initObj(rawSettings) else { return nil }
+        guard let settingsObj = createDefault(settingsCls) else {
+            macP2pLog("adaptive display: failed to create CGVirtualDisplaySettings")
+            return nil
+        }
         let settings = unsafeBitCast(settingsObj, to: RFVirtualDisplaySettingsProto.self)
         settings.hiDPI = useHiDpi ? 1 : 0
-        settings.modes = modesList
+        settings.modes = [targetMode]
 
-        // 已有虚拟屏直接热更新 applySettings，避免重建拓扑闪烁
+        // 已有虚拟屏直接热更新 applySettings，实现零重建、零闪烁切换任意分辨率/刷新率/HiDPI
         if let existing = virtualDisplay {
             let vd = unsafeBitCast(existing, to: RFVirtualDisplayProto.self)
             if vd.applySettings(settingsObj) {
                 virtualDisplayID = vd.displayID
-                Thread.sleep(forTimeInterval: 0.22)
+                waitForVirtualDisplayReady(virtualDisplayID)
                 return virtualDisplayID
             }
-            // 热更新失败则彻底重建
+            macP2pLog("adaptive display: hot applySettings failed on display \(virtualDisplayID), recreating")
             teardownVirtualDisplayLocked()
-            Thread.sleep(forTimeInterval: 0.15)
+            Thread.sleep(forTimeInterval: 0.25)
         }
 
-        guard let rawDesc = allocObj(descCls),
-              let descObj = initObj(rawDesc) else { return nil }
+        guard let descObj = createDefault(descCls) else {
+            macP2pLog("adaptive display: failed to create CGVirtualDisplayDescriptor")
+            return nil
+        }
         let desc = unsafeBitCast(descObj, to: RFVirtualDisplayDescriptorProto.self)
+        let serial = nextSerialNum
+        nextSerialNum = (nextSerialNum >= 9999) ? 1 : (nextSerialNum + 1)
         desc.name = "RemoteFlow Adaptive Display"
         desc.vendorID = 0x5246
         desc.productID = 0x0001
-        desc.serialNum = 0x0001
+        desc.serialNum = serial
         // 统一预留最大 3840×2400 帧缓冲上限，后续窗口拉伸热切换分辨率无需重建虚拟屏
         desc.maxPixelsWide = 3840
         desc.maxPixelsHigh = 2400
@@ -3783,11 +3794,13 @@ final class MacAdaptiveDisplayManager {
         desc.whitePoint = CGPoint(x: 0.3127, y: 0.3290)
         desc.queue = vdispQueue
 
-        guard let rawVdisp = allocObj(vdispCls),
+        guard let rawVdisp = allocRaw(vdispCls),
               let vdImp = class_getMethodImplementation(vdispCls, vdispInitSel),
-              let vdispObj = unsafeBitCast(vdImp, to: VdispInitFn.self)(rawVdisp, vdispInitSel, descObj) else {
+              let vdispRef = unsafeBitCast(vdImp, to: VdispInitFn.self)(rawVdisp, vdispInitSel, descObj) else {
+            macP2pLog("adaptive display: CGVirtualDisplay initWithDescriptor returned nil (serial=\(serial))")
             return nil
         }
+        let vdispObj = vdispRef.takeRetainedValue()
 
         let vd = unsafeBitCast(vdispObj, to: RFVirtualDisplayProto.self)
         guard vd.applySettings(settingsObj) else {
@@ -3796,12 +3809,21 @@ final class MacAdaptiveDisplayManager {
         }
 
         let vid = vd.displayID
-        guard vid != 0 else { return nil }
+        guard vid != 0 else {
+            macP2pLog("adaptive display: CGVirtualDisplay returned displayID=0")
+            return nil
+        }
         virtualDisplay = vdispObj
         virtualDisplayID = vid
 
-        // 若存在物理主屏，将其镜像至新虚拟屏（使用 .forSession：进程异常退出也会由 macOS 自动解除镜像）
-        if physicalMainID != 0 && physicalMainID != vid {
+        // 先等待 WindowServer 将虚拟屏激活为 Online + 有效 Mode，再决定是否镜像物理主屏
+        waitForVirtualDisplayReady(vid)
+
+        // 仅当真实物理主屏仍在线时将其镜像至虚拟屏（无头 Mac 在虚拟屏上线后原占位屏已离线，直接跳过不报错）
+        if physicalMainID != 0
+            && physicalMainID != vid
+            && CGDisplayVendorNumber(physicalMainID) != 0x5246
+            && CGDisplayIsOnline(physicalMainID) != 0 {
             var cfg: CGDisplayConfigRef?
             if CGBeginDisplayConfiguration(&cfg) == .success, let cfgRef = cfg {
                 let mirErr = CGConfigureDisplayMirrorOfDisplay(cfgRef, physicalMainID, vid)
@@ -3809,19 +3831,30 @@ final class MacAdaptiveDisplayManager {
                     let compErr = CGCompleteDisplayConfiguration(cfgRef, .forSession)
                     if compErr == .success {
                         mirroredPhysicalID = physicalMainID
+                        Thread.sleep(forTimeInterval: 0.15)
                     } else {
                         macP2pLog("adaptive display: CGCompleteDisplayConfiguration mirror failed (err=\(compErr.rawValue))")
                     }
                 } else {
                     CGCancelDisplayConfiguration(cfgRef)
-                    macP2pLog("adaptive display: CGConfigureDisplayMirrorOfDisplay failed (err=\(mirErr.rawValue))")
+                    macP2pLog("adaptive display: CGConfigureDisplayMirrorOfDisplay skipped (err=\(mirErr.rawValue), phys=\(physicalMainID), vid=\(vid))")
                 }
             }
         }
 
-        // 给 WindowServer & ScreenCaptureKit 短暂时间同步新虚拟屏
-        Thread.sleep(forTimeInterval: 0.25)
         return vid
+    }
+
+    private func waitForVirtualDisplayReady(_ vid: CGDirectDisplayID) {
+        for _ in 0..<12 {
+            if CGDisplayIsOnline(vid) != 0,
+               let m = CGDisplayCopyDisplayMode(vid),
+               m.width > 0 && m.height > 0 {
+                Thread.sleep(forTimeInterval: 0.08)
+                return
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
     }
 
     private func teardownVirtualDisplayLocked() {
