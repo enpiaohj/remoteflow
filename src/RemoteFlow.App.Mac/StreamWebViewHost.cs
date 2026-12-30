@@ -26,6 +26,7 @@ public interface IFastStreamSessionController
     /// <summary>顶栏画质短标签（如「超清 · 60Hz」「均衡 · 60Hz」）。</summary>
     string CurrentQualityBadgeLabel { get; }
     bool IsFitMode { get; }
+    bool IsAdaptResolution { get; }
     bool HasMultipleDisplays { get; }
     bool SupportsCtrlAltDel { get; }
     string FallbackStandardLabel { get; }
@@ -36,6 +37,7 @@ public interface IFastStreamSessionController
     void SelectQuality(int index);
     void SetFitMode(bool fit);
     void ToggleScaleMode();
+    void ToggleAdaptResolution();
     void RefreshKeyFrame();
     void CycleDisplay();
     void SendCtrlAltDel();

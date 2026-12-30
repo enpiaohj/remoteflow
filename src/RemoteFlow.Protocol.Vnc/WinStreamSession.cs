@@ -65,6 +65,7 @@ public sealed class WinStreamSession : IRemoteSession, IWinStreamSessionControl,
         CurrentQuality = request.Profile.Rdp.WinStreamQuality;
         TargetFps = WinStreamProtocol.NormalizeRefreshRate(request.Profile.Rdp.WinStreamTargetFps);
         SingleLayerHighRefresh = request.Profile.Rdp.WinStreamSingleLayerHighRefresh;
+        AdaptResolution = request.Profile.Rdp.WinStreamAdaptResolution;
     }
 
     public Guid SessionId { get; } = Guid.NewGuid();
@@ -84,6 +85,7 @@ public sealed class WinStreamSession : IRemoteSession, IWinStreamSessionControl,
     public bool PreferHevc { get; set; }
     public int ClientViewportWidth { get; private set; }
     public int ClientViewportHeight { get; private set; }
+    public double ClientScaleFactor { get; private set; } = 1.0;
     public string ActiveCodec { get; private set; } = "h264";
     public string EncoderName { get; private set; } = "Media Foundation";
     public bool IsHardwareEncode { get; private set; }
@@ -401,6 +403,8 @@ public sealed class WinStreamSession : IRemoteSession, IWinStreamSessionControl,
                 hevc = PreferHevc,
                 vpW = ClientViewportWidth,
                 vpH = ClientViewportHeight,
+                scale = Math.Round(ClientScaleFactor, 2),
+                adaptRes = AdaptResolution,
                 fps = TargetFps,
                 trueColor = SingleLayerHighRefresh,
             }, cancellationToken).ConfigureAwait(false);
@@ -476,6 +480,7 @@ public sealed class WinStreamSession : IRemoteSession, IWinStreamSessionControl,
 
     public int TargetFps { get; private set; }
     public bool SingleLayerHighRefresh { get; private set; }
+    public bool AdaptResolution { get; private set; }
 
     public Task SetRefreshRateAsync(int targetFps, CancellationToken ct = default)
     {
@@ -491,6 +496,28 @@ public sealed class WinStreamSession : IRemoteSession, IWinStreamSessionControl,
         Profile.Rdp.WinStreamSingleLayerHighRefresh = enabled;
         if (State != ConnectionState.Connected) return Task.CompletedTask;
         return SendControlJsonAsync(new { t = "truecolor", on = enabled }, ct);
+    }
+
+    public Task SetAdaptResolutionAsync(bool enabled, int targetWidth = 0, int targetHeight = 0, double scaleFactor = 1.0, CancellationToken ct = default)
+    {
+        AdaptResolution = enabled;
+        Profile.Rdp.WinStreamAdaptResolution = enabled;
+        if (targetWidth >= 640 && targetHeight >= 480)
+        {
+            ClientViewportWidth = targetWidth;
+            ClientViewportHeight = targetHeight;
+        }
+        if (scaleFactor >= 0.5 && scaleFactor <= 4.0)
+            ClientScaleFactor = scaleFactor;
+        if (State != ConnectionState.Connected) return Task.CompletedTask;
+        return SendControlJsonAsync(new
+        {
+            t = "adapt_res",
+            on = enabled,
+            w = ClientViewportWidth,
+            h = ClientViewportHeight,
+            scale = Math.Round(ClientScaleFactor, 2),
+        }, ct);
     }
 
     public void SetMouseMode(WinStreamMouseMode mode)
@@ -583,13 +610,15 @@ public sealed class WinStreamSession : IRemoteSession, IWinStreamSessionControl,
     /// 上报主控端窗口/全屏物理像素视口（与 1:1 缩放上限解耦）：
     /// 当被控端启用按需虚拟显示器时，可直接把虚拟屏分辨率自适应匹配到此尺寸（实现 1:1 零滚条零模糊）。
     /// </summary>
-    public Task SetClientViewportAsync(int width, int height, CancellationToken ct = default)
+    public Task SetClientViewportAsync(int width, int height, double scaleFactor = 1.0, CancellationToken ct = default)
     {
         if (width < 640 || height < 480) return Task.CompletedTask;
         ClientViewportWidth = width;
         ClientViewportHeight = height;
+        if (scaleFactor >= 0.5 && scaleFactor <= 4.0)
+            ClientScaleFactor = scaleFactor;
         if (_controlStream is not null && !_closing && !_disposed)
-            return SendControlJsonAsync(new { t = "vp", w = width, h = height }, ct);
+            return SendControlJsonAsync(new { t = "vp", w = width, h = height, scale = Math.Round(ClientScaleFactor, 2), adaptRes = AdaptResolution }, ct);
         return Task.CompletedTask;
     }
 

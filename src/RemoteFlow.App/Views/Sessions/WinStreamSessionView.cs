@@ -232,6 +232,7 @@ public sealed class WinStreamSessionView : ContentControl, IDisposable
         _viewModel.StreamQualityPersisted += OnStreamQualityChangedToast;
         _viewModel.StreamRefreshRatePersisted += OnStreamRefreshRateChangedToast;
         _viewModel.StreamSingleLayerPersisted += OnStreamSingleLayerChangedToast;
+        _viewModel.StreamAdaptResolutionPersisted += OnStreamAdaptResolutionChangedToast;
         _viewModel.StreamDefaultQualityRequested += OnStreamDefaultQualityToast;
         _session.StatsUpdated += OnStatsUpdated;
         _session.VideoSizeChanged += OnVideoSizeChanged;
@@ -466,6 +467,17 @@ public sealed class WinStreamSessionView : ContentControl, IDisposable
         }
     }
 
+    private void OnStreamAdaptResolutionChangedToast(ConnectionProfile _, bool enabled)
+    {
+        if (!_disposed && IsVisible)
+        {
+            if (enabled) ReportContainerPhysicalViewport();
+            ShowToast(enabled
+                ? "正在适配本机分辨率（断开自动还原）…"
+                : "正在还原远端原始分辨率…");
+        }
+    }
+
     private void OnStreamDefaultQualityToast(bool isWin, string _)
     {
         if (isWin && !_disposed && IsVisible)
@@ -553,7 +565,7 @@ public sealed class WinStreamSessionView : ContentControl, IDisposable
         var physH = (int)Math.Round(_webView.ActualHeight * dpi.DpiScaleY);
         if (physW >= 640 && physH >= 480)
         {
-            _ = _session.SetClientViewportAsync(physW, physH);
+            _ = _session.SetClientViewportAsync(physW, physH, dpi.DpiScaleX);
         }
     }
 
@@ -1262,6 +1274,7 @@ public sealed class WinStreamSessionView : ContentControl, IDisposable
         _viewModel.StreamQualityPersisted -= OnStreamQualityChangedToast;
         _viewModel.StreamRefreshRatePersisted -= OnStreamRefreshRateChangedToast;
         _viewModel.StreamSingleLayerPersisted -= OnStreamSingleLayerChangedToast;
+        _viewModel.StreamAdaptResolutionPersisted -= OnStreamAdaptResolutionChangedToast;
         _viewModel.StreamDefaultQualityRequested -= OnStreamDefaultQualityToast;
         _session.StatsUpdated -= OnStatsUpdated;
         _session.VideoSizeChanged -= OnVideoSizeChanged;

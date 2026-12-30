@@ -216,6 +216,16 @@ public sealed partial class SessionToolsBar : UserControl
         };
         singleLayer.Click += (_, _) => tab.ToggleStreamSingleLayerHighRefresh();
         yield return singleLayer;
+
+        var adaptRes = new MenuItem
+        {
+            Header = "适配本机分辨率",
+            IsCheckable = true,
+            IsChecked = tab.StreamAdaptResolution,
+            ToolTip = "将远端显示器分辨率自动匹配为当前窗口/屏幕尺寸（物理屏不支持时自动启用虚拟屏）；关闭或断开连接后自动还原。",
+        };
+        adaptRes.Click += (_, _) => tab.ToggleStreamAdaptResolution();
+        yield return adaptRes;
     }
 
     internal static MenuItem BuildMacShortcutsSubmenu(SessionTabViewModel tab)

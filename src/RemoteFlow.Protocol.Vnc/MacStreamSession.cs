@@ -92,6 +92,9 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl,
     public bool PreferHevc { get; set; }
     public int InitialMaxWidth { get; set; }
     public int InitialMaxHeight { get; set; }
+    public int ClientViewportWidth { get; private set; }
+    public int ClientViewportHeight { get; private set; }
+    public double ClientScaleFactor { get; private set; } = 1.0;
     public string ActiveCodec { get; private set; } = "h264";
     public string TransportMode { get; private set; } = "TCP";
     public string? TransportEndpoint { get; private set; }
@@ -108,6 +111,7 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl,
     /// <summary>远端 Mac 轻代理实际协商的采集帧率上限（受物理屏幕刷新率夹紧，如 60Hz 屏返回 60）。</summary>
     public int NegotiatedMaxFps { get; private set; }
     public bool SingleLayerHighRefresh { get; private set; }
+    public bool AdaptResolution { get; private set; }
     public long UdpFecRecovered => (_udpReceiver?.FecRecoveredCount ?? 0) + _p2pAssembler.FecRecoveredCount;
     public long UdpLostFrames => (_udpReceiver?.LostFrameCount ?? 0) + _p2pAssembler.LostFrameCount;
 
@@ -156,6 +160,7 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl,
         CurrentQuality = macOpts.Quality;
         TargetFps = MacStreamProtocol.NormalizeRefreshRate(macOpts.TargetFps);
         SingleLayerHighRefresh = macOpts.SingleLayerHighRefresh;
+        AdaptResolution = macOpts.AdaptResolution;
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifecycleCts.Token);
         var ct = linked.Token;
         var stage = "TCP 连接";
@@ -267,6 +272,10 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl,
                 lanUdp = lanIpv4 is not null,
                 fps = TargetFps,
                 singleLayer = SingleLayerHighRefresh,
+                adaptRes = AdaptResolution,
+                vpW = ClientViewportWidth > 0 ? ClientViewportWidth : (int?)null,
+                vpH = ClientViewportHeight > 0 ? ClientViewportHeight : (int?)null,
+                scale = Math.Round(ClientScaleFactor, 2),
                 maxWidth = InitialMaxWidth > 0 ? InitialMaxWidth : (int?)null,
                 maxHeight = InitialMaxHeight > 0 ? InitialMaxHeight : (int?)null,
             });
@@ -638,6 +647,50 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl,
         return WritePacketSafeAsync(TypeClientControl, NowMicros(), Encoding.UTF8.GetBytes(json));
     }
 
+    public Task SetAdaptResolutionAsync(bool enabled, int targetWidth = 0, int targetHeight = 0, double scaleFactor = 1.0)
+    {
+        AdaptResolution = enabled;
+        Profile.Vnc.MacStream.AdaptResolution = enabled;
+        if (targetWidth >= 640 && targetHeight >= 480)
+        {
+            ClientViewportWidth = targetWidth;
+            ClientViewportHeight = targetHeight;
+        }
+        if (scaleFactor >= 0.5 && scaleFactor <= 4.0)
+            ClientScaleFactor = scaleFactor;
+        if (State != ConnectionState.Connected) return Task.CompletedTask;
+        var json = JsonSerializer.Serialize(new
+        {
+            t = "cfg",
+            adaptRes = enabled,
+            vpW = ClientViewportWidth,
+            vpH = ClientViewportHeight,
+            scale = Math.Round(ClientScaleFactor, 2),
+        });
+        if (_p2pCtlStream is not null) return WriteP2pControlLineSafeAsync(json);
+        return WritePacketSafeAsync(TypeClientControl, NowMicros(), Encoding.UTF8.GetBytes(json));
+    }
+
+    public Task SetClientViewportAsync(int width, int height, double scaleFactor = 1.0)
+    {
+        if (width < 640 || height < 480) return Task.CompletedTask;
+        ClientViewportWidth = width;
+        ClientViewportHeight = height;
+        if (scaleFactor >= 0.5 && scaleFactor <= 4.0)
+            ClientScaleFactor = scaleFactor;
+        if (State != ConnectionState.Connected) return Task.CompletedTask;
+        var json = JsonSerializer.Serialize(new
+        {
+            t = "vp",
+            w = width,
+            h = height,
+            scale = Math.Round(ClientScaleFactor, 2),
+            adaptRes = AdaptResolution,
+        });
+        if (_p2pCtlStream is not null) return WriteP2pControlLineSafeAsync(json);
+        return WritePacketSafeAsync(TypeClientControl, NowMicros(), Encoding.UTF8.GetBytes(json));
+    }
+
     public Task SetViewportLimitAsync(int maxWidth, int maxHeight)
     {
         var w = Math.Max(0, maxWidth);
@@ -802,6 +855,10 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl,
             codec = PreferHevc ? "hevc" : "h264",
             fps = TargetFps,
             singleLayer = SingleLayerHighRefresh,
+            adaptRes = AdaptResolution,
+            vpW = ClientViewportWidth > 0 ? ClientViewportWidth : (int?)null,
+            vpH = ClientViewportHeight > 0 ? ClientViewportHeight : (int?)null,
+            scale = Math.Round(ClientScaleFactor, 2),
             maxWidth = InitialMaxWidth > 0 ? InitialMaxWidth : (int?)null,
             maxHeight = InitialMaxHeight > 0 ? InitialMaxHeight : (int?)null,
         });

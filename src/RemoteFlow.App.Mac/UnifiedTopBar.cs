@@ -308,6 +308,8 @@ public sealed class UnifiedTopBar : NSView
         var menu = new NSMenu();
         menu.AddItem(WinStyle.MenuItem("等比适应窗口", () => fs.SetFitMode(true), "aspectratio", checkedState: fs.IsFitMode));
         menu.AddItem(WinStyle.MenuItem("原始像素 1:1", () => fs.SetFitMode(false), "1.square", checkedState: !fs.IsFitMode));
+        menu.AddItem(NSMenuItem.SeparatorItem);
+        menu.AddItem(WinStyle.MenuItem("适配本机分辨率", fs.ToggleAdaptResolution, "display", checkedState: fs.IsAdaptResolution));
         menu.PopUpMenu(null, new CGPoint(0, -4), _scaleBtn);
     }
 
@@ -323,6 +325,8 @@ public sealed class UnifiedTopBar : NSView
             var idx = i;
             menu.AddItem(WinStyle.MenuItem(labels[i], () => fs.SelectQuality(idx), "sparkles", checkedState: idx == cur));
         }
+        menu.AddItem(NSMenuItem.SeparatorItem);
+        menu.AddItem(WinStyle.MenuItem("适配本机分辨率", fs.ToggleAdaptResolution, "display", checkedState: fs.IsAdaptResolution));
         menu.PopUpMenu(null, new CGPoint(0, -4), _qualityBtn);
     }
 

@@ -87,6 +87,8 @@ public sealed class MacStreamSessionView : NSView, IFastStreamSessionController
         }
     }
     public bool IsFitMode => _fitMode;
+    public bool IsAdaptResolution => _session.AdaptResolution;
+    public event Action<bool>? AdaptResolutionToggled;
     public bool HasMultipleDisplays => _session.DisplayCount > 1;
     public bool SupportsCtrlAltDel => false;
     public string FallbackStandardLabel => "切换到标准 VNC";
@@ -308,6 +310,8 @@ public sealed class MacStreamSessionView : NSView, IFastStreamSessionController
         _firstFrameTimer = null;
         _resizeTimer?.Invalidate();
         _resizeTimer = null;
+        _noticeAutoHideTimer?.Invalidate();
+        _noticeAutoHideTimer = null;
 
         _host.MessageReceived -= OnFrontendMessage;
         _session.StateChanged -= OnStateChanged;
@@ -339,6 +343,17 @@ public sealed class MacStreamSessionView : NSView, IFastStreamSessionController
 
     public void ToggleScaleMode() => SetFitMode(!_fitMode);
 
+    public void ToggleAdaptResolution()
+    {
+        var next = !_session.AdaptResolution;
+        var scale = Math.Min((double)(Window?.BackingScaleFactor ?? 1), 2.0);
+        var w = (int)Math.Round(_host.Bounds.Width * scale);
+        var h = (int)Math.Round(_host.Bounds.Height * scale);
+        _ = _session.SetAdaptResolutionAsync(next, w >= 640 ? w : 0, h >= 480 ? h : 0, scale);
+        AdaptResolutionToggled?.Invoke(next);
+        SessionChromeUpdated?.Invoke();
+    }
+
     public void RefreshKeyFrame() => _ = _session.RequestKeyframeAsync(force: true);
 
     public void CycleDisplay()
@@ -363,7 +378,9 @@ public sealed class MacStreamSessionView : NSView, IFastStreamSessionController
         if (Math.Abs(w - _lastReportedW) < 4 && Math.Abs(h - _lastReportedH) < 4) return;
         _lastReportedW = w;
         _lastReportedH = h;
-        _ = _session.SetViewportLimitAsync(w, h);
+        _ = _session.SetClientViewportAsync(w, h, scale);
+        if (!_session.AdaptResolution)
+            _ = _session.SetViewportLimitAsync(w, h);
     }
 
     private void OnConnectNoticeChanged(object? sender, EventArgs e)
@@ -486,6 +503,8 @@ public sealed class MacStreamSessionView : NSView, IFastStreamSessionController
         });
     }
 
+    private NSTimer? _noticeAutoHideTimer;
+
     private void OnNoticeRaised(string notice)
     {
         if (string.IsNullOrWhiteSpace(notice)) return;
@@ -494,6 +513,15 @@ public sealed class MacStreamSessionView : NSView, IFastStreamSessionController
             if (_detached) return;
             _permLabel.StringValue = notice;
             _permBanner.Hidden = false;
+            _noticeAutoHideTimer?.Invalidate();
+            _noticeAutoHideTimer = null;
+            if (notice.Contains("分辨率", StringComparison.Ordinal) || notice.Contains("虚拟屏", StringComparison.Ordinal))
+            {
+                _noticeAutoHideTimer = NSTimer.CreateScheduledTimer(4.0, _ =>
+                {
+                    if (!_detached) _permBanner.Hidden = true;
+                });
+            }
         });
     }
 
@@ -516,6 +544,8 @@ public sealed class MacStreamSessionView : NSView, IFastStreamSessionController
                     _lastReportedH = vh.GetInt32();
                     _session.InitialMaxWidth = _lastReportedW;
                     _session.InitialMaxHeight = _lastReportedH;
+                    var readyScale = Math.Min((double)(Window?.BackingScaleFactor ?? 1), 2.0);
+                    _ = _session.SetClientViewportAsync(_lastReportedW, _lastReportedH, readyScale);
                 }
                 NSApplication.SharedApplication.BeginInvokeOnMainThread(TryStartPlayer);
                 break;

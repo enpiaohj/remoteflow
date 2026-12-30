@@ -88,6 +88,8 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
         }
     }
     public bool IsFitMode => _fitMode;
+    public bool IsAdaptResolution => _session.AdaptResolution;
+    public event Action<bool>? AdaptResolutionToggled;
     public bool HasMultipleDisplays => _session.DisplayCount > 1;
     public bool SupportsCtrlAltDel => true;
     public string FallbackStandardLabel => "切换到标准 RDP";
@@ -300,6 +302,8 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
         _firstFrameTimer = null;
         _resizeTimer?.Invalidate();
         _resizeTimer = null;
+        _noticeAutoHideTimer?.Invalidate();
+        _noticeAutoHideTimer = null;
 
         _host.MessageReceived -= OnFrontendMessage;
         _session.StateChanged -= OnStateChanged;
@@ -331,6 +335,17 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
 
     public void ToggleScaleMode() => SetFitMode(!_fitMode);
 
+    public void ToggleAdaptResolution()
+    {
+        var next = !_session.AdaptResolution;
+        var scale = Math.Min((double)(Window?.BackingScaleFactor ?? 1), 2.0);
+        var w = (int)Math.Round(_host.Bounds.Width * scale);
+        var h = (int)Math.Round(_host.Bounds.Height * scale);
+        _ = _session.SetAdaptResolutionAsync(next, w >= 640 ? w : 0, h >= 480 ? h : 0, scale);
+        AdaptResolutionToggled?.Invoke(next);
+        SessionChromeUpdated?.Invoke();
+    }
+
     public void RefreshKeyFrame() => _ = _session.RequestKeyFrameAsync();
 
     public void CycleDisplay()
@@ -355,7 +370,7 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
         if (Math.Abs(w - _lastReportedW) < 4 && Math.Abs(h - _lastReportedH) < 4) return;
         _lastReportedW = w;
         _lastReportedH = h;
-        _ = _session.SetClientViewportAsync(w, h);
+        _ = _session.SetClientViewportAsync(w, h, scale);
     }
 
     private void OnConnectNoticeChanged(object? sender, EventArgs e)
@@ -477,7 +492,8 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
                 {
                     _lastReportedW = vw.GetInt32();
                     _lastReportedH = vh.GetInt32();
-                    _ = _session.SetClientViewportAsync(_lastReportedW, _lastReportedH);
+                    var readyScale = Math.Min((double)(Window?.BackingScaleFactor ?? 1), 2.0);
+                    _ = _session.SetClientViewportAsync(_lastReportedW, _lastReportedH, readyScale);
                 }
                 NSApplication.SharedApplication.BeginInvokeOnMainThread(TryStartPlayer);
                 break;
@@ -556,10 +572,15 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
 
             case "viewport":
                 if (msg.TryGetProperty("width", out var pw) && msg.TryGetProperty("height", out var ph))
-                    _ = _session.SetClientViewportAsync(pw.GetInt32(), ph.GetInt32());
+                {
+                    var vpScale = Math.Min((double)(Window?.BackingScaleFactor ?? 1), 2.0);
+                    _ = _session.SetClientViewportAsync(pw.GetInt32(), ph.GetInt32(), vpScale);
+                }
                 break;
         }
     }
+
+    private NSTimer? _noticeAutoHideTimer;
 
     private void OnNoticeRaised(string notice)
     {
@@ -569,6 +590,15 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
             if (_detached) return;
             _noticeLabel.StringValue = notice;
             _noticeBanner.Hidden = false;
+            _noticeAutoHideTimer?.Invalidate();
+            _noticeAutoHideTimer = null;
+            if (notice.Contains("分辨率", StringComparison.Ordinal) || notice.Contains("虚拟屏", StringComparison.Ordinal))
+            {
+                _noticeAutoHideTimer = NSTimer.CreateScheduledTimer(4.0, _ =>
+                {
+                    if (!_detached) _noticeBanner.Hidden = true;
+                });
+            }
         });
     }
 

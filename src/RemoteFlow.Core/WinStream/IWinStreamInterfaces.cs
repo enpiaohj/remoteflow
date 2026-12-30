@@ -39,8 +39,10 @@ public interface IWinStreamSessionControl
     Task SetAudioMutedAsync(bool muted, CancellationToken ct = default) => Task.CompletedTask;
     int TargetFps => 0;
     bool SingleLayerHighRefresh => false;
+    bool AdaptResolution => false;
     Task SetRefreshRateAsync(int targetFps, CancellationToken ct = default) => Task.CompletedTask;
     Task SetSingleLayerHighRefreshAsync(bool enabled, CancellationToken ct = default) => Task.CompletedTask;
+    Task SetAdaptResolutionAsync(bool enabled, int targetWidth = 0, int targetHeight = 0, double scaleFactor = 1.0, CancellationToken ct = default) => Task.CompletedTask;
 }
 
 /// <summary>

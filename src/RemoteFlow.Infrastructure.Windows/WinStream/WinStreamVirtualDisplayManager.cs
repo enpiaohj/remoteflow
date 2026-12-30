@@ -49,6 +49,14 @@ public static class WinStreamVirtualDisplayManager
 
     private static readonly object OpLock = new();
     private static readonly List<(int W, int H)> RecentCustomResolutions = [];
+    private static SavedPhysicalDisplayMode? _savedPhysicalMode;
+
+    private readonly record struct SavedPhysicalDisplayMode(
+        string DeviceName,
+        uint Width,
+        uint Height,
+        uint Frequency,
+        uint BitsPerPel);
 
     public static string DriverInstallDir =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "RemoteFlow", "VirtualDisplay");
@@ -860,6 +868,178 @@ public static class WinStreamVirtualDisplayManager
         }
         catch { }
         return false;
+    }
+
+    /// <summary>
+    /// 尝试将指定物理显示器临时切换为与主控端视口匹配的原生支持模式（<c>dwFlags = 0</c>，不写注册表，
+    /// 首次切换前自动快照原始 <c>DEVMODE</c>，断开或关闭「适配本机分辨率」时由 <see cref="RestorePhysicalDisplayResolution"/> 100% 还原）。
+    /// 若物理屏不支持相近分辨率（如 1080p 屏配 2560×1600 或任意窗口尺寸），返回 <c>false</c> 以便上层自动回退到 MttVDD 虚拟屏。
+    /// </summary>
+    public static bool TryApplyPhysicalDisplayResolution(
+        int displayIndex,
+        int targetWidth,
+        int targetHeight,
+        int targetHz,
+        out string? summary,
+        out bool changed,
+        Action<string>? log = null)
+    {
+        summary = null;
+        changed = false;
+        lock (OpLock)
+        {
+            try
+            {
+                if (!TryFindPhysicalDisplayDevice(displayIndex, out var deviceName))
+                    return false;
+
+                var (reqW, reqH) = NormalizeTargetResolution(targetWidth, targetHeight);
+                var cur = new DEVMODE { dmSize = (ushort)Marshal.SizeOf<DEVMODE>() };
+                if (!EnumDisplaySettingsExW(deviceName, EnumCurrentSettings, ref cur, 0))
+                    return false;
+
+                // 枚举物理显示器原生支持的所有 32bpp 模式，挑选与目标最贴合（误差 <= 16px 且宽高比误差 < 2%）的模式
+                var desiredHz = (uint)NormalizeRefreshHz(targetHz > 0 ? targetHz : (int)Math.Max(60, cur.dmDisplayFrequency));
+                var targetAspect = (double)reqW / Math.Max(1, reqH);
+                DEVMODE? bestMode = null;
+                long bestScore = long.MaxValue;
+
+                var probe = new DEVMODE { dmSize = (ushort)Marshal.SizeOf<DEVMODE>() };
+                for (uint i = 0; i < 1024 && EnumDisplaySettingsExW(deviceName, (int)i, ref probe, 0); i++)
+                {
+                    if (probe.dmBitsPerPel < 32 || probe.dmPelsWidth < 800 || probe.dmPelsHeight < 480)
+                        continue;
+                    var dw = Math.Abs((int)probe.dmPelsWidth - reqW);
+                    var dh = Math.Abs((int)probe.dmPelsHeight - reqH);
+                    if (dw > 16 || dh > 16) continue;
+                    var aspect = (double)probe.dmPelsWidth / Math.Max(1, probe.dmPelsHeight);
+                    if (Math.Abs(aspect - targetAspect) / targetAspect > 0.02) continue;
+
+                    var hz = probe.dmDisplayFrequency >= 30 ? probe.dmDisplayFrequency : 60u;
+                    var hzPenalty = Math.Abs((int)hz - (int)desiredHz);
+                    var score = (long)(dw + dh) * 1000L + hzPenalty;
+                    if (score < bestScore)
+                    {
+                        bestScore = score;
+                        bestMode = probe;
+                    }
+                }
+
+                if (bestMode is not { } matched)
+                    return false;
+
+                // 首次变更前保存物理显示器原始模式
+                if (_savedPhysicalMode is null)
+                {
+                    _savedPhysicalMode = new SavedPhysicalDisplayMode(
+                        deviceName,
+                        cur.dmPelsWidth,
+                        cur.dmPelsHeight,
+                        cur.dmDisplayFrequency,
+                        cur.dmBitsPerPel);
+                }
+
+                if (cur.dmPelsWidth == matched.dmPelsWidth
+                    && cur.dmPelsHeight == matched.dmPelsHeight
+                    && (cur.dmDisplayFrequency == matched.dmDisplayFrequency || targetHz <= 0))
+                {
+                    summary = $"已匹配物理显示 {matched.dmPelsWidth}×{matched.dmPelsHeight}@{matched.dmDisplayFrequency}Hz";
+                    return true;
+                }
+
+                var applyDm = matched;
+                applyDm.dmFields = DmPelsWidth | DmPelsHeight | DmDisplayFrequency;
+                var rc = ChangeDisplaySettingsExW(deviceName, ref applyDm, IntPtr.Zero, 0, IntPtr.Zero);
+                if (rc != 0)
+                {
+                    applyDm.dmFields = DmPelsWidth | DmPelsHeight;
+                    rc = ChangeDisplaySettingsExW(deviceName, ref applyDm, IntPtr.Zero, 0, IntPtr.Zero);
+                }
+                if (rc != 0)
+                {
+                    log?.Invoke($"切换物理显示器 {deviceName} 分辨率至 {matched.dmPelsWidth}×{matched.dmPelsHeight} 失败（rc={rc}）。");
+                    return false;
+                }
+
+                changed = true;
+                summary = $"已适配本机分辨率：{matched.dmPelsWidth}×{matched.dmPelsHeight}@{matched.dmDisplayFrequency}Hz";
+                log?.Invoke($"已临时切换物理显示器 {deviceName} -> {matched.dmPelsWidth}×{matched.dmPelsHeight}@{matched.dmDisplayFrequency}Hz（原始 {_savedPhysicalMode.Value.Width}×{_savedPhysicalMode.Value.Height}）。");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                log?.Invoke($"物理显示器自适应分辨率异常：{ex.Message}");
+                return false;
+            }
+        }
+    }
+
+    /// <summary>还原由 <see cref="TryApplyPhysicalDisplayResolution"/> 临时修改过的物理显示器原始分辨率。</summary>
+    public static bool RestorePhysicalDisplayResolution(Action<string>? log = null)
+    {
+        lock (OpLock)
+        {
+            if (_savedPhysicalMode is not { } saved)
+                return false;
+
+            _savedPhysicalMode = null;
+            try
+            {
+                var dm = new DEVMODE { dmSize = (ushort)Marshal.SizeOf<DEVMODE>() };
+                if (!EnumDisplaySettingsExW(saved.DeviceName, EnumCurrentSettings, ref dm, 0))
+                    return false;
+
+                if (dm.dmPelsWidth == saved.Width
+                    && dm.dmPelsHeight == saved.Height
+                    && dm.dmDisplayFrequency == saved.Frequency)
+                {
+                    return false;
+                }
+
+                dm.dmPelsWidth = saved.Width;
+                dm.dmPelsHeight = saved.Height;
+                dm.dmDisplayFrequency = saved.Frequency;
+                dm.dmFields = DmPelsWidth | DmPelsHeight | DmDisplayFrequency;
+                var rc = ChangeDisplaySettingsExW(saved.DeviceName, ref dm, IntPtr.Zero, 0, IntPtr.Zero);
+                if (rc != 0)
+                {
+                    dm.dmFields = DmPelsWidth | DmPelsHeight;
+                    rc = ChangeDisplaySettingsExW(saved.DeviceName, ref dm, IntPtr.Zero, 0, IntPtr.Zero);
+                }
+                log?.Invoke($"已还原物理显示器 {saved.DeviceName} 原始分辨率 {saved.Width}×{saved.Height}@{saved.Frequency}Hz（rc={rc}）。");
+                return rc == 0;
+            }
+            catch (Exception ex)
+            {
+                log?.Invoke($"还原物理显示器分辨率异常：{ex.Message}");
+                return false;
+            }
+        }
+    }
+
+    private static bool TryFindPhysicalDisplayDevice(int displayIndex, out string deviceName)
+    {
+        deviceName = string.Empty;
+        var list = new List<string>();
+        string? primary = null;
+        for (uint i = 0; i < 32; i++)
+        {
+            var dd = new DISPLAY_DEVICE { cb = Marshal.SizeOf<DISPLAY_DEVICE>() };
+            if (!EnumDisplayDevicesW(null, i, ref dd, 0)) break;
+            if ((dd.StateFlags & 1 /* DISPLAY_DEVICE_ATTACHED_TO_DESKTOP */) == 0) continue;
+            if (IsVirtualDisplayDeviceString(dd.DeviceString)) continue;
+            if ((dd.StateFlags & 4 /* DISPLAY_DEVICE_PRIMARY_DEVICE */) != 0)
+                primary = dd.DeviceName;
+            list.Add(dd.DeviceName);
+        }
+        if (list.Count == 0) return false;
+        if (displayIndex == 0 && !string.IsNullOrEmpty(primary))
+        {
+            deviceName = primary;
+            return true;
+        }
+        deviceName = list[Math.Clamp(displayIndex, 0, list.Count - 1)];
+        return true;
     }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]

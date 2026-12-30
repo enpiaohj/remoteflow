@@ -1,4 +1,5 @@
 import Foundation
+import ObjectiveC
 import Darwin
 import AppKit
 import ApplicationServices
@@ -3450,6 +3451,398 @@ final class MacClipboardFileBatchReceiver {
 // MARK: - Native P2P MacStream Session (Raw Encrypted UDP Video + Interleaved XOR FEC + 256×256 Lossless Patch)
 
 @available(macOS 13.0, *)
+// MARK: - Mac 自适应分辨率引擎（Tier 1 物理显示模式切换 + Tier 2 原生 CGVirtualDisplay 镜像）
+
+@objc private protocol RFVirtualDisplayDescriptorProto {
+    var name: String? { get set }
+    var vendorID: UInt32 { get set }
+    var productID: UInt32 { get set }
+    var serialNum: UInt32 { get set }
+    var maxPixelsWide: UInt32 { get set }
+    var maxPixelsHigh: UInt32 { get set }
+    var sizeInMillimeters: CGSize { get set }
+    var redPrimary: CGPoint { get set }
+    var greenPrimary: CGPoint { get set }
+    var bluePrimary: CGPoint { get set }
+    var whitePoint: CGPoint { get set }
+    var queue: DispatchQueue? { get set }
+}
+
+@objc private protocol RFVirtualDisplaySettingsProto {
+    var hiDPI: UInt32 { get set }
+    var modes: [AnyObject]? { get set }
+}
+
+@objc private protocol RFVirtualDisplayProto {
+    var displayID: CGDirectDisplayID { get }
+    func applySettings(_ settings: AnyObject) -> Bool
+}
+
+struct MacAdaptiveDisplayResult {
+    let targetDisplayID: CGDirectDisplayID?
+    let changed: Bool
+    let summary: String?
+}
+
+/// 统一管理被控 Mac 的「适配本机分辨率」显示拓扑：
+/// - Tier 1：优先匹配主物理显示器的原生显示模式（含 HiDPI / 低分模式），零额外显示器开销；
+/// - Tier 2：若物理屏/欺骗器不支持目标分辨率，通过 macOS 原生 `CGVirtualDisplay` 动态创建精确分辨率虚拟屏，
+///   并将物理主屏镜像至该虚拟屏（`.forSession` 策略确保异常退出也由系统自动还原），使现有窗口、Dock 与菜单栏原地呈现；
+/// - 使用 `ownerToken` 隔离新旧会话，确保被接管会话延迟清理时不会误毁新会话的虚拟屏。
+final class MacAdaptiveDisplayManager {
+    static let shared = MacAdaptiveDisplayManager()
+
+    private let lock = NSLock()
+    private let vdispQueue = DispatchQueue(label: "cn.remoteflow.mac-agent.vdisp", qos: .userInteractive)
+
+    private var ownerToken: UUID?
+    private var virtualDisplay: AnyObject?
+    private var virtualDisplayID: CGDirectDisplayID = 0
+    private var mirroredPhysicalID: CGDirectDisplayID = 0
+    private var savedPhysicalDisplayID: CGDirectDisplayID = 0
+    private var savedOriginalMode: CGDisplayMode?
+    private var appliedLogW: Int = 0
+    private var appliedLogH: Int = 0
+    private var appliedHiDpi: Bool = false
+
+    var activeDisplayID: CGDirectDisplayID? {
+        lock.lock()
+        defer { lock.unlock() }
+        if virtualDisplayID != 0 { return virtualDisplayID }
+        if savedPhysicalDisplayID != 0 { return savedPhysicalDisplayID }
+        return nil
+    }
+
+    func apply(
+        owner: UUID,
+        targetWidth: Int,
+        targetHeight: Int,
+        scaleFactor: Double,
+        targetHz: Int
+    ) -> MacAdaptiveDisplayResult {
+        lock.lock()
+        defer { lock.unlock() }
+
+        // 16px 宽度对齐、2px 高度对齐，与硬件编码器宏块严格一致，零二次缩放模糊
+        let reqW = max(800, min(3840, (targetWidth + 8) & ~15))
+        let reqH = max(480, min(2160, (targetHeight + 1) & ~1))
+        let clampedScale = max(1.0, min(3.0, scaleFactor))
+
+        // 计算最优逻辑分辨率 + HiDPI：
+        // - 高分屏（scale >= 1.5 且视口足够大）：启用 HiDPI，逻辑尺寸按客户端缩放比折算，字号与本机一致且 2x 锐利
+        // - 标准 1x 屏或超出 2x 3840×2400 上限的宽屏：使用 1x 原生像素（1:1 零模糊）
+        var useHiDpi = false
+        var logW = reqW
+        var logH = reqH
+        if clampedScale >= 1.45 && reqW >= 1600 && reqH >= 900 {
+            let effScale = min(2.0, max(1.25, clampedScale))
+            let candW = max(1024, (Int((Double(reqW) / effScale).rounded()) + 1) & ~1)
+            let candH = max(600, (Int((Double(reqH) / effScale).rounded()) + 1) & ~1)
+            if candW <= 1920 && candH <= 1200 {
+                useHiDpi = true
+                logW = candW
+                logH = candH
+            }
+        }
+
+        let desiredHz = Double(targetHz >= 105 ? 120 : (targetHz >= 75 ? 90 : 60))
+
+        // 若已经适配到相同分辨率（误差 <= 8px）且无须变更，直接复用
+        if ownerToken == owner,
+           abs(appliedLogW - logW) <= 8,
+           abs(appliedLogH - logH) <= 8,
+           appliedHiDpi == useHiDpi,
+           (virtualDisplayID != 0 || savedPhysicalDisplayID != 0) {
+            let activeId = virtualDisplayID != 0 ? virtualDisplayID : savedPhysicalDisplayID
+            return MacAdaptiveDisplayResult(targetDisplayID: activeId, changed: false, summary: nil)
+        }
+
+        ownerToken = owner
+
+        // 定位真实物理主显示器（排除我们自己创建的虚拟屏）
+        let physMainID = resolvePhysicalMainDisplayLocked()
+
+        // ── Tier 1：尝试物理主显示器的原生显示模式（仅当当前未激活虚拟屏时优先尝试，或物理屏本身精确支持）──
+        if physMainID != 0, let matched = findMatchingPhysicalMode(displayID: physMainID, logW: logW, logH: logH, useHiDpi: useHiDpi, desiredHz: desiredHz) {
+            // 若之前开过虚拟屏，先干净卸载虚拟屏再切换物理模式
+            if virtualDisplay != nil {
+                teardownVirtualDisplayLocked()
+                Thread.sleep(forTimeInterval: 0.15)
+            }
+            if savedOriginalMode == nil {
+                savedPhysicalDisplayID = physMainID
+                savedOriginalMode = CGDisplayCopyDisplayMode(physMainID)
+            }
+            let curMode = CGDisplayCopyDisplayMode(physMainID)
+            let curHiDpi = (curMode != nil) && (curMode!.pixelWidth >= curMode!.width * 2)
+            let alreadyMatched = (curMode != nil)
+                && abs(curMode!.width - matched.width) <= 16
+                && abs(curMode!.height - matched.height) <= 16
+                && curHiDpi == useHiDpi
+
+            appliedLogW = matched.width
+            appliedLogH = matched.height
+            appliedHiDpi = useHiDpi
+
+            if alreadyMatched {
+                let tag = useHiDpi ? " HiDPI" : ""
+                macP2pLog("adaptive display: physical mode already matched \(matched.width)x\(matched.height)\(tag) (display=\(physMainID))")
+                return MacAdaptiveDisplayResult(targetDisplayID: physMainID, changed: false, summary: "已匹配物理显示 \(matched.width)×\(matched.height)\(tag)")
+            }
+
+            let err = CGDisplaySetDisplayMode(physMainID, matched, nil)
+            if err == .success {
+                Thread.sleep(forTimeInterval: 0.18)
+                let tag = useHiDpi ? " HiDPI" : ""
+                macP2pLog("adaptive display: switched physical display \(physMainID) -> \(matched.width)x\(matched.height)\(tag) (px=\(matched.pixelWidth)x\(matched.pixelHeight))")
+                return MacAdaptiveDisplayResult(targetDisplayID: physMainID, changed: true, summary: "已适配本机分辨率：\(matched.width)×\(matched.height)\(tag)")
+            }
+            macP2pLog("adaptive display: CGDisplaySetDisplayMode failed (err=\(err.rawValue)), falling back to CGVirtualDisplay")
+        }
+
+        // ── Tier 2：满血原生 CGVirtualDisplay（支持任意分辨率 + 2x HiDPI + 物理屏镜像）──
+        if savedOriginalMode != nil && savedPhysicalDisplayID != 0 {
+            CGDisplaySetDisplayMode(savedPhysicalDisplayID, savedOriginalMode, nil)
+            savedOriginalMode = nil
+            savedPhysicalDisplayID = 0
+        }
+
+        if let vid = createOrUpdateVirtualDisplayLocked(logW: logW, logH: logH, useHiDpi: useHiDpi, refreshHz: desiredHz, physicalMainID: physMainID) {
+            appliedLogW = logW
+            appliedLogH = logH
+            appliedHiDpi = useHiDpi
+            let tag = useHiDpi ? " HiDPI" : ""
+            macP2pLog("adaptive display: virtual display \(vid) active -> \(logW)x\(logH)\(tag) (mirrorPhys=\(mirroredPhysicalID))")
+            return MacAdaptiveDisplayResult(targetDisplayID: vid, changed: true, summary: "已适配本机分辨率：\(logW)×\(logH)\(tag)（原生虚拟屏）")
+        }
+
+        macP2pLog("adaptive display: both physical and virtual display adaptation unavailable for \(logW)x\(logH)")
+        return MacAdaptiveDisplayResult(targetDisplayID: nil, changed: false, summary: nil)
+    }
+
+    func restore(owner: UUID, force: Bool = false) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if !force && ownerToken != owner { return false }
+
+        var didChange = false
+        if virtualDisplay != nil || mirroredPhysicalID != 0 {
+            teardownVirtualDisplayLocked()
+            didChange = true
+        }
+        if let orig = savedOriginalMode, savedPhysicalDisplayID != 0 {
+            let err = CGDisplaySetDisplayMode(savedPhysicalDisplayID, orig, nil)
+            macP2pLog("adaptive display: restored physical display \(savedPhysicalDisplayID) original mode \(orig.width)x\(orig.height) (err=\(err.rawValue))")
+            savedOriginalMode = nil
+            savedPhysicalDisplayID = 0
+            didChange = true
+        }
+        appliedLogW = 0
+        appliedLogH = 0
+        appliedHiDpi = false
+        ownerToken = nil
+        if didChange {
+            Thread.sleep(forTimeInterval: 0.18)
+        }
+        return didChange
+    }
+
+    private func resolvePhysicalMainDisplayLocked() -> CGDirectDisplayID {
+        if mirroredPhysicalID != 0 { return mirroredPhysicalID }
+        var count: UInt32 = 0
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+        if CGGetOnlineDisplayList(16, &ids, &count) == .success {
+            let active = Array(ids.prefix(Int(count)))
+            let main = CGMainDisplayID()
+            if main != virtualDisplayID && active.contains(main) {
+                return main
+            }
+            if let firstPhys = active.first(where: { $0 != virtualDisplayID }) {
+                return firstPhys
+            }
+        }
+        let main = CGMainDisplayID()
+        return main == virtualDisplayID ? 0 : main
+    }
+
+    private func findMatchingPhysicalMode(displayID: CGDirectDisplayID, logW: Int, logH: Int, useHiDpi: Bool, desiredHz: Double) -> CGDisplayMode? {
+        let opts = [kCGDisplayShowDuplicateLowResolutionModes as String: kCFBooleanTrue as Any] as CFDictionary
+        guard let modes = CGDisplayCopyAllDisplayModes(displayID, opts) as? [CGDisplayMode], !modes.isEmpty else {
+            return nil
+        }
+        let targetAspect = Double(logW) / Double(max(1, logH))
+        var best: CGDisplayMode?
+        var bestScore = Int.max
+
+        for m in modes {
+            guard m.isUsableForDesktopGUI() else { continue }
+            let dw = abs(m.width - logW)
+            let dh = abs(m.height - logH)
+            if dw > 16 || dh > 16 { continue }
+            let aspect = Double(m.width) / Double(max(1, m.height))
+            if abs(aspect - targetAspect) / targetAspect > 0.02 { continue }
+
+            let isHi = m.pixelWidth >= m.width * 2
+            if useHiDpi && !isHi { continue }
+            if !useHiDpi && isHi && m.pixelWidth != logW { continue }
+
+            let hz = m.refreshRate > 0 ? m.refreshRate : 60.0
+            let hzPenalty = Int(abs(hz - desiredHz))
+            let score = (dw + dh) * 100 + hzPenalty
+            if score < bestScore {
+                bestScore = score
+                best = m
+            }
+        }
+        return best
+    }
+
+    private func createOrUpdateVirtualDisplayLocked(
+        logW: Int,
+        logH: Int,
+        useHiDpi: Bool,
+        refreshHz: Double,
+        physicalMainID: CGDirectDisplayID
+    ) -> CGDirectDisplayID? {
+        guard let descCls: AnyClass = NSClassFromString("CGVirtualDisplayDescriptor"),
+              let modeCls: AnyClass = NSClassFromString("CGVirtualDisplayMode"),
+              let settingsCls: AnyClass = NSClassFromString("CGVirtualDisplaySettings"),
+              let vdispCls: AnyClass = NSClassFromString("CGVirtualDisplay") else {
+            macP2pLog("adaptive display: CGVirtualDisplay private classes unavailable on this macOS")
+            return nil
+        }
+
+        typealias AllocFn = @convention(c) (AnyClass, Selector) -> AnyObject
+        typealias InitFn = @convention(c) (AnyObject, Selector) -> AnyObject
+        typealias ModeInitFn = @convention(c) (AnyObject, Selector, UInt32, UInt32, Double) -> AnyObject?
+        typealias VdispInitFn = @convention(c) (AnyObject, Selector, AnyObject) -> AnyObject?
+
+        let allocSel = NSSelectorFromString("alloc")
+        let initSel = NSSelectorFromString("init")
+        let modeInitSel = NSSelectorFromString("initWithWidth:height:refreshRate:")
+        let vdispInitSel = NSSelectorFromString("initWithDescriptor:")
+
+        func allocObj(_ cls: AnyClass) -> AnyObject? {
+            guard let meta = object_getClass(cls) else { return nil }
+            let imp = class_getMethodImplementation(meta, allocSel)
+            guard imp != nil else { return nil }
+            return unsafeBitCast(imp, to: AllocFn.self)(cls, allocSel)
+        }
+
+        func initObj(_ obj: AnyObject) -> AnyObject? {
+            let imp = class_getMethodImplementation(object_getClass(obj), initSel)
+            guard imp != nil else { return nil }
+            return unsafeBitCast(imp, to: InitFn.self)(obj, initSel)
+        }
+
+        // 构造目标 CGVirtualDisplayMode（目标模式置首，确保系统立即激活它）
+        guard let rawMode = allocObj(modeCls),
+              let modeImp = class_getMethodImplementation(modeCls, modeInitSel),
+              let targetMode = unsafeBitCast(modeImp, to: ModeInitFn.self)(rawMode, modeInitSel, UInt32(logW), UInt32(logH), refreshHz) else {
+            return nil
+        }
+        var modesList: [AnyObject] = [targetMode]
+        if (logW != 1920 || logH != 1080),
+           let rawFb = allocObj(modeCls),
+           let fbMode = unsafeBitCast(modeImp, to: ModeInitFn.self)(rawFb, modeInitSel, 1920, 1080, 60.0) {
+            modesList.append(fbMode)
+        }
+
+        guard let rawSettings = allocObj(settingsCls),
+              let settingsObj = initObj(rawSettings) else { return nil }
+        let settings = unsafeBitCast(settingsObj, to: RFVirtualDisplaySettingsProto.self)
+        settings.hiDPI = useHiDpi ? 1 : 0
+        settings.modes = modesList
+
+        // 已有虚拟屏直接热更新 applySettings，避免重建拓扑闪烁
+        if let existing = virtualDisplay {
+            let vd = unsafeBitCast(existing, to: RFVirtualDisplayProto.self)
+            if vd.applySettings(settingsObj) {
+                virtualDisplayID = vd.displayID
+                Thread.sleep(forTimeInterval: 0.22)
+                return virtualDisplayID
+            }
+            // 热更新失败则彻底重建
+            teardownVirtualDisplayLocked()
+            Thread.sleep(forTimeInterval: 0.15)
+        }
+
+        guard let rawDesc = allocObj(descCls),
+              let descObj = initObj(rawDesc) else { return nil }
+        let desc = unsafeBitCast(descObj, to: RFVirtualDisplayDescriptorProto.self)
+        desc.name = "RemoteFlow Adaptive Display"
+        desc.vendorID = 0x5246
+        desc.productID = 0x0001
+        desc.serialNum = 0x0001
+        // 统一预留最大 3840×2400 帧缓冲上限，后续窗口拉伸热切换分辨率无需重建虚拟屏
+        desc.maxPixelsWide = 3840
+        desc.maxPixelsHigh = 2400
+        desc.sizeInMillimeters = CGSize(width: 597, height: 336)
+        desc.redPrimary = CGPoint(x: 0.64, y: 0.33)
+        desc.greenPrimary = CGPoint(x: 0.30, y: 0.60)
+        desc.bluePrimary = CGPoint(x: 0.15, y: 0.06)
+        desc.whitePoint = CGPoint(x: 0.3127, y: 0.3290)
+        desc.queue = vdispQueue
+
+        guard let rawVdisp = allocObj(vdispCls),
+              let vdImp = class_getMethodImplementation(vdispCls, vdispInitSel),
+              let vdispObj = unsafeBitCast(vdImp, to: VdispInitFn.self)(rawVdisp, vdispInitSel, descObj) else {
+            return nil
+        }
+
+        let vd = unsafeBitCast(vdispObj, to: RFVirtualDisplayProto.self)
+        guard vd.applySettings(settingsObj) else {
+            macP2pLog("adaptive display: CGVirtualDisplay.applySettings returned false")
+            return nil
+        }
+
+        let vid = vd.displayID
+        guard vid != 0 else { return nil }
+        virtualDisplay = vdispObj
+        virtualDisplayID = vid
+
+        // 若存在物理主屏，将其镜像至新虚拟屏（使用 .forSession：进程异常退出也会由 macOS 自动解除镜像）
+        if physicalMainID != 0 && physicalMainID != vid {
+            var cfg: CGDisplayConfigRef?
+            if CGBeginDisplayConfiguration(&cfg) == .success, let cfgRef = cfg {
+                let mirErr = CGConfigureDisplayMirrorOfDisplay(cfgRef, physicalMainID, vid)
+                if mirErr == .success {
+                    let compErr = CGCompleteDisplayConfiguration(cfgRef, .forSession)
+                    if compErr == .success {
+                        mirroredPhysicalID = physicalMainID
+                    } else {
+                        macP2pLog("adaptive display: CGCompleteDisplayConfiguration mirror failed (err=\(compErr.rawValue))")
+                    }
+                } else {
+                    CGCancelDisplayConfiguration(cfgRef)
+                    macP2pLog("adaptive display: CGConfigureDisplayMirrorOfDisplay failed (err=\(mirErr.rawValue))")
+                }
+            }
+        }
+
+        // 给 WindowServer & ScreenCaptureKit 短暂时间同步新虚拟屏
+        Thread.sleep(forTimeInterval: 0.25)
+        return vid
+    }
+
+    private func teardownVirtualDisplayLocked() {
+        if mirroredPhysicalID != 0 {
+            var cfg: CGDisplayConfigRef?
+            if CGBeginDisplayConfiguration(&cfg) == .success, let cfgRef = cfg {
+                CGConfigureDisplayMirrorOfDisplay(cfgRef, mirroredPhysicalID, kCGNullDirectDisplay)
+                CGCompleteDisplayConfiguration(cfgRef, .forSession)
+            }
+            macP2pLog("adaptive display: unmirrored physical display \(mirroredPhysicalID)")
+            mirroredPhysicalID = 0
+        }
+        if virtualDisplay != nil {
+            macP2pLog("adaptive display: releasing virtual display \(virtualDisplayID)")
+            virtualDisplay = nil
+            virtualDisplayID = 0
+        }
+    }
+}
+
 final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
     private let mux: MacP2pReliableMux
     private let ctlStream: MacP2pMuxStream
@@ -3507,6 +3900,13 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
     private var currentFps = 60
     private var requestedTargetFps = 0
     private var singleLayerHighRefresh = false
+    private var adaptResolution = false
+    private var clientViewportW = 0
+    private var clientViewportH = 0
+    private var clientScaleFactor: Double = 1.0
+    private var preferredDisplayID: CGDirectDisplayID?
+    private let adaptiveDisplayOwner = UUID()
+    private var pendingViewportWork: DispatchWorkItem?
     private var dynamicFpsCap = 60
     private var lastEncodedFrameNs: UInt64 = 0
     private var baseBitrateKbps = 12000
@@ -3687,6 +4087,7 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
             self.statsTimer?.cancel(); self.statsTimer = nil
             self.cursorTimer?.cancel(); self.cursorTimer = nil
             self.patchTimer?.cancel(); self.patchTimer = nil
+            self.pendingViewportWork?.cancel(); self.pendingViewportWork = nil
             self.videoQueue.async { [weak self] in
                 self?.kickWorkItem?.cancel()
                 self?.kickWorkItem = nil
@@ -3699,6 +4100,8 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
             self.patchQueue.async { [weak self] in self?.patchEncoder.reset() }
             if let s = self.stream { s.stopCapture { _ in }; self.stream = nil }
             self.encoder?.invalidate(); self.encoder = nil
+            _ = MacAdaptiveDisplayManager.shared.restore(owner: self.adaptiveDisplayOwner)
+            self.preferredDisplayID = nil
             self.fileReceiver.disposeAll()
             if self.hasSleepAssertion {
                 IOPMAssertionRelease(self.sleepAssertionID)
@@ -3740,7 +4143,27 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
             preferHevc = ((obj["codec"] as? String) ?? "hevc") == "hevc"
             requestedTargetFps = max(0, (obj["fps"] as? Int) ?? 0)
             singleLayerHighRefresh = (obj["singleLayer"] as? Bool) ?? false
+            adaptResolution = (obj["adaptRes"] as? Bool) ?? false
+            if let vw = obj["vpW"] as? Int, let vh = obj["vpH"] as? Int, vw >= 640, vh >= 480 {
+                clientViewportW = vw; clientViewportH = vh
+            }
+            if let sc = obj["scale"] as? Double, sc >= 0.5, sc <= 4.0 {
+                clientScaleFactor = sc
+            }
             applyQualityPreset(currentQuality)
+            if adaptResolution && clientViewportW >= 640 && clientViewportH >= 480 {
+                let res = MacAdaptiveDisplayManager.shared.apply(
+                    owner: adaptiveDisplayOwner,
+                    targetWidth: clientViewportW,
+                    targetHeight: clientViewportH,
+                    scaleFactor: clientScaleFactor,
+                    targetHz: requestedTargetFps
+                )
+                preferredDisplayID = res.targetDisplayID
+                if let summary = res.summary {
+                    sendCtlJson(["t": "notice", "msg": summary])
+                }
+            }
             acquireNoSleepAssertion()
             startCaptureAndReplyHello()
         case "ping":
@@ -3891,8 +4314,52 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
                 singleLayerHighRefresh = sl
                 needRestart = true
             }
+            if let vw = obj["vpW"] as? Int, let vh = obj["vpH"] as? Int, vw >= 640, vh >= 480 {
+                clientViewportW = vw; clientViewportH = vh
+            }
+            if let sc = obj["scale"] as? Double, sc >= 0.5, sc <= 4.0 {
+                clientScaleFactor = sc
+            }
+            if let ar = obj["adaptRes"] as? Bool {
+                let toggled = (ar != adaptResolution)
+                adaptResolution = ar
+                pendingViewportWork?.cancel(); pendingViewportWork = nil
+                if ar {
+                    if clientViewportW >= 640 && clientViewportH >= 480 {
+                        let res = MacAdaptiveDisplayManager.shared.apply(
+                            owner: adaptiveDisplayOwner,
+                            targetWidth: clientViewportW,
+                            targetHeight: clientViewportH,
+                            scaleFactor: clientScaleFactor,
+                            targetHz: requestedTargetFps
+                        )
+                        preferredDisplayID = res.targetDisplayID
+                        if let summary = res.summary { sendCtlJson(["t": "notice", "msg": summary]) }
+                        if res.changed || toggled { needRestart = true }
+                    }
+                } else {
+                    let restored = MacAdaptiveDisplayManager.shared.restore(owner: adaptiveDisplayOwner)
+                    preferredDisplayID = nil
+                    if restored || toggled {
+                        sendCtlJson(["t": "notice", "msg": "已还原远端 Mac 原始分辨率"])
+                        needRestart = true
+                    }
+                }
+            }
             applyQualityPreset(currentQuality)
             if needRestart { restartCapture() }
+        case "vp":
+            if let vw = obj["w"] as? Int, let vh = obj["h"] as? Int, vw >= 640, vh >= 480 {
+                let prevW = clientViewportW
+                let prevH = clientViewportH
+                clientViewportW = vw
+                clientViewportH = vh
+                if let sc = obj["scale"] as? Double, sc >= 0.5, sc <= 4.0 { clientScaleFactor = sc }
+                if let ar = obj["adaptRes"] as? Bool { adaptResolution = ar }
+                if adaptResolution && (abs(vw - prevW) >= 16 || abs(vh - prevH) >= 16 || preferredDisplayID == nil) {
+                    scheduleAdaptiveDisplayResize()
+                }
+            }
         case "restart":
             sendCtlJson(["t": "notice", "msg": "正在重启 Mac 轻代理…"])
             stop()
@@ -4007,20 +4474,20 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
         case "smooth": qualityMaxW = min(logicalW, 1440)
         case "retina": qualityMaxW = min(nativeW, 5120)
         default:
-            let balancedCap = viewportMaxW >= 1920 ? min(viewportMaxW, 2880) : 2560
+            let balancedCap = adaptResolution ? 3840 : (viewportMaxW >= 1920 ? min(viewportMaxW, 2880) : 2560)
             qualityMaxW = min(nativeW, balancedCap)
         }
         #else
         switch currentQuality {
         case "smooth": qualityMaxW = min(logicalW, 1440)
         case "retina": qualityMaxW = min(nativeW, 3840)
-        default: qualityMaxW = min(nativeW, 1920)
+        default: qualityMaxW = min(nativeW, adaptResolution ? 3840 : 1920)
         }
         #endif
         var targetW = nativeW <= qualityMaxW ? nativeW : Int(Double(nativeW) * Double(qualityMaxW) / Double(max(1, nativeW)))
         var targetH = nativeW <= qualityMaxW ? nativeH : Int(Double(nativeH) * Double(qualityMaxW) / Double(max(1, nativeW)))
 
-        if currentQuality != "retina" && viewportMaxW >= 960 && viewportMaxH >= 540 {
+        if !adaptResolution && currentQuality != "retina" && viewportMaxW >= 960 && viewportMaxH >= 540 {
             let vpRatio = min(1.0, (Double(viewportMaxW) * 1.05) / Double(max(1, targetW)), (Double(viewportMaxH) * 1.05) / Double(max(1, targetH)))
             if vpRatio < 0.92 {
                 targetW = Int(Double(targetW) * vpRatio)
@@ -4032,7 +4499,29 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
         return (min(nativeW, alignedW) & ~1, min(nativeH, alignedH) & ~1)
     }
 
-    private func startCaptureAndReplyHello() {
+    private func scheduleAdaptiveDisplayResize() {
+        pendingViewportWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, !self.closed, self.adaptResolution else { return }
+            guard self.clientViewportW >= 640 && self.clientViewportH >= 480 else { return }
+            let res = MacAdaptiveDisplayManager.shared.apply(
+                owner: self.adaptiveDisplayOwner,
+                targetWidth: self.clientViewportW,
+                targetHeight: self.clientViewportH,
+                scaleFactor: self.clientScaleFactor,
+                targetHz: self.requestedTargetFps
+            )
+            self.preferredDisplayID = res.targetDisplayID
+            if res.changed {
+                if let summary = res.summary { self.sendCtlJson(["t": "notice", "msg": summary]) }
+                self.restartCapture()
+            }
+        }
+        pendingViewportWork = work
+        queue.asyncAfter(deadline: .now() + 0.45, execute: work)
+    }
+
+    private func startCaptureAndReplyHello(retryCount: Int = 0) {
         let accessOk = AXIsProcessTrusted()
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { [weak self] content, error in
             guard let self = self, !self.closed else { return }
@@ -4053,7 +4542,17 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
             }
 
             self.totalDisplays = displays.count
-            let idx = min(self.activeDisplayIndex, displays.count - 1)
+            var idx = min(self.activeDisplayIndex, displays.count - 1)
+            if let wantedID = self.preferredDisplayID {
+                if let matchedIdx = displays.firstIndex(where: { $0.displayID == wantedID }) {
+                    idx = matchedIdx
+                } else if retryCount < 4 {
+                    self.queue.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                        self?.startCaptureAndReplyHello(retryCount: retryCount + 1)
+                    }
+                    return
+                }
+            }
             self.activeDisplayIndex = idx
             let display = displays[idx]
             self.displayBounds = CGDisplayBounds(display.displayID)

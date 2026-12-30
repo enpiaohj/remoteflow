@@ -53,6 +53,7 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
     private readonly Border _toastPill;
     private readonly TextBlock _toastText;
     private readonly DispatcherTimer _toastTimer;
+    private readonly DispatcherTimer _viewportResizeTimer;
     private readonly DispatcherTimer _clipboardTimer;
     private readonly StreamClipboardSyncTracker _clipboardSync = new();
     private readonly SemaphoreSlim _clipFileSendGate = new(1, 1);
@@ -306,6 +307,12 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
             _toastTimer.Stop();
             _toastPill.Visibility = Visibility.Collapsed;
         };
+        _viewportResizeTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
+        _viewportResizeTimer.Tick += (_, _) =>
+        {
+            _viewportResizeTimer.Stop();
+            ReportContainerPhysicalViewport();
+        };
 
         var videoArea = new Grid();
         videoArea.Children.Add(_webView);
@@ -353,9 +360,11 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
         _viewModel.StreamAudioMuteChanged += OnStreamAudioMuteChanged;
         _viewModel.StreamRefreshRatePersisted += OnMacRefreshRateChangedToast;
         _viewModel.StreamSingleLayerPersisted += OnMacSingleLayerChangedToast;
+        _viewModel.StreamAdaptResolutionPersisted += OnMacAdaptResolutionChangedToast;
         _keyboardHook.HardwareKeySampled += OnHardwareKeySampled;
         _keyboardHook.ToolbarRevealRequested += OnHardwareToolbarRevealRequested;
         _keyboardHook.RemoteInputsReleaseRequested += OnHardwareRemoteInputsReleaseRequested;
+        _webView.SizeChanged += OnWebViewSizeChanged;
         _webView.GotFocus += OnWebViewGotFocus;
         _webView.LostFocus += OnWebViewLostFocus;
         IsKeyboardFocusWithinChanged += OnIsKeyboardFocusWithinChanged;
@@ -584,6 +593,7 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
                 }
             }
 
+            ReportContainerPhysicalViewport();
             await _session.ConnectAsync();
             if (_session.State == ConnectionState.Connected && _playerReady)
                 StartWebPlayer();
@@ -1040,6 +1050,24 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
         }
     }
 
+    private void OnWebViewSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        _viewportResizeTimer.Stop();
+        _viewportResizeTimer.Start();
+    }
+
+    private void ReportContainerPhysicalViewport()
+    {
+        if (_disposed || _webView.ActualWidth < 100 || _webView.ActualHeight < 100) return;
+        var dpi = VisualTreeHelper.GetDpi(_webView);
+        var physW = (int)Math.Round(_webView.ActualWidth * dpi.DpiScaleX);
+        var physH = (int)Math.Round(_webView.ActualHeight * dpi.DpiScaleY);
+        if (physW >= 640 && physH >= 480)
+        {
+            _ = _session.SetClientViewportAsync(physW, physH, dpi.DpiScaleX);
+        }
+    }
+
     private void OnMacSingleLayerChangedToast(ConnectionProfile _, bool enabled)
     {
         if (!_disposed && IsVisible)
@@ -1047,6 +1075,17 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
             ShowToast(enabled
                 ? "已开启单层真彩模式"
                 : "已恢复无损静态文字层");
+        }
+    }
+
+    private void OnMacAdaptResolutionChangedToast(ConnectionProfile _, bool enabled)
+    {
+        if (!_disposed && IsVisible)
+        {
+            if (enabled) ReportContainerPhysicalViewport();
+            ShowToast(enabled
+                ? "正在适配本机分辨率（断开自动还原）…"
+                : "正在还原远端 Mac 原始分辨率…");
         }
     }
 
@@ -1063,6 +1102,11 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
     {
         if (_disposed) return;
         _logger.LogInformation("MacStream 远端通知：{Message}", message);
+        if (!string.IsNullOrWhiteSpace(message)
+            && (message.Contains("分辨率", StringComparison.Ordinal) || message.Contains("虚拟屏", StringComparison.Ordinal)))
+        {
+            Dispatcher.BeginInvoke(() => { if (!_disposed && IsVisible) ShowToast(message); });
+        }
     }
 
     private void OnPatchMessageReceived(string rawJson)
@@ -1136,6 +1180,8 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
         _keyboardHook.ToolbarRevealRequested -= OnHardwareToolbarRevealRequested;
         _keyboardHook.RemoteInputsReleaseRequested -= OnHardwareRemoteInputsReleaseRequested;
         _keyboardHook.Dispose();
+        _viewportResizeTimer.Stop();
+        _webView.SizeChanged -= OnWebViewSizeChanged;
         _webView.GotFocus -= OnWebViewGotFocus;
         _webView.LostFocus -= OnWebViewLostFocus;
         IsKeyboardFocusWithinChanged -= OnIsKeyboardFocusWithinChanged;
@@ -1163,6 +1209,7 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
         _viewModel.StreamAudioMuteChanged -= OnStreamAudioMuteChanged;
         _viewModel.StreamRefreshRatePersisted -= OnMacRefreshRateChangedToast;
         _viewModel.StreamSingleLayerPersisted -= OnMacSingleLayerChangedToast;
+        _viewModel.StreamAdaptResolutionPersisted -= OnMacAdaptResolutionChangedToast;
         IsVisibleChanged -= OnIsVisibleChanged;
         PostToWeb(new { type = "stop" });
         try { _webView.Dispose(); } catch { }

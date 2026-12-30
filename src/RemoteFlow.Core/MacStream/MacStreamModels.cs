@@ -10,7 +10,7 @@ public static class MacStreamProtocol
     /// 轻代理内置正式版本号：会话握手时与远端 Mac 轻代理回报的 agentBuild 比对，
     /// 落后时在会话顶部提醒一键更新。
     /// </summary>
-    public const string CurrentAgentBuild = "0.2.3-rc.2";
+    public const string CurrentAgentBuild = "0.2.3-rc.3";
 
     /// <summary>归一化 Mac 高速画面目标刷新率：0 = 自动跟随远端屏幕，其余支持 60 / 90 / 120 FPS。</summary>
     public static int NormalizeRefreshRate(int fps) => fps switch
@@ -114,6 +114,9 @@ public sealed class MacStreamOptions
 
     /// <summary>是否启用单层高刷真彩模式（提高硬件编码码率与质量权重并禁用静态 PNG 图层切换，实现动静零闪屏）。</summary>
     public bool SingleLayerHighRefresh { get; set; }
+
+    /// <summary>是否自动适配本机显示器/窗口分辨率（优先切换物理显示模式，无匹配时创建原生虚拟屏并镜像，断开或关闭后自动还原）。</summary>
+    public bool AdaptResolution { get; set; }
 
     /// <summary>Mac 轻代理自签 ECDSA 公钥证书 PEM（客户端强制钉扎指纹）。</summary>
     public string CertificatePem { get; set; } = string.Empty;

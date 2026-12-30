@@ -60,8 +60,13 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
         private volatile bool _idrRequested = true;
         private volatile int _clientMaxWidth;   // 客户端视口上限（物理像素，0 = 不限制）。
         private volatile int _clientMaxHeight;
-        private volatile int _clientViewportWidth;  // 客户端真实物理视口（供虚拟显示器 1:1 分辨率自适应，不影响物理屏 1:1 缩放）。
+        private volatile int _clientViewportWidth;  // 客户端真实物理视口（供虚拟显示器与物理屏 1:1 分辨率自适应，不影响物理屏 1:1 缩放）。
         private volatile int _clientViewportHeight;
+        private volatile bool _adaptResolution;
+        private volatile bool _adaptResolutionDirty;
+        private bool _physicalDisplayAdapted;
+        private bool _virtualDisplayActivatedForAdapt;
+        private long _lastAdaptApplyMs;
         private volatile bool _virtualDisplayResizePending;
         private long _lastVirtualDisplayResizeMs;
         private volatile int _monitorLeft;
@@ -326,6 +331,15 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
                                 _qualityChanged = true;
                             }
                         }
+                        if (root.TryGetProperty("adaptRes", out var arProp) && arProp.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                        {
+                            var nextAr = arProp.GetBoolean();
+                            if (nextAr != _adaptResolution)
+                            {
+                                _adaptResolution = nextAr;
+                                _adaptResolutionDirty = true;
+                            }
+                        }
                         if (wantsHevc != _clientSupportsHevc)
                         {
                             _clientSupportsHevc = wantsHevc;
@@ -421,11 +435,35 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
                             var prevH = _clientViewportHeight;
                             _clientViewportWidth = vpNewW;
                             _clientViewportHeight = vpNewH;
+                            if (root.TryGetProperty("adaptRes", out var vpArProp) && vpArProp.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                                _adaptResolution = vpArProp.GetBoolean();
                             if (Math.Abs(vpNewW - prevW) >= 8 || Math.Abs(vpNewH - prevH) >= 8
                                 || Math.Abs(vpNewW - _monitorWidth) >= 8 || Math.Abs(vpNewH - _monitorHeight) >= 8)
                             {
                                 _virtualDisplayResizePending = true;
+                                if (_adaptResolution && (Math.Abs(vpNewW - prevW) >= 16 || Math.Abs(vpNewH - prevH) >= 16))
+                                    _adaptResolutionDirty = true;
                             }
+                        }
+                        break;
+
+                    case "adapt_res":
+                        if (root.TryGetProperty("on", out var adaptOnProp) && adaptOnProp.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                        {
+                            var nextOn = adaptOnProp.GetBoolean();
+                            if (root.TryGetProperty("w", out var awProp) && awProp.TryGetInt32(out var aw)
+                                && root.TryGetProperty("h", out var ahProp) && ahProp.TryGetInt32(out var ah)
+                                && aw >= 800 && ah >= 480)
+                            {
+                                _clientViewportWidth = aw;
+                                _clientViewportHeight = ah;
+                            }
+                            _adaptResolution = nextOn;
+                            _adaptResolutionDirty = true;
+                            _virtualDisplayResizePending = nextOn;
+                            _qualityChanged = true;
+                            _logger.LogInformation("WinStream 切换「适配本机分辨率」：{Enabled}（目标 {W}×{H}，会话 {SessionId}）",
+                                nextOn, _clientViewportWidth, _clientViewportHeight, _sessionId);
                         }
                         break;
 
@@ -931,9 +969,11 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
                         var curMonH = capture?.ActiveMonitor.Height ?? Math.Max(480, _monitorHeight);
                         var (nextW, nextH) = ComputeTargetSize(
                             curMonW, curMonH,
-                            profileMaxW, profileMaxH,
-                            clientW, clientH,
-                            keepNative: _quality == WinStreamQuality.Ultra);
+                            _adaptResolution ? Math.Max(profileMaxW, 3840) : profileMaxW,
+                            _adaptResolution ? Math.Max(profileMaxH, 2160) : profileMaxH,
+                            _adaptResolution ? 0 : clientW,
+                            _adaptResolution ? 0 : clientH,
+                            keepNative: _quality == WinStreamQuality.Ultra || _adaptResolution);
 
                         // 同分辨率、同帧率且同编码格式（如 Balanced ↔ Ultra）原地调整码率/质量并插 IDR，
                         // 避免反复销毁重建异步 NVENC MFT；刷新率变更时重建编码器以应用新帧间隔与时间基。
@@ -1106,6 +1146,79 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
                         _logger.LogInformation("WinStream 检测到主机无活动显示输出（noOutput={NoOut} stalled={Stalled}），立即按需启用虚拟显示器（适配 {W}×{H}@{Hz}Hz，会话 {SessionId}）",
                             capture.HasNoAttachedOutput, capture.IsDwmCompositeFallbackActive, prefW, prefH, targetFps, _sessionId);
                         activeBroker.ActivateVirtualDisplay(prefW, prefH, targetFps);
+                    }
+
+                    // 物理显示器「适配本机分辨率」两级调度（Tier 1 临时切换物理原生模式；Tier 2 物理屏无匹配时按需启用 MttVDD 虚拟屏；关闭时自动还原）
+                    if (_adaptResolutionDirty
+                        && !usingBrokerCapture
+                        && !isWtsDisconnected
+                        && nowMs - _lastAdaptApplyMs >= 600)
+                    {
+                        _adaptResolutionDirty = false;
+                        _lastAdaptApplyMs = nowMs;
+                        if (_adaptResolution && _clientViewportWidth >= 800 && _clientViewportHeight >= 480)
+                        {
+                            var (normW, normH) = WinStreamVirtualDisplayManager.NormalizeTargetResolution(_clientViewportWidth, _clientViewportHeight);
+                            var desiredHz = WinStreamVirtualDisplayManager.NormalizeRefreshHz(_requestedFps > 0 ? _requestedFps : targetFps);
+                            if (virtualDisplayRequested)
+                            {
+                                // 当前已在虚拟屏下运行，交由下方 ResizeVirtualDisplay 路径调整即可
+                                _virtualDisplayResizePending = true;
+                            }
+                            else if (WinStreamVirtualDisplayManager.TryApplyPhysicalDisplayResolution(
+                                _requestedDisplay, normW, normH, desiredHz, out var adaptSummary, out var physChanged,
+                                msg => _logger.LogInformation("{Msg}", msg)))
+                            {
+                                _physicalDisplayAdapted = true;
+                                if (!string.IsNullOrWhiteSpace(adaptSummary))
+                                    _ = SendControlJsonAsync(new { t = "notice", msg = adaptSummary });
+                                if (physChanged)
+                                {
+                                    _qualityChanged = true;
+                                    _idrRequested = true;
+                                }
+                            }
+                            else if (activeBroker is { IsConnected: true })
+                            {
+                                // Tier 2：物理屏不支持目标自定义分辨率，按需启用 MttVDD 虚拟屏实现任意分辨率 1:1 适配
+                                if (_physicalDisplayAdapted)
+                                {
+                                    WinStreamVirtualDisplayManager.RestorePhysicalDisplayResolution(msg => _logger.LogInformation("{Msg}", msg));
+                                    _physicalDisplayAdapted = false;
+                                }
+                                virtualDisplayRequested = true;
+                                _virtualDisplayActivatedForAdapt = true;
+                                lastVirtualDisplayRequestMs = nowMs;
+                                activeBroker.ActivateVirtualDisplay(normW, normH, desiredHz);
+                                _ = SendControlJsonAsync(new { t = "notice", msg = $"物理屏不支持 {normW}×{normH}，已启用虚拟屏适配本机分辨率" });
+                            }
+                            else
+                            {
+                                _ = SendControlJsonAsync(new { t = "notice", msg = $"物理屏不支持 {normW}×{normH}（安装后台锁屏服务后可自动启用任意分辨率虚拟屏）" });
+                            }
+                        }
+                        else if (!_adaptResolution)
+                        {
+                            var restoredAny = false;
+                            if (_physicalDisplayAdapted)
+                            {
+                                _physicalDisplayAdapted = false;
+                                restoredAny |= WinStreamVirtualDisplayManager.RestorePhysicalDisplayResolution(msg => _logger.LogInformation("{Msg}", msg));
+                            }
+                            if (_virtualDisplayActivatedForAdapt && activeBroker is { IsConnected: true })
+                            {
+                                _virtualDisplayActivatedForAdapt = false;
+                                virtualDisplayRequested = false;
+                                activeBroker.DeactivateVirtualDisplay();
+                                restoredAny = true;
+                            }
+                            if (restoredAny)
+                            {
+                                _qualityChanged = true;
+                                _idrRequested = true;
+                                _ = SendControlJsonAsync(new { t = "notice", msg = "已还原远端 Windows 原始分辨率" });
+                            }
+                        }
                     }
 
                     // 虚拟显示器已激活且主控端窗口/全屏尺寸或目标高刷与当前虚拟屏不一致时，自动动态调整虚拟屏分辨率与刷新率。
@@ -1943,6 +2056,11 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
                 catch (Exception ex) { _logger.LogDebug(ex, "WinStream 遥测发送失败"); }
                 encoder?.Dispose();
                 capture?.Dispose();
+                if (_physicalDisplayAdapted)
+                {
+                    _physicalDisplayAdapted = false;
+                    try { WinStreamVirtualDisplayManager.RestorePhysicalDisplayResolution(msg => _logger.LogInformation("{Msg}", msg)); } catch { }
+                }
                 var brokerToDispose = _broker;
                 _broker = null;
                 if (brokerToDispose is not null)

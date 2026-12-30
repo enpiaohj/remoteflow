@@ -58,6 +58,9 @@ public sealed partial class SessionTabViewModel
     private bool _streamSingleLayerHighRefresh;
 
     [ObservableProperty]
+    private bool _streamAdaptResolution;
+
+    [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(GameMouseLabel))]
     [NotifyPropertyChangedFor(nameof(GameMouseToolTip))]
     [NotifyPropertyChangedFor(nameof(GameMouseBrushKey))]
@@ -133,6 +136,9 @@ public sealed partial class SessionTabViewModel
     /// <summary>用户切换单层高刷真彩模式时通知主视图模型按设备持久化记忆。</summary>
     public event Action<ConnectionProfile, bool>? StreamSingleLayerPersisted;
 
+    /// <summary>用户切换「适配本机分辨率」时通知主视图模型按设备持久化记忆。</summary>
+    public event Action<ConnectionProfile, bool>? StreamAdaptResolutionPersisted;
+
     /// <summary>用户点击「设为所有高速设备默认画质」时通知主视图模型保存全局默认。</summary>
     public event Action<bool, string>? StreamDefaultQualityRequested;
 
@@ -143,6 +149,7 @@ public sealed partial class SessionTabViewModel
         WinStreamQuality = Session.Profile.Rdp.WinStreamQuality;
         StreamTargetFps = WinStreamProtocol.NormalizeRefreshRate(Session.Profile.Rdp.WinStreamTargetFps);
         StreamSingleLayerHighRefresh = Session.Profile.Rdp.WinStreamSingleLayerHighRefresh;
+        StreamAdaptResolution = Session.Profile.Rdp.WinStreamAdaptResolution;
         WinStreamPatchStatusText = StreamSingleLayerHighRefresh
             ? "单层高刷真彩"
             : (WinStreamQuality == WinStreamQuality.Smooth ? "流畅档关闭" : "自动启用");
@@ -306,6 +313,24 @@ public sealed partial class SessionTabViewModel
             Session.Profile.Vnc.MacStream.SingleLayerHighRefresh = next;
             _ = macCtrl.SetSingleLayerHighRefreshAsync(next);
             StreamSingleLayerPersisted?.Invoke(Session.Profile, next);
+        }
+    }
+
+    public void ToggleStreamAdaptResolution(int viewportWidth = 0, int viewportHeight = 0, double scaleFactor = 1.0)
+    {
+        var next = !StreamAdaptResolution;
+        StreamAdaptResolution = next;
+        if (Session is IWinStreamSessionControl winCtrl)
+        {
+            Session.Profile.Rdp.WinStreamAdaptResolution = next;
+            _ = winCtrl.SetAdaptResolutionAsync(next, viewportWidth, viewportHeight, scaleFactor);
+            StreamAdaptResolutionPersisted?.Invoke(Session.Profile, next);
+        }
+        else if (Session is IMacStreamSessionControl macCtrl)
+        {
+            Session.Profile.Vnc.MacStream.AdaptResolution = next;
+            _ = macCtrl.SetAdaptResolutionAsync(next, viewportWidth, viewportHeight, scaleFactor);
+            StreamAdaptResolutionPersisted?.Invoke(Session.Profile, next);
         }
     }
 

@@ -38,7 +38,7 @@ struct AgentConfig: Codable {
 }
 
 let kAgentVersion = "0.2.3"
-let kAgentBuild = "0.2.3-rc.2"
+let kAgentBuild = "0.2.3-rc.3"
 
 struct ClientHello: Codable {
     var token: String
@@ -51,6 +51,10 @@ struct ClientHello: Codable {
     var codec: String?
     var lanUdp: Bool?
     var singleLayer: Bool?
+    var adaptRes: Bool?
+    var vpW: Int?
+    var vpH: Int?
+    var scale: Double?
 }
 
 struct ServerHello: Codable {
@@ -94,6 +98,12 @@ struct ClientControlMsg: Codable {
     var kind: String?
     var codec: String?
     var singleLayer: Bool?
+    var adaptRes: Bool?
+    var vpW: Int?
+    var vpH: Int?
+    var w: Int?
+    var h: Int?
+    var scale: Double?
     var _s: UInt32?
 }
 
@@ -1091,6 +1101,13 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
     private var currentFps = 60
     private var requestedTargetFps = 0
     private var singleLayerHighRefresh = false
+    private var adaptResolution = false
+    private var clientViewportW = 0
+    private var clientViewportH = 0
+    private var clientScaleFactor: Double = 1.0
+    private var preferredDisplayID: CGDirectDisplayID?
+    private let adaptiveDisplayOwner = UUID()
+    private var pendingViewportWork: DispatchWorkItem?
     private var baseBitrateKbps = 10000
     private var adaptiveBitrateKbps = 10000
 
@@ -1233,6 +1250,8 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
             self.cursorTimer = nil
             self.patchTimer?.cancel()
             self.patchTimer = nil
+            self.pendingViewportWork?.cancel()
+            self.pendingViewportWork = nil
             self.videoQueue.async { [weak self] in
                 self?.kickWorkItem?.cancel()
                 self?.kickWorkItem = nil
@@ -1245,6 +1264,8 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
             }
             self.encoder?.invalidate()
             self.encoder = nil
+            _ = MacAdaptiveDisplayManager.shared.restore(owner: self.adaptiveDisplayOwner)
+            self.preferredDisplayID = nil
             self.fileReceiver.disposeAll()
             if self.hasSleepAssertion {
                 IOPMAssertionRelease(self.sleepAssertionID)
@@ -1335,6 +1356,14 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
         preferHevc = (hello.codec == "hevc")
         requestedTargetFps = max(0, hello.fps ?? 0)
         singleLayerHighRefresh = (hello.singleLayer == true)
+        adaptResolution = (hello.adaptRes == true)
+        if let vw = hello.vpW, let vh = hello.vpH, vw >= 640, vh >= 480 {
+            clientViewportW = vw
+            clientViewportH = vh
+        }
+        if let sc = hello.scale, sc >= 0.5, sc <= 4.0 {
+            clientScaleFactor = sc
+        }
         if hello.lanUdp == true, let udp = udpTransport {
             let reg = udp.registerSession { [weak self] ctrlPayload in
                 guard let self = self, !self.closed else { return }
@@ -1344,6 +1373,19 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
             udpKeyBase64 = reg.keyBase64
         }
         applyQualityPreset(currentQuality, requestedFps: hello.fps, requestedBitrate: hello.bitrateKbps)
+        if adaptResolution && clientViewportW >= 640 && clientViewportH >= 480 {
+            let res = MacAdaptiveDisplayManager.shared.apply(
+                owner: adaptiveDisplayOwner,
+                targetWidth: clientViewportW,
+                targetHeight: clientViewportH,
+                scaleFactor: clientScaleFactor,
+                targetHz: requestedTargetFps
+            )
+            preferredDisplayID = res.targetDisplayID
+            if let summary = res.summary {
+                sendEvent(["t": "notice", "msg": summary])
+            }
+        }
         acquireNoSleepAssertion()
         startCaptureAndReplyHello()
     }
@@ -1438,14 +1480,14 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
         case "smooth": qualityMaxW = min(logicalW, 1440)
         case "retina": qualityMaxW = min(nativeW, 5120)
         default:
-            let balancedCap = viewportMaxW >= 1920 ? min(viewportMaxW, 2880) : 2560
+            let balancedCap = adaptResolution ? 3840 : (viewportMaxW >= 1920 ? min(viewportMaxW, 2880) : 2560)
             qualityMaxW = min(nativeW, balancedCap)
         }
         #else
         switch currentQuality {
         case "smooth": qualityMaxW = min(logicalW, 1440)
         case "retina": qualityMaxW = min(nativeW, 3840)
-        default: qualityMaxW = min(nativeW, 1920)
+        default: qualityMaxW = min(nativeW, adaptResolution ? 3840 : 1920)
         }
         #endif
 
@@ -1458,8 +1500,8 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
             targetH = Int(Double(nativeH) * ratio)
         }
 
-        // 仅在非“超清原画”档位且客户端窗口明显偏小时才按视口缩编；“超清原画”始终保持原生 Retina 像素锐度。
-        if currentQuality != "retina" && viewportMaxW >= 960 && viewportMaxH >= 540 {
+        // 仅在非“超清原画”档位且客户端窗口明显偏小时才按视口缩编；“超清原画”和“适配本机分辨率”始终保持原生锐度。
+        if !adaptResolution && currentQuality != "retina" && viewportMaxW >= 960 && viewportMaxH >= 540 {
             let capW = Double(viewportMaxW) * 1.05
             let capH = Double(viewportMaxH) * 1.05
             let vpRatio = min(1.0, capW / Double(max(1, targetW)), capH / Double(max(1, targetH)))
@@ -1475,7 +1517,29 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
         return (min(nativeW, alignedW) & ~1, min(nativeH, alignedH) & ~1)
     }
 
-    private func startCaptureAndReplyHello() {
+    private func scheduleAdaptiveDisplayResize() {
+        pendingViewportWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, !self.closed, self.adaptResolution else { return }
+            guard self.clientViewportW >= 640 && self.clientViewportH >= 480 else { return }
+            let res = MacAdaptiveDisplayManager.shared.apply(
+                owner: self.adaptiveDisplayOwner,
+                targetWidth: self.clientViewportW,
+                targetHeight: self.clientViewportH,
+                scaleFactor: self.clientScaleFactor,
+                targetHz: self.requestedTargetFps
+            )
+            self.preferredDisplayID = res.targetDisplayID
+            if res.changed {
+                if let summary = res.summary { self.sendEvent(["t": "notice", "msg": summary]) }
+                self.restartCapture()
+            }
+        }
+        pendingViewportWork = work
+        queue.asyncAfter(deadline: .now() + 0.45, execute: work)
+    }
+
+    private func startCaptureAndReplyHello(retryCount: Int = 0) {
         let accessOk = AXIsProcessTrusted()
 
         // macOS 15 Sequoia 下 CGPreflightScreenCaptureAccess() 已被标记为废弃，后台代理常误报 false；
@@ -1512,7 +1576,17 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
             }
 
             self.totalDisplays = displays.count
-            let idx = min(self.activeDisplayIndex, displays.count - 1)
+            var idx = min(self.activeDisplayIndex, displays.count - 1)
+            if let wantedID = self.preferredDisplayID {
+                if let matchedIdx = displays.firstIndex(where: { $0.displayID == wantedID }) {
+                    idx = matchedIdx
+                } else if retryCount < 4 {
+                    self.queue.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                        self?.startCaptureAndReplyHello(retryCount: retryCount + 1)
+                    }
+                    return
+                }
+            }
             self.activeDisplayIndex = idx
             let display = displays[idx]
             self.displayBounds = CGDisplayBounds(display.displayID)
@@ -2345,9 +2419,54 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
                 singleLayerHighRefresh = sl
                 needRestart = true
             }
+            if let vw = msg.vpW, let vh = msg.vpH, vw >= 640, vh >= 480 {
+                clientViewportW = vw
+                clientViewportH = vh
+            }
+            if let sc = msg.scale, sc >= 0.5, sc <= 4.0 {
+                clientScaleFactor = sc
+            }
+            if let ar = msg.adaptRes {
+                let toggled = (ar != adaptResolution)
+                adaptResolution = ar
+                pendingViewportWork?.cancel(); pendingViewportWork = nil
+                if ar {
+                    if clientViewportW >= 640 && clientViewportH >= 480 {
+                        let res = MacAdaptiveDisplayManager.shared.apply(
+                            owner: adaptiveDisplayOwner,
+                            targetWidth: clientViewportW,
+                            targetHeight: clientViewportH,
+                            scaleFactor: clientScaleFactor,
+                            targetHz: requestedTargetFps
+                        )
+                        preferredDisplayID = res.targetDisplayID
+                        if let summary = res.summary { sendEvent(["t": "notice", "msg": summary]) }
+                        if res.changed || toggled { needRestart = true }
+                    }
+                } else {
+                    let restored = MacAdaptiveDisplayManager.shared.restore(owner: adaptiveDisplayOwner)
+                    preferredDisplayID = nil
+                    if restored || toggled {
+                        sendEvent(["t": "notice", "msg": "已还原远端 Mac 原始分辨率"])
+                        needRestart = true
+                    }
+                }
+            }
             applyQualityPreset(currentQuality, requestedFps: msg.fps)
             if needRestart {
                 restartCapture()
+            }
+        case "vp":
+            if let vw = msg.w, let vh = msg.h, vw >= 640, vh >= 480 {
+                let prevW = clientViewportW
+                let prevH = clientViewportH
+                clientViewportW = vw
+                clientViewportH = vh
+                if let sc = msg.scale, sc >= 0.5, sc <= 4.0 { clientScaleFactor = sc }
+                if let ar = msg.adaptRes { adaptResolution = ar }
+                if adaptResolution && (abs(vw - prevW) >= 16 || abs(vh - prevH) >= 16 || preferredDisplayID == nil) {
+                    scheduleAdaptiveDisplayResize()
+                }
             }
         case "restart":
             sendEvent(["t": "notice", "msg": "正在重启 Mac 轻代理…"])

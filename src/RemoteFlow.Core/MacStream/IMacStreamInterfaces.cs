@@ -23,8 +23,11 @@ public interface IMacStreamSessionControl
     Task SetAudioMutedAsync(bool muted, CancellationToken ct = default) => Task.CompletedTask;
     int TargetFps => 0;
     bool SingleLayerHighRefresh => false;
+    bool AdaptResolution => false;
     Task SetRefreshRateAsync(int targetFps) => Task.CompletedTask;
     Task SetSingleLayerHighRefreshAsync(bool enabled) => Task.CompletedTask;
+    Task SetAdaptResolutionAsync(bool enabled, int targetWidth = 0, int targetHeight = 0, double scaleFactor = 1.0) => Task.CompletedTask;
+    Task SetClientViewportAsync(int width, int height, double scaleFactor = 1.0) => Task.CompletedTask;
 }
 
 /// <summary>Mac 轻代理认证令牌的平台安全存储（Windows DPAPI）。</summary>

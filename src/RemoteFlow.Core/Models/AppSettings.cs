@@ -367,6 +367,9 @@ public sealed class AppSettings
     /// <summary>按设备记住的是否开启「单层高刷真彩（零切换）」模式。</summary>
     public Dictionary<string, bool> FastStreamDeviceSingleLayerModes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>按设备记住的是否开启「适配本机分辨率」模式。</summary>
+    public Dictionary<string, bool> FastStreamDeviceAdaptResolutionModes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>全屏胶囊条是否展开实时遥测参数（延迟 / FPS / 码率），默认展开，可一键收起。</summary>
     public bool FullScreenHudExpanded { get; set; } = true;
 
@@ -380,6 +383,7 @@ public sealed class AppSettings
         copy.FastStreamDeviceQualities = new(FastStreamDeviceQualities ?? new(), StringComparer.OrdinalIgnoreCase);
         copy.FastStreamDeviceRefreshRates = new(FastStreamDeviceRefreshRates ?? new(), StringComparer.OrdinalIgnoreCase);
         copy.FastStreamDeviceSingleLayerModes = new(FastStreamDeviceSingleLayerModes ?? new(), StringComparer.OrdinalIgnoreCase);
+        copy.FastStreamDeviceAdaptResolutionModes = new(FastStreamDeviceAdaptResolutionModes ?? new(), StringComparer.OrdinalIgnoreCase);
         copy.Acceleration = Acceleration.Clone();
         copy.P2p = (P2p ?? new P2p.P2pSettings()).Clone();
         return copy;

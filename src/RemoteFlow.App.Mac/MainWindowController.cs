@@ -1393,6 +1393,7 @@ public sealed class MainWindowController : NSWindowController
         RemoteFlow.Core.Sessions.IRemoteSession? session = null;
         try
         {
+            await ApplyRememberedFastStreamAdaptResolutionAsync(profile);
             session = effectiveKind != RemoteFlow.Core.Sessions.SessionKind.Default
                 ? await _sessions.CreateSessionAsync(profile, kind: effectiveKind)
                 : await _sessions.CreateSessionAsync(profile);
@@ -1423,6 +1424,7 @@ public sealed class MainWindowController : NSWindowController
                     wsv.FullScreenRequested += (_, _) => ToggleScreenFullScreen();
                     wsv.HudTextUpdated += hud => { if (_activeSessionId == session.SessionId) _pill.SetHudText(hud); };
                     wsv.SessionChromeUpdated += () => { if (_activeSessionId == session.SessionId) _topBar.RefreshSessionTools(); };
+                    wsv.AdaptResolutionToggled += enabled => _ = SaveFastStreamAdaptResolutionAsync(profile, enabled);
                     break;
                 case MacStreamSessionView msv:
                     msv.ReconnectRequested += (_, _) => _ = ReconnectSessionTabAsync(session.SessionId);
@@ -1431,6 +1433,7 @@ public sealed class MainWindowController : NSWindowController
                     msv.FullScreenRequested += (_, _) => ToggleScreenFullScreen();
                     msv.HudTextUpdated += hud => { if (_activeSessionId == session.SessionId) _pill.SetHudText(hud); };
                     msv.SessionChromeUpdated += () => { if (_activeSessionId == session.SessionId) _topBar.RefreshSessionTools(); };
+                    msv.AdaptResolutionToggled += enabled => _ = SaveFastStreamAdaptResolutionAsync(profile, enabled);
                     break;
                 case VncScreenView vv:
                     vv.ReconnectRequested += (_, _) => _ = ReconnectSessionTabAsync(session.SessionId);
@@ -1608,6 +1611,44 @@ public sealed class MainWindowController : NSWindowController
                 _detail.ShowEmpty();
             }
         }
+    }
+
+    private static string ResolveFastStreamDeviceKey(ConnectionProfile profile)
+        => profile.Network.P2pTargetDeviceId is { } tid
+            ? $"p2p:{tid:N}"
+            : $"profile:{profile.Id:N}";
+
+    private Task ApplyRememberedFastStreamAdaptResolutionAsync(ConnectionProfile profile)
+    {
+        try
+        {
+            var store = _services.GetService<RemoteFlow.Infrastructure.Settings.JsonSettingsStore>();
+            if (store is null) return Task.CompletedTask;
+            var settings = store.Load();
+            if (settings.FastStreamDeviceAdaptResolutionModes is null) return Task.CompletedTask;
+            var key = ResolveFastStreamDeviceKey(profile);
+            if (settings.FastStreamDeviceAdaptResolutionModes.TryGetValue(key, out var adapt))
+            {
+                profile.Rdp.WinStreamAdaptResolution = adapt;
+                profile.Vnc.MacStream.AdaptResolution = adapt;
+            }
+        }
+        catch { }
+        return Task.CompletedTask;
+    }
+
+    private async Task SaveFastStreamAdaptResolutionAsync(ConnectionProfile profile, bool enabled)
+    {
+        try
+        {
+            var store = _services.GetService<RemoteFlow.Infrastructure.Settings.JsonSettingsStore>();
+            if (store is null) return;
+            var settings = store.Load();
+            settings.FastStreamDeviceAdaptResolutionModes ??= new(StringComparer.OrdinalIgnoreCase);
+            settings.FastStreamDeviceAdaptResolutionModes[ResolveFastStreamDeviceKey(profile)] = enabled;
+            await store.SaveAsync(settings);
+        }
+        catch { }
     }
 
     private Guid _activeSessionId;

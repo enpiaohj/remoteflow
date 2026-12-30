@@ -1464,6 +1464,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             tab.StreamQualityPersisted += OnStreamQualityPersisted;
             tab.StreamRefreshRatePersisted += OnStreamRefreshRatePersisted;
             tab.StreamSingleLayerPersisted += OnStreamSingleLayerPersisted;
+            tab.StreamAdaptResolutionPersisted += OnStreamAdaptResolutionPersisted;
             tab.StreamDefaultQualityRequested += OnStreamDefaultQualityRequested;
 
             PlaceSessionTab(tab);
@@ -2378,6 +2379,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _settings.FastStreamDeviceQualities ??= new(StringComparer.OrdinalIgnoreCase);
         _settings.FastStreamDeviceRefreshRates ??= new(StringComparer.OrdinalIgnoreCase);
         _settings.FastStreamDeviceSingleLayerModes ??= new(StringComparer.OrdinalIgnoreCase);
+        _settings.FastStreamDeviceAdaptResolutionModes ??= new(StringComparer.OrdinalIgnoreCase);
 
         var isWin = kind is SessionKind.WinStream or SessionKind.WinStreamTunnel
             || (profile.Protocol == ProtocolType.Rdp && profile.Network.P2pTargetDeviceId is not null);
@@ -2396,6 +2398,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 profile.Rdp.WinStreamTargetFps = Core.WinStream.WinStreamProtocol.NormalizeRefreshRate(savedFps);
             if (_settings.FastStreamDeviceSingleLayerModes.TryGetValue(key, out var savedSingle))
                 profile.Rdp.WinStreamSingleLayerHighRefresh = savedSingle;
+            if (_settings.FastStreamDeviceAdaptResolutionModes.TryGetValue(key, out var savedAdapt))
+                profile.Rdp.WinStreamAdaptResolution = savedAdapt;
             return;
         }
 
@@ -2416,6 +2420,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 profile.Vnc.MacStream.TargetFps = Core.MacStream.MacStreamProtocol.NormalizeRefreshRate(savedFps);
             if (_settings.FastStreamDeviceSingleLayerModes.TryGetValue(key, out var savedSingle))
                 profile.Vnc.MacStream.SingleLayerHighRefresh = savedSingle;
+            if (_settings.FastStreamDeviceAdaptResolutionModes.TryGetValue(key, out var savedAdapt))
+                profile.Vnc.MacStream.AdaptResolution = savedAdapt;
         }
     }
 
@@ -2443,6 +2449,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         _settings.FastStreamDeviceSingleLayerModes ??= new(StringComparer.OrdinalIgnoreCase);
         _settings.FastStreamDeviceSingleLayerModes[ResolveFastStreamDeviceKey(profile)] = enabled;
+        if (_settingsStore is not null)
+        {
+            _ = _settingsStore.SaveAsync(_settings);
+        }
+    }
+
+    private void OnStreamAdaptResolutionPersisted(ConnectionProfile profile, bool enabled)
+    {
+        _settings.FastStreamDeviceAdaptResolutionModes ??= new(StringComparer.OrdinalIgnoreCase);
+        _settings.FastStreamDeviceAdaptResolutionModes[ResolveFastStreamDeviceKey(profile)] = enabled;
         if (_settingsStore is not null)
         {
             _ = _settingsStore.SaveAsync(_settings);
@@ -2517,6 +2533,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             tab.StreamQualityPersisted -= OnStreamQualityPersisted;
             tab.StreamRefreshRatePersisted -= OnStreamRefreshRatePersisted;
             tab.StreamSingleLayerPersisted -= OnStreamSingleLayerPersisted;
+            tab.StreamAdaptResolutionPersisted -= OnStreamAdaptResolutionPersisted;
             tab.StreamDefaultQualityRequested -= OnStreamDefaultQualityRequested;
             tab.Dispose();
         }
