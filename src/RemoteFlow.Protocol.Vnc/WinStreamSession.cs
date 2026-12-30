@@ -66,6 +66,7 @@ public sealed class WinStreamSession : IRemoteSession, IWinStreamSessionControl,
         TargetFps = WinStreamProtocol.NormalizeRefreshRate(request.Profile.Rdp.WinStreamTargetFps);
         SingleLayerHighRefresh = request.Profile.Rdp.WinStreamSingleLayerHighRefresh;
         AdaptResolution = request.Profile.Rdp.WinStreamAdaptResolution;
+        _clipFiles.ProgressChanged += msg => FileTransferNoticeReceived?.Invoke(msg);
     }
 
     public Guid SessionId { get; } = Guid.NewGuid();

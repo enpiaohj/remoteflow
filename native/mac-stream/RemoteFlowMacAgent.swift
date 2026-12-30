@@ -38,7 +38,7 @@ struct AgentConfig: Codable {
 }
 
 let kAgentVersion = "0.2.3"
-let kAgentBuild = "0.2.3-rc.8"
+let kAgentBuild = "0.2.3-rc.9"
 
 struct ClientHello: Codable {
     var token: String

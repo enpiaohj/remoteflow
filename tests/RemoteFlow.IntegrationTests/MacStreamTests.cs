@@ -520,9 +520,12 @@ public sealed class MacStreamTests
             using var receiver = new ClipboardFileBatchReceiver(staging);
             Assert.True(receiver.Begin("batch-bad", "f0", "demo.bin", expectedSize: 10, batchCount: 1));
             Assert.True(receiver.AppendChunk("f0", Convert.ToBase64String("12345"u8.ToArray())));
+            var notices = new List<string>();
+            receiver.ProgressChanged += notices.Add;
             var done = receiver.End("batch-bad", "f0");
 
             Assert.Null(done);
+            Assert.Contains(notices, m => m.Contains("不完整", StringComparison.Ordinal));
             var batchDir = Path.Combine(staging, "batch-bad");
             Assert.Empty(Directory.GetFiles(batchDir));
         }

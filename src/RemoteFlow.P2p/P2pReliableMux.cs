@@ -19,9 +19,10 @@ namespace RemoteFlow.P2p;
 public sealed class P2pReliableMux : IAsyncDisposable
 {
     private const int MaxChunkBytes = 1180;
-    private const int MaxInFlightPerStream = 48;
-    private const int MaxReorderSegments = 256;
-    private const int MaxReadyChunks = 512;
+    private const int MaxInFlightPerStream = 192;
+    private const int MaxReorderSegments = 512;
+    private const int MaxReadyChunks = 1024;
+    private const int MaxRetransmitsPerTick = 32;
     private const int MaxStreamsPerMux = 64;
     private const int MaxServiceNameBytes = 32;
     private const int BaseRtoMs = 75;
@@ -583,7 +584,7 @@ public sealed class P2pReliableMux : IAsyncDisposable
             var exceeded = false;
             lock (_sendLock)
             {
-                foreach (var seg in _inFlight.Values)
+                foreach (var seg in _inFlight.Values.OrderBy(s => s.Seq))
                 {
                     var rtoMs = Math.Min(MaxRtoMs, BaseRtoMs << Math.Min(seg.Retries, 4));
                     if (Stopwatch.GetElapsedTime(seg.LastSentTicks, nowTicks).TotalMilliseconds >= rtoMs)
@@ -591,6 +592,10 @@ public sealed class P2pReliableMux : IAsyncDisposable
                         if (seg.Retries >= MaxConsecutiveRetries)
                         {
                             exceeded = true;
+                            break;
+                        }
+                        if (due is { Count: >= MaxRetransmitsPerTick })
+                        {
                             break;
                         }
                         seg.LastSentTicks = nowTicks;

@@ -2384,12 +2384,16 @@ enum MacP2pHolePuncher {
 // MARK: - Reliable Stream Mux over Encrypted P2P UDP (Matches C# P2pReliableMux.cs)
 
 final class MacP2pMuxStream {
+    private static let maxInFlight = 192
+    private static let maxReorderSegments = 512
+    private static let maxRetransmitsPerTick = 32
+
     let streamId: UInt32
     private weak var mux: MacP2pReliableMux?
-    private let lock = NSLock()
-    // 串行化整条应用层消息的发送（如 130KB 的 clip_file_chunk JSON 行）：
+    private let windowCond = NSCondition()
+    // 串行化整条应用层消息的发送（如 clip_file_chunk JSON 行）：
     // 防止后台文件发送线程与主控队列 stat/pong/cur 并发进入 send() 时在 1180B 分片间隙互相交织撕裂 JSON 字节流！
-    // 锁顺序严格固定为 sendLock -> lock，接收/ACK/重传永不获取 sendLock，零死锁风险。
+    // 锁顺序严格固定为 sendLock -> windowCond，接收/ACK/重传永不获取 sendLock，零死锁风险。
     private let sendLock = NSLock()
     private var nextSendSeq: UInt32 = 1
     private var nextExpectedRecvSeq: UInt32 = 1
@@ -2413,46 +2417,37 @@ final class MacP2pMuxStream {
         defer { sendLock.unlock() }
         let chunkMax = 1180
         var offset = 0
-        var burst = 0
         while offset < data.count {
             let end = min(offset + chunkMax, data.count)
             let slice = data.subdata(in: offset..<end)
             offset = end
 
-            // 轻量发送窗口流控（上限 48 在途包）：防止大块静态 PNG 补丁瞬间打爆路由器 NAT UDP 缓冲连累视频丢包。
-            var waited = 0
-            while waited < 120 {
-                lock.lock()
-                let isClosed = localClosed
-                let inFlight = unacked.count
-                lock.unlock()
-                if isClosed { return }
-                if inFlight < 48 { break }
-                usleep(1000)
-                waited += 1
+            // 严格滑动窗口流控（上限 192 在途包 ≈ 226 KB）：
+            // 使用 NSCondition 真实阻塞等待 ACK 释放窗口，绝不在超时后无视窗口硬冲打爆对端乱序缓冲导致断连！
+            windowCond.lock()
+            while !localClosed && unacked.count >= Self.maxInFlight {
+                windowCond.wait()
             }
-
-            lock.lock()
-            if localClosed { lock.unlock(); return }
+            if localClosed {
+                windowCond.unlock()
+                return
+            }
             let seq = nextSendSeq
             nextSendSeq &+= 1
             unacked[seq] = (slice, DispatchTime.now().uptimeNanoseconds, 0)
-            lock.unlock()
+            windowCond.unlock()
 
             mux?.sendDataFrame(streamId: streamId, seq: seq, payload: slice)
-            burst += 1
-            if (burst & 15) == 0 && offset < data.count {
-                usleep(200)
-            }
         }
     }
 
     func closeGracefully() {
-        lock.lock()
-        if localClosed { lock.unlock(); return }
+        windowCond.lock()
+        if localClosed { windowCond.unlock(); return }
         localClosed = true
         let finalSeq = nextSendSeq &- 1
-        lock.unlock()
+        windowCond.broadcast()
+        windowCond.unlock()
         mux?.sendCloseFrame(streamId: streamId, finalSeq: finalSeq)
         mux?.removeStream(streamId)
     }
@@ -2463,7 +2458,7 @@ final class MacP2pMuxStream {
         var sack: UInt64 = 0
         var finished = false
 
-        lock.lock()
+        windowCond.lock()
         if seq == nextExpectedRecvSeq {
             delivered.append(payload)
             nextExpectedRecvSeq &+= 1
@@ -2471,7 +2466,7 @@ final class MacP2pMuxStream {
                 delivered.append(buffered)
                 nextExpectedRecvSeq &+= 1
             }
-        } else if Int32(bitPattern: seq &- nextExpectedRecvSeq) > 0 && reorder.count < 256 {
+        } else if Int32(bitPattern: seq &- nextExpectedRecvSeq) > 0 && reorder.count < Self.maxReorderSegments {
             reorder[seq] = payload
         }
         ackSeq = nextExpectedRecvSeq
@@ -2486,7 +2481,7 @@ final class MacP2pMuxStream {
         }
         let dataCb = onData
         let closeCb = onClosed
-        lock.unlock()
+        windowCond.unlock()
 
         mux?.sendAckFrame(streamId: streamId, nextExpectedSeq: ackSeq, sackMask: sack)
         for d in delivered { dataCb?(d) }
@@ -2494,48 +2489,60 @@ final class MacP2pMuxStream {
     }
 
     func handleIncomingAck(nextExpected: UInt32, sackMask: UInt64) {
-        lock.lock()
+        var freed = false
+        windowCond.lock()
         for seq in Array(unacked.keys) {
             if Int32(bitPattern: seq &- nextExpected) < 0 {
                 unacked.removeValue(forKey: seq)
+                freed = true
             } else {
                 let diff = Int32(bitPattern: seq &- nextExpected)
                 if diff >= 1 && diff <= 64 && (sackMask & (1 &<< UInt64(diff - 1))) != 0 {
                     unacked.removeValue(forKey: seq)
+                    freed = true
                 }
             }
         }
-        lock.unlock()
+        if freed {
+            windowCond.broadcast()
+        }
+        windowCond.unlock()
     }
 
     func handleIncomingClose(finalSeq: UInt32) {
         var shouldClose = false
-        lock.lock()
+        windowCond.lock()
         remoteClosed = true
         remoteFinalSeq = finalSeq
         if nextExpectedRecvSeq > finalSeq { shouldClose = true }
         let cb = onClosed
-        lock.unlock()
+        windowCond.unlock()
         if shouldClose { cb?() }
     }
 
     func retransmitExpired(nowNs: UInt64) -> Bool {
         var toResend: [(UInt32, Data)] = []
         var dead = false
-        lock.lock()
-        for (seq, entry) in unacked {
-            // 对标 C# P2pReliableMux：初始 RTO 45ms，单包丢失 1 个 RTT 内快速重传，避免 90~140ms 控制卡顿。
+        windowCond.lock()
+        let orderedSeqs = unacked.keys.sorted { Int32(bitPattern: $0 &- $1) < 0 }
+        for seq in orderedSeqs {
+            guard let entry = unacked[seq] else { continue }
+            // 对标 C# P2pReliableMux：初始 RTO 45ms，单包丢失 1 个 RTT 内快速重传；
+            // 单次 tick 最多重传 32 包，防止大文件丢包时瞬间重发满窗口引发二次拥塞雪崩。
             let rtoNs = UInt64(min(800, 45 * (1 << min(entry.retries, 4)))) * 1_000_000
             if nowNs >= entry.sentNs && (nowNs - entry.sentNs) >= rtoNs {
                 if entry.retries >= 18 {
                     dead = true
                     break
                 }
+                if toResend.count >= Self.maxRetransmitsPerTick {
+                    break
+                }
                 unacked[seq] = (entry.data, nowNs, entry.retries + 1)
                 toResend.append((seq, entry.data))
             }
         }
-        lock.unlock()
+        windowCond.unlock()
         if dead { return false }
         for (seq, data) in toResend {
             mux?.sendDataFrame(streamId: streamId, seq: seq, payload: data)
@@ -2544,14 +2551,15 @@ final class MacP2pMuxStream {
     }
 
     func abort() {
-        lock.lock()
+        windowCond.lock()
         localClosed = true
         let cb = onClosed
         onData = nil
         onClosed = nil
         unacked.removeAll()
         reorder.removeAll()
-        lock.unlock()
+        windowCond.broadcast()
+        windowCond.unlock()
         cb?()
     }
 }
@@ -3287,6 +3295,8 @@ final class MacClipboardFileSendCoordinator {
             for (idx, item) in valid.enumerated() {
                 if !self.isActive(myGen) { return }
                 let fileId = "\(batchStr)-\(idx)"
+                macP2pLog("clip_file tx begin: \(item.name) size=\(item.size) (\(idx + 1)/\(valid.count))")
+                let txStartNs = DispatchTime.now().uptimeNanoseconds
                 sendJson([
                     "t": "clip_file_begin",
                     "batch": batchStr,
@@ -3296,17 +3306,32 @@ final class MacClipboardFileSendCoordinator {
                     "index": idx,
                     "count": valid.count,
                 ])
-                guard let fh = FileHandle(forReadingAtPath: item.path) else { return }
+                guard let fh = FileHandle(forReadingAtPath: item.path) else {
+                    macP2pLog("clip_file tx open failed: \(item.name)")
+                    return
+                }
                 defer { try? fh.close() }
+                var txBytes: Int64 = 0
                 while true {
-                    if !self.isActive(myGen) { return }
-                    let chunk = fh.readData(ofLength: 96 * 1024)
-                    if chunk.isEmpty { break }
-                    sendJson([
-                        "t": "clip_file_chunk",
-                        "id": fileId,
-                        "d": chunk.base64EncodedString(),
-                    ])
+                    if !self.isActive(myGen) {
+                        macP2pLog("clip_file tx cancelled: \(item.name) sent=\(txBytes)/\(item.size)")
+                        return
+                    }
+                    var eof = false
+                    autoreleasepool {
+                        let chunk = fh.readData(ofLength: 64 * 1024)
+                        if chunk.isEmpty {
+                            eof = true
+                            return
+                        }
+                        txBytes += Int64(chunk.count)
+                        sendJson([
+                            "t": "clip_file_chunk",
+                            "id": fileId,
+                            "d": chunk.base64EncodedString(),
+                        ])
+                    }
+                    if eof { break }
                 }
                 if !self.isActive(myGen) { return }
                 sendJson([
@@ -3314,6 +3339,8 @@ final class MacClipboardFileSendCoordinator {
                     "batch": batchStr,
                     "id": fileId,
                 ])
+                let elapsedMs = (DispatchTime.now().uptimeNanoseconds &- txStartNs) / 1_000_000
+                macP2pLog("clip_file tx done: \(item.name) bytes=\(txBytes) elapsed=\(elapsedMs)ms")
             }
         }
     }
@@ -3423,22 +3450,24 @@ final class MacClipboardFileBatchReceiver {
     }
 
     func appendChunk(fileId: String, base64: String) {
-        guard let data = Data(base64Encoded: base64), !data.isEmpty else { return }
-        lock.lock()
-        defer { lock.unlock() }
-        guard var entry = active[fileId] else { return }
-        if entry.written + Int64(data.count) > Self.maxTotalBytes {
-            try? entry.fh.close()
-            try? FileManager.default.removeItem(atPath: entry.tempPath)
-            active.removeValue(forKey: fileId)
-            return
-        }
-        entry.fh.write(data)
-        entry.written += Int64(data.count)
-        active[fileId] = entry
-        if var b = batches[entry.batchId] {
-            b.lastActivity = Date()
-            batches[entry.batchId] = b
+        autoreleasepool {
+            guard let data = Data(base64Encoded: base64), !data.isEmpty else { return }
+            lock.lock()
+            defer { lock.unlock() }
+            guard var entry = active[fileId] else { return }
+            if entry.written + Int64(data.count) > Self.maxTotalBytes {
+                try? entry.fh.close()
+                try? FileManager.default.removeItem(atPath: entry.tempPath)
+                active.removeValue(forKey: fileId)
+                return
+            }
+            entry.fh.write(data)
+            entry.written += Int64(data.count)
+            active[fileId] = entry
+            if var b = batches[entry.batchId] {
+                b.lastActivity = Date()
+                batches[entry.batchId] = b
+            }
         }
     }
 
@@ -3449,9 +3478,11 @@ final class MacClipboardFileBatchReceiver {
         try? entry.fh.close()
         let fm = FileManager.default
         guard entry.written == entry.expectedSize else {
+            macP2pLog("clip_file rx size mismatch: \((entry.finalPath as NSString).lastPathComponent) written=\(entry.written) expected=\(entry.expectedSize)")
             try? fm.removeItem(atPath: entry.tempPath)
             return nil
         }
+        macP2pLog("clip_file rx done: \((entry.finalPath as NSString).lastPathComponent) bytes=\(entry.written)")
         try? fm.removeItem(atPath: entry.finalPath)
         do {
             try fm.moveItem(atPath: entry.tempPath, toPath: entry.finalPath)

@@ -1413,6 +1413,8 @@ public sealed class P2pTests
         Assert.Contains("MacClipboardFileBatchReceiver", p2pSwift, StringComparison.Ordinal);
         Assert.Contains("MacClipboardFileSendCoordinator", p2pSwift, StringComparison.Ordinal);
         Assert.Contains("private let sendLock = NSLock()", p2pSwift, StringComparison.Ordinal);
+        Assert.Contains("private let windowCond = NSCondition()", p2pSwift, StringComparison.Ordinal);
+        Assert.Contains("while !localClosed && unacked.count >= Self.maxInFlight", p2pSwift, StringComparison.Ordinal);
         Assert.Contains("entry.written == entry.expectedSize", p2pSwift, StringComparison.Ordinal);
         Assert.Contains("lastClipboardDigest", mainSwift, StringComparison.Ordinal);
         Assert.Contains("sendEventThrottled", mainSwift, StringComparison.Ordinal);

@@ -11,7 +11,7 @@ public sealed class ClipboardFileBatchReceiver : IDisposable
 {
     public const int MaxFilesPerBatch = 50;
     public const long MaxBatchTotalBytes = 2L * 1024 * 1024 * 1024;
-    public const int ChunkBytes = 96 * 1024;
+    public const int ChunkBytes = 64 * 1024;
 
     private readonly string _stagingRoot;
     private readonly object _lock = new();
@@ -19,6 +19,9 @@ public sealed class ClipboardFileBatchReceiver : IDisposable
     private readonly Dictionary<string, ActiveFile> _activeFiles = new(StringComparer.Ordinal);
     private bool _cleanedOnce;
     private bool _disposed;
+
+    /// <summary>大文件（≥2 MB）接收进度或失败提示回调，供会话层通过 Toast 实时反馈给用户。</summary>
+    public event Action<string>? ProgressChanged;
 
     private sealed class BatchState(string dirPath, int expectedCount)
     {
@@ -29,14 +32,16 @@ public sealed class ClipboardFileBatchReceiver : IDisposable
         public List<string> CompletedPaths { get; } = new(expectedCount);
     }
 
-    private sealed class ActiveFile(string batchId, string tempPath, string finalPath, long expectedSize, FileStream stream)
+    private sealed class ActiveFile(string batchId, string fileName, string tempPath, string finalPath, long expectedSize, FileStream stream)
     {
         public string BatchId { get; } = batchId;
+        public string FileName { get; } = fileName;
         public string TempPath { get; } = tempPath;
         public string FinalPath { get; } = finalPath;
         public long ExpectedSize { get; } = expectedSize;
         public FileStream Stream { get; } = stream;
         public long WrittenBytes { get; set; }
+        public int LastReportedPct { get; set; } = -1;
     }
 
     public ClipboardFileBatchReceiver(string? stagingRoot = null)
@@ -88,15 +93,17 @@ public sealed class ClipboardFileBatchReceiver : IDisposable
             try
             {
                 var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 64 * 1024);
-                _activeFiles[fileId] = new ActiveFile(batchId, tempPath, finalPath, expectedSize, fs);
+                _activeFiles[fileId] = new ActiveFile(batchId, safeName, tempPath, finalPath, expectedSize, fs);
                 batch.TotalBytes += expectedSize;
-                return true;
             }
             catch
             {
                 return false;
             }
         }
+        if (expectedSize >= 2 * 1024 * 1024)
+            ProgressChanged?.Invoke($"正在从远端接收剪贴板文件“{safeName}”（{FormatByteSize(expectedSize)}）…");
+        return true;
     }
 
     public bool AppendChunk(string fileId, string base64Data)
@@ -106,6 +113,7 @@ public sealed class ClipboardFileBatchReceiver : IDisposable
         try { bytes = Convert.FromBase64String(base64Data); }
         catch { return false; }
 
+        string? progressMsg = null;
         lock (_lock)
         {
             if (!_activeFiles.TryGetValue(fileId, out var af)) return false;
@@ -120,7 +128,15 @@ public sealed class ClipboardFileBatchReceiver : IDisposable
                 af.WrittenBytes += bytes.Length;
                 if (_batches.TryGetValue(af.BatchId, out var b))
                     b.LastActivityUtc = DateTime.UtcNow;
-                return true;
+                if (af.ExpectedSize >= 2 * 1024 * 1024)
+                {
+                    var pct = (int)Math.Min(99, af.WrittenBytes * 100 / Math.Max(1, af.ExpectedSize));
+                    if (pct >= af.LastReportedPct + 10)
+                    {
+                        af.LastReportedPct = pct;
+                        progressMsg = $"正在从远端接收剪贴板文件“{af.FileName}”：{pct}%（{FormatByteSize(af.WrittenBytes)} / {FormatByteSize(af.ExpectedSize)}）";
+                    }
+                }
             }
             catch
             {
@@ -128,11 +144,16 @@ public sealed class ClipboardFileBatchReceiver : IDisposable
                 return false;
             }
         }
+        if (progressMsg is not null)
+            ProgressChanged?.Invoke(progressMsg);
+        return true;
     }
 
     /// <summary>完成单个文件；当该批次全部文件均已接收完毕时返回最终落盘路径列表，否则返回 null。</summary>
     public IReadOnlyList<string>? End(string batchId, string fileId)
     {
+        string? mismatchMsg = null;
+        IReadOnlyList<string>? completedBatch = null;
         lock (_lock)
         {
             if (!_activeFiles.Remove(fileId, out var af)) return null;
@@ -144,27 +165,44 @@ public sealed class ClipboardFileBatchReceiver : IDisposable
                 if (!completeSizeOk)
                 {
                     try { File.Delete(af.TempPath); } catch { }
-                    return null;
+                    mismatchMsg = $"接收剪贴板文件“{af.FileName}”不完整，请重新复制。";
                 }
-                if (File.Exists(af.FinalPath)) File.Delete(af.FinalPath);
-                File.Move(af.TempPath, af.FinalPath);
+                else
+                {
+                    if (File.Exists(af.FinalPath)) File.Delete(af.FinalPath);
+                    File.Move(af.TempPath, af.FinalPath);
+                    var bid = string.IsNullOrWhiteSpace(batchId) ? af.BatchId : batchId;
+                    if (_batches.TryGetValue(bid, out var batch))
+                    {
+                        batch.CompletedPaths.Add(af.FinalPath);
+                        if (batch.CompletedPaths.Count >= batch.ExpectedCount)
+                        {
+                            _batches.Remove(bid);
+                            completedBatch = batch.CompletedPaths.ToList();
+                        }
+                    }
+                }
             }
             catch
             {
                 try { File.Delete(af.TempPath); } catch { }
                 return null;
             }
-
-            var bid = string.IsNullOrWhiteSpace(batchId) ? af.BatchId : batchId;
-            if (!_batches.TryGetValue(bid, out var batch)) return null;
-            batch.CompletedPaths.Add(af.FinalPath);
-            if (batch.CompletedPaths.Count >= batch.ExpectedCount)
-            {
-                _batches.Remove(bid);
-                return batch.CompletedPaths.ToList();
-            }
-            return null;
         }
+        if (mismatchMsg is not null)
+            ProgressChanged?.Invoke(mismatchMsg);
+        return completedBatch;
+    }
+
+    internal static string FormatByteSize(long bytes)
+    {
+        if (bytes >= 1024L * 1024 * 1024)
+            return $"{bytes / (1024.0 * 1024 * 1024):0.##} GB";
+        if (bytes >= 1024L * 1024)
+            return $"{bytes / (1024.0 * 1024):0.#} MB";
+        if (bytes >= 1024)
+            return $"{bytes / 1024.0:0.#} KB";
+        return $"{bytes} B";
     }
 
     private void AbortFileLocked(string fileId)
@@ -380,11 +418,11 @@ public static class ClipboardFileSender
                 sent += n;
                 if (info.Length >= 2 * 1024 * 1024)
                 {
-                    var pct = (int)(sent * 100 / Math.Max(1, info.Length));
-                    if (pct >= lastPct + 15)
+                    var pct = (int)Math.Min(99, sent * 100 / Math.Max(1, info.Length));
+                    if (pct >= lastPct + 10)
                     {
                         lastPct = pct;
-                        onProgress?.Invoke($"正在同步剪贴板文件“{info.Name}”：{pct}%");
+                        onProgress?.Invoke($"正在同步剪贴板文件“{info.Name}”：{pct}%（{ClipboardFileBatchReceiver.FormatByteSize(sent)} / {ClipboardFileBatchReceiver.FormatByteSize(info.Length)}）");
                     }
                 }
             }

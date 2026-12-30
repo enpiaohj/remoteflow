@@ -75,6 +75,7 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl,
         _request = request;
         _secretStore = secretStore;
         _logger = loggerFactory.CreateLogger<MacStreamSession>();
+        _clipFiles.ProgressChanged += msg => FileTransferNoticeReceived?.Invoke(msg);
     }
 
     public Guid SessionId { get; } = Guid.NewGuid();
