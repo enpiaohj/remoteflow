@@ -102,7 +102,6 @@
   let patchGlTex = null;
   let patchGlVao = null;
   let patchGlTexelLoc = null;
-  let patchGlSrcTexelLoc = null;
   let patchGlSharpLoc = null;
   let patchGlEventsBound = false;
   let patchGlContextLost = false;
@@ -164,7 +163,6 @@
           precision mediump float;
           uniform sampler2D uTex;
           uniform vec2 uTexelSize;
-          uniform vec2 uSrcTexelSize;
           uniform float uSharpness;
           in vec2 vUv;
           out vec4 fragColor;
@@ -174,36 +172,9 @@
               fragColor = vec4(0.0);
               return;
             }
-            // 检测当前像素是否靠近「已补丁瓦片 ↔ 透明未补丁区」外边界（仅在局部瓦片边界 < 1.0；
-            // 相邻已补丁瓦片内部全为 1.0，绝不柔化菜单文字与界面主体）。
-            // 对外边界做 6px 紧凑羽化并跳过 CAS 锐化（既消除 1px 拼接边又绝不柔化邻近文字）。
-            vec2 s1 = uSrcTexelSize * 2.0;
-            vec2 s2 = uSrcTexelSize * 4.0;
-            vec2 s3 = uSrcTexelSize * 6.0;
-            float aNear = min(
-              min(texture(uTex, vUv + vec2( s1.x, 0.0)).a, texture(uTex, vUv + vec2(-s1.x, 0.0)).a),
-              min(texture(uTex, vUv + vec2(0.0,  s1.y)).a, texture(uTex, vUv + vec2(0.0, -s1.y)).a)
-            );
-            float aMid = min(
-              min(texture(uTex, vUv + vec2( s2.x, 0.0)).a, texture(uTex, vUv + vec2(-s2.x, 0.0)).a),
-              min(texture(uTex, vUv + vec2(0.0,  s2.y)).a, texture(uTex, vUv + vec2(0.0, -s2.y)).a)
-            );
-            float aFar = min(
-              min(texture(uTex, vUv + vec2( s3.x, 0.0)).a, texture(uTex, vUv + vec2(-s3.x, 0.0)).a),
-              min(texture(uTex, vUv + vec2(0.0,  s3.y)).a, texture(uTex, vUv + vec2(0.0, -s3.y)).a)
-            );
-            float aDiag = min(
-              min(texture(uTex, vUv + vec2( s2.x,  s2.y)).a, texture(uTex, vUv + vec2(-s2.x,  s2.y)).a),
-              min(texture(uTex, vUv + vec2( s2.x, -s2.y)).a, texture(uTex, vUv + vec2(-s2.x, -s2.y)).a)
-            );
-            float edgeCov = (center.a + aNear + aMid + aFar + aDiag) * 0.2;
-            if (center.a < 0.995 || aNear < 0.995 || aMid < 0.995 || aFar < 0.995 || aDiag < 0.995) {
-              float fade = smoothstep(0.15, 0.98, edgeCov);
-              // uTex 已启用 UNPACK_PREMULTIPLY_ALPHA_WEBGL=true，直接整体乘 fade 保持预乘不变式。
-              fragColor = center * fade;
-              return;
-            }
-            if (uSharpness <= 0.001) {
+            // 不再做 6px 阶梯暗化羽化：低 alpha 预乘在 8-bit 帧缓冲向下舍入会在深色 UI 上画出 2px 暗黑框线。
+            // 仅在 1px 交界处（center.a < 0.995 或四邻域有透明像素）跳过 CAS 锐化直接输出 GL_LINEAR 预乘结果。
+            if (center.a < 0.995 || uSharpness <= 0.001) {
               fragColor = center;
               return;
             }
@@ -255,7 +226,6 @@
           gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
           gl.useProgram(prog);
           patchGlTexelLoc = gl.getUniformLocation(prog, 'uTexelSize');
-          patchGlSrcTexelLoc = gl.getUniformLocation(prog, 'uSrcTexelSize');
           patchGlSharpLoc = gl.getUniformLocation(prog, 'uSharpness');
           return;
         }
@@ -308,9 +278,6 @@
         }
       }
       patchGl.uniform2f(patchGlTexelLoc, 1.0 / Math.max(1, outW), 1.0 / Math.max(1, outH));
-      if (patchGlSrcTexelLoc) {
-        patchGl.uniform2f(patchGlSrcTexelLoc, 1.0 / Math.max(1, patchSrcW), 1.0 / Math.max(1, patchSrcH));
-      }
       // 锐化强度与视频主画布（decoder-worker.js 0.32）严格对齐，避免静屏补丁上屏时整屏锐度跳变产生“刷两次”观感。
       patchGl.uniform1f(patchGlSharpLoc, isNative ? 0.0 : 0.32);
       patchGl.clearColor(0, 0, 0, 0);
@@ -567,9 +534,16 @@
       if (patchBatchExpected > 0 && patchBatchDecoded >= patchBatchExpected) {
         flushPatchBatchAtomically();
       } else if (!patchBatchFlushTimer) {
-        patchBatchFlushTimer = setTimeout(flushPatchBatchAtomically, 45);
+        // 放宽兜底超时至 180ms，确保单波 25+ 块 PNG 全部解码完成后再一次性原子亮屏，杜绝半波未解码完出现短暂方块。
+        patchBatchFlushTimer = setTimeout(flushPatchBatchAtomically, 180);
       }
     }).catch((err) => {
+      if (seq === patchBatchSeq && patchBatchExpected > 0) {
+        patchBatchDecoded++;
+        if (patchBatchDecoded >= patchBatchExpected) {
+          flushPatchBatchAtomically();
+        }
+      }
       postHost({ type: 'decoderLog', message: `无损补丁绘制失败：${err?.message || err}` });
     });
   }

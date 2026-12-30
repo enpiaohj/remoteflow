@@ -647,6 +647,8 @@ public sealed class MacStreamTests
         var playerJs = File.ReadAllText(Path.Combine(root, "src", "RemoteFlow.App", "Assets", "MacStream", "player.js"));
         Assert.Contains("webglcontextlost", playerJs, StringComparison.Ordinal);
         Assert.Contains("decoderMode", playerJs, StringComparison.Ordinal);
+        Assert.DoesNotContain("edgeCov", playerJs, StringComparison.Ordinal);
+        Assert.Contains("setTimeout(flushPatchBatchAtomically, 180)", playerJs, StringComparison.Ordinal);
 
         var mfEncoder = File.ReadAllText(Path.Combine(root, "src", "RemoteFlow.Infrastructure.Windows", "WinStream", "MediaFoundationH264Encoder.cs"));
         var d3dMsgIdx = mfEncoder.IndexOf("MftMessageSetD3dManager", mfEncoder.IndexOf("ConfigureMft(", StringComparison.Ordinal), StringComparison.Ordinal);

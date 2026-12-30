@@ -121,7 +121,9 @@ internal sealed class LosslessPatchEncoder
                 var d = dirty[i];
                 var uiClass = ClassifyTileForLosslessPatch(bgra, stride, d.X, d.Y, d.W, d.H);
                 if (uiClass == 0) return;
-                var cap = (!ultraMode && uiClass == 1) ? Math.Min(tileCapMax, 36_000) : tileCapMax;
+                var cap = uiClass == 3
+                    ? Math.Min(tileCapMax, 8_192)
+                    : ((!ultraMode && uiClass == 1) ? Math.Min(tileCapMax, 36_000) : tileCapMax);
                 var png = EncodeTilePng(bgra, stride, d.X, d.Y, d.W, d.H, cap);
                 if (png is { Length: > 0 } && png.Length <= cap)
                 {
@@ -136,7 +138,9 @@ internal sealed class LosslessPatchEncoder
                 var d = dirty[i];
                 var uiClass = ClassifyTileForLosslessPatch(bgra, stride, d.X, d.Y, d.W, d.H);
                 if (uiClass == 0) continue;
-                var cap = (!ultraMode && uiClass == 1) ? Math.Min(tileCapMax, 36_000) : tileCapMax;
+                var cap = uiClass == 3
+                    ? Math.Min(tileCapMax, 8_192)
+                    : ((!ultraMode && uiClass == 1) ? Math.Min(tileCapMax, 36_000) : tileCapMax);
                 var png = EncodeTilePng(bgra, stride, d.X, d.Y, d.W, d.H, cap);
                 if (png is { Length: > 0 } && png.Length <= cap)
                 {
@@ -213,8 +217,13 @@ internal sealed class LosslessPatchEncoder
                 totalSamples++;
             }
         }
-        if (sharpEdges * 160 < Math.Max(1, totalSamples)) return 0;
-        if (flatPairs * 100 >= totalSamples * 12) return 2;
+        var samples = Math.Max(1, totalSamples);
+        if (sharpEdges * 160 < samples)
+        {
+            // 纯色/极平坦 UI 背景留白（如深色终端、代码编辑区空白）走极轻 8KB 上限补齐，消除周边文字瓦片围出的 256×256 方洞。
+            return flatPairs * 100 >= samples * 85 ? 3 : 0;
+        }
+        if (flatPairs * 100 >= samples * 12) return 2;
         return 1;
     }
 

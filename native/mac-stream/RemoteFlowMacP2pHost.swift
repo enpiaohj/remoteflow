@@ -382,7 +382,16 @@ final class MacLosslessPatchEncoder {
                 if !resetAll { erases.append([d.x, d.y, d.w, d.h]) }
                 continue
             }
-            let effectivePngCap = (!ultraMode && uiClass == 1) ? min(maxTilePngBytes, 36_000) : maxTilePngBytes
+            let effectivePngCap: Int
+            if uiClass == 3 {
+                // 纯色/极平坦 UI 背景留白（如终端/IDE/侧边栏底色，PNG 仅 ~0.3–3KB）：以极低 8KB 上限补齐，杜绝窗口内挖出透明孤岛方块；
+                // 含细微噪点抖动的平滑天空壁纸 PNG 通常 >15KB，仍会被自动拦截跳过。
+                effectivePngCap = min(maxTilePngBytes, 8_192)
+            } else if !ultraMode && uiClass == 1 {
+                effectivePngCap = min(maxTilePngBytes, 36_000)
+            } else {
+                effectivePngCap = maxTilePngBytes
+            }
             if let png = encodeTilePng(rawBytes, stride: stride, x0: d.x, y0: d.y, tw: d.w, th: d.h),
                png.count > 0 && png.count <= effectivePngCap {
                 let tile = MacLosslessTile(x: d.x, y: d.y, w: d.w, h: d.h, pngBase64: png.base64EncodedString(), pngBytes: png.count)
@@ -424,9 +433,10 @@ final class MacLosslessPatchEncoder {
     }
 
     /// 极速（<0.02ms）4px 采样内容分类：
-    /// • 返回 0：平滑渐变/纯色天空壁纸（几乎无锐利边缘），H.264/HEVC 已无损还原，跳过无损补丁避免桌面“刷两次”；
-    /// • 返回 1：低平坦度自然照片/纹理（如桌面山石/树林壁纸），仅当 PNG <= 28KB（含叠加文字/图标）时保留；
-    /// • 返回 2：典型文字/代码/菜单/Dock/UI 界面（既有锐利高对比边缘，又有平坦界面背景），全额走 4:4:4 无损补丁。
+    /// • 返回 0：平滑渐变/虚化壁纸（既无锐利边缘又非平坦纯色），H.264/HEVC 已无损还原，跳过无损补丁避免桌面“刷两次”；
+    /// • 返回 1：低平坦度自然照片/纹理（如桌面山石/树林壁纸），仅当 PNG <= 36KB（含叠加文字/图标）时保留；
+    /// • 返回 2：典型文字/代码/菜单/Dock/UI 界面（既有锐利高对比边缘，又有平坦界面背景），全额走 4:4:4 无损补丁；
+    /// • 返回 3：纯色/极平坦 UI 背景留白（如终端/IDE/文档空白区，flatPairs >= 85%），以极轻 8KB 上限填平避免窗口内挖洞方块。
     private func classifyTileForLosslessPatch(_ buf: UnsafePointer<UInt8>, stride: Int, x0: Int, y0: Int, tw: Int, th: Int) -> Int {
         guard tw >= 8, th >= 8 else { return 2 }
         var sharpEdges = 0
@@ -459,10 +469,13 @@ final class MacLosslessPatchEncoder {
             }
             y += step
         }
-        // 锐利边缘 < 0.6%：纯渐变/天空/虚化壁纸，绝无需 4:4:4 PNG 覆盖。
-        if sharpEdges * 160 < max(1, totalSamples) { return 0 }
+        let samples = max(1, totalSamples)
+        if sharpEdges * 160 < samples {
+            // 纯色/极平坦 UI 留白（如深色终端、代码编辑区空白）走极轻 8KB 上限补齐，彻底杜绝周边文字瓦片围出的 256×256 方洞。
+            return (flatPairs * 100 >= samples * 85) ? 3 : 0
+        }
         // 既有清晰高对比边缘、又有平坦界面背景（>= 12%）：典型文字/菜单/代码/工具栏/图标，全额补丁。
-        if flatPairs * 100 >= totalSamples * 12 { return 2 }
+        if flatPairs * 100 >= samples * 12 { return 2 }
         // 高噪点照片纹理（几乎无平坦底色）：仅当压缩体积极小时保留，避免壁纸刷屏。
         return 1
     }

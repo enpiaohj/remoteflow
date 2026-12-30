@@ -37,8 +37,8 @@ struct AgentConfig: Codable {
     var pkcs12Password: String
 }
 
-let kAgentVersion = "0.2.4-rc.2"
-let kAgentBuild = "0.2.4-rc.2"
+let kAgentVersion = "0.2.4-rc.3"
+let kAgentBuild = "0.2.4-rc.3"
 
 struct ClientHello: Codable {
     var token: String

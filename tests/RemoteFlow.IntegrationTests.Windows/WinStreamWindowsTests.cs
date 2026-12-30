@@ -344,6 +344,21 @@ public sealed class WinStreamWindowsTests(ITestOutputHelper output)
         Assert.Empty(batch.Tiles);
         var erased = Assert.Single(batch.EraseRects);
         Assert.Equal(new LosslessPatchRect(0, 0, 256, 256), erased);
+
+        // 纯深灰 UI 留白背景瓦片（无文字锐边但平坦度 >= 85%，PNG 仅几百字节）应判为 3 并补齐，不得跳过挖洞
+        var solidBgra = new byte[256 * 256 * 4];
+        for (int i = 0; i < solidBgra.Length; i += 4)
+        {
+            solidBgra[i] = 52;
+            solidBgra[i + 1] = 44;
+            solidBgra[i + 2] = 40;
+            solidBgra[i + 3] = 255;
+        }
+        Assert.Equal(3, LosslessPatchEncoder.ClassifyTileForLosslessPatch(solidBgra, 256 * 4, 0, 0, 256, 256));
+        var solidEncoder = new LosslessPatchEncoder();
+        var solidBatch = solidEncoder.EncodeChangedBatch(solidBgra, 256, 256, 256 * 4, forceAll: true);
+        var solidTile = Assert.Single(solidBatch.Tiles);
+        Assert.True(solidTile.PngBytes.Length <= 8_192);
     }
 
     [Fact]
