@@ -9,14 +9,8 @@ let glTex = null;
 let glVao = null;
 let glTexelSizeLoc = null;
 let glSharpnessLoc = null;
-let glTexW = 0;
-let glTexH = 0;
 let ctx2d = null;
 let rendererName = '2D';
-let prefer2dRenderer = false;
-let slowDrawMsSum = 0;
-let slowDrawFrames = 0;
-let rendererSlowReported = false;
 
 let decoder = null;
 let ws = null;
@@ -57,26 +51,22 @@ let decodeMsCount = 0;
 
 function clearPendingFrame() {
   if (pendingFrame) {
-    try { frameArrivalMs.delete(pendingFrame.timestamp); } catch {}
     try { pendingFrame.close(); } catch {}
     pendingFrame = null;
   }
 }
 
-async function initRenderer(offscreen, prefer2d = false) {
+async function initRenderer(offscreen) {
   canvas = offscreen;
-  prefer2dRenderer = !!prefer2d;
 
   // 监听 WebGL2 上下文丢失与恢复（显卡驱动 TDR 重置 / 系统休眠唤醒 / 双显卡 MUX 切换）：
   // 防止恢复后永久黑屏，自动重建着色器/纹理并请求远端重发关键帧自愈。
-  if (canvas && !prefer2dRenderer && !glEventsBound && typeof canvas.addEventListener === 'function') {
+  if (canvas && !glEventsBound && typeof canvas.addEventListener === 'function') {
     glEventsBound = true;
     canvas.addEventListener('webglcontextlost', (ev) => {
       if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
       glContextLost = true;
       hasUploadedTexture = false;
-      glTexW = 0;
-      glTexH = 0;
       self.postMessage({ type: 'decoderLog', message: 'WebGL2 渲染上下文丢失（可能发生显卡重置或休眠唤醒），等待自动恢复…' });
     }, false);
     canvas.addEventListener('webglcontextrestored', () => {
@@ -88,7 +78,7 @@ async function initRenderer(offscreen, prefer2d = false) {
     }, false);
   }
 
-  if (!prefer2dRenderer && initWebGlResources()) return;
+  if (initWebGlResources()) return;
   ctx2d = canvas.getContext('2d', { alpha: false, desynchronized: false });
   rendererName = '2D';
 }
@@ -101,12 +91,9 @@ function initWebGlResources() {
   glVao = null;
   glTexelSizeLoc = null;
   glSharpnessLoc = null;
-  glTexW = 0;
-  glTexH = 0;
 
   // 优先使用 WebGL2（Windows Chromium ANGLE/D3D11 零拷贝 GPU 纹理）：
-  // 必须使用 preserveDrawingBuffer:false + 顶向下 UV + UNPACK_FLIP_Y_WEBGL=false，
-  // 否则在 GTX 1060 (Pascal) 等老架构 D3D11/ANGLE 驱动下会破坏零拷贝 SharedImage 直通并强制每帧全屏拷贝/CPU 回读！
+  // 保持 preserveDrawingBuffer:true 确保静屏、切窗或跳过空帧时画布后缓冲绝不清空闪屏。
   try {
     const context = canvas.getContext('webgl2', {
       alpha: false,
@@ -115,12 +102,12 @@ function initWebGlResources() {
       stencil: false,
       desynchronized: false,
       powerPreference: 'high-performance',
-      preserveDrawingBuffer: false,
+      preserveDrawingBuffer: true,
     });
     if (context && !context.isContextLost()) {
       const vsSrc = `#version 300 es
         const vec2 pos[4] = vec2[4](vec2(-1.0,-1.0), vec2(1.0,-1.0), vec2(-1.0,1.0), vec2(1.0,1.0));
-        const vec2 uv[4]  = vec2[4](vec2(0.0,1.0),   vec2(1.0,1.0),  vec2(0.0,0.0),  vec2(1.0,0.0));
+        const vec2 uv[4]  = vec2[4](vec2(0.0,0.0),   vec2(1.0,0.0),  vec2(0.0,1.0),  vec2(1.0,1.0));
         out vec2 vUv;
         void main() {
           vUv = uv[gl_VertexID];
@@ -171,7 +158,7 @@ function initWebGlResources() {
         gl.bindVertexArray(glVao);
         glTex = gl.createTexture();
         gl.bindTexture(gl.TEXTURE_2D, glTex);
-        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
@@ -234,20 +221,10 @@ function drawVideoFrame(frame, fw, fh) {
   if (!canvas || glContextLost) return;
   syncCanvasBackingSize(fw, fh);
 
-  const drawStart = performance.now();
   if (gl && glTex && !gl.isContextLost()) {
     gl.viewport(0, 0, canvas.width, canvas.height);
     gl.bindTexture(gl.TEXTURE_2D, glTex);
-    const texW = frame.codedWidth || fw;
-    const texH = frame.codedHeight || fh;
-    // 同尺寸稳态帧走 texSubImage2D 复用显存纹理，避免每帧在老显卡 D3D11/ANGLE 上销毁重建 13MB 纹理。
-    if (texW > 0 && texH > 0 && texW === glTexW && texH === glTexH) {
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, frame);
-    } else {
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, frame);
-      glTexW = texW;
-      glTexH = texH;
-    }
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, frame);
     hasUploadedTexture = true;
     if (glTexelSizeLoc && glSharpnessLoc) {
       gl.uniform2f(glTexelSizeLoc, 1.0 / Math.max(1, canvas.width), 1.0 / Math.max(1, canvas.height));
@@ -257,25 +234,6 @@ function drawVideoFrame(frame, fw, fh) {
       gl.uniform1f(glSharpnessLoc, isNativeScale ? 0.0 : 0.32);
     }
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-
-    // 慢渲染自愈检测：若某些老旧显卡/驱动的 ANGLE WebGL2 上传单帧持续 > 12ms（20 帧滑动窗口），
-    // 自动通知主线程无缝切换至 Canvas2D（Skia D3D11 SharedImage 直通绘制），彻底消除卡顿。
-    if (!rendererSlowReported) {
-      const drawMs = performance.now() - drawStart;
-      if (drawMs >= 0 && drawMs < 1000) {
-        slowDrawMsSum += drawMs;
-        slowDrawFrames++;
-        if (slowDrawFrames >= 20) {
-          const avgDrawMs = slowDrawMsSum / slowDrawFrames;
-          slowDrawMsSum = 0;
-          slowDrawFrames = 0;
-          if (avgDrawMs > 12.0) {
-            rendererSlowReported = true;
-            self.postMessage({ type: 'rendererSlow', avgDrawMs: Math.round(avgDrawMs * 10) / 10 });
-          }
-        }
-      }
-    }
   } else if (ctx2d) {
     ctx2d.drawImage(frame, 0, 0, canvas.width, canvas.height);
   }
@@ -373,7 +331,6 @@ function renderOneFrame(frame) {
 
 function enqueueRenderFrame(frame) {
   if (pendingFrame) {
-    try { frameArrivalMs.delete(pendingFrame.timestamp); } catch {}
     try { pendingFrame.close(); } catch {}
   }
   pendingFrame = frame;
@@ -659,11 +616,10 @@ async function initDecoder(isHevc, codecStr, codedW, codedH, preferHardware) {
 }
 
 let lastWorkerIdrReqMs = 0;
-let lastQueueOverflowIdrMs = 0;
 
-function requestIdrDebounced(minGapMs = 180) {
+function requestIdrDebounced() {
   const now = performance.now();
-  if (now - lastWorkerIdrReqMs < minGapMs) return;
+  if (now - lastWorkerIdrReqMs < 180) return;
   lastWorkerIdrReqMs = now;
   self.postMessage({ type: 'requestIdr' });
 }
@@ -673,24 +629,14 @@ function feedFrame(isKey, tsUs, payload) {
   if (waitingForKey && !isKey) return;
   if (isKey) waitingForKey = false;
 
-  // 适配 GTX 1060 等 Pascal/老款 D3D11VideoDecoder 对 2.5K H.264 High Profile 的正常 4~8 帧硬件管线深度：
-  // 此前 >4 即丢 P 帧请求 IDR 会在老显卡上诱发持续关键帧风暴（掉至 10 FPS）。
-  // 提高至 >12 且加 600ms 冷却，仅在真正严重拥塞时才丢帧重置。
-  if (!isKey && decoder.decodeQueueSize > 12) {
-    const now = performance.now();
-    if (now - lastQueueOverflowIdrMs >= 600) {
-      lastQueueOverflowIdrMs = now;
-      waitingForKey = true;
-      requestIdrDebounced(600);
-    }
+  // 严控硬解排队上限（≤4 帧），避免解码队列积压导致输入延迟。
+  if (!isKey && decoder.decodeQueueSize > 4) {
+    waitingForKey = true;
+    requestIdrDebounced();
     return;
   }
 
-  // 仅淘汰最旧条目而非清空整张表，避免丢帧或高刷时丢失全部正在解码帧的 arrival 时间戳导致「解 XXms」消失。
-  if (frameArrivalMs.size >= 64) {
-    const oldestKey = frameArrivalMs.keys().next().value;
-    if (oldestKey !== undefined) frameArrivalMs.delete(oldestKey);
-  }
+  if (frameArrivalMs.size > 32) frameArrivalMs.clear();
   frameArrivalMs.set(tsUs, performance.now());
 
   try {
@@ -824,7 +770,7 @@ self.onmessage = async (ev) => {
       expectedW = msg.expectedWidth | 0;
       expectedH = msg.expectedHeight | 0;
     }
-    await initRenderer(msg.canvas, !!msg.prefer2d || msg.decoderMode === 'compatible');
+    await initRenderer(msg.canvas);
     if (msg.wsUrl) connectWs(msg.wsUrl);
   } else if (msg.type === 'connect' && msg.wsUrl) {
     if (typeof msg.decoderMode === 'string') {

@@ -108,10 +108,10 @@ public sealed class SharedWebView2Environment
         }
     }
 
-    /// <summary>生成 WebView2 启动参数；启用平台原生 HEVC 硬解，兼容模式下额外关闭混合 D3D11 解码封装以规避老显卡/双显卡退化。</summary>
+    /// <summary>生成 WebView2 启动参数；兼容模式下关闭混合 D3D11 解码封装以规避双显卡/旧驱动硬解异常。</summary>
     internal static string BuildBrowserArguments(RemoteFlow.Core.Models.StreamDecoderMode mode)
     {
-        const string baseArgs = "--disable-background-timer-throttling --disable-renderer-backgrounding --enable-features=PlatformHEVCDecoderSupport";
+        const string baseArgs = "--disable-background-timer-throttling --disable-renderer-backgrounding";
         return mode == RemoteFlow.Core.Models.StreamDecoderMode.Compatible
             ? baseArgs + " --disable-features=msD3D11VdaHybridVideoDecoding"
             : baseArgs;

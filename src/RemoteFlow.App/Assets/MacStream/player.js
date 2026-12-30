@@ -1,11 +1,8 @@
 (() => {
   const stage = document.getElementById('stage');
   const viewportBox = document.getElementById('viewport-box');
-  let canvas = document.getElementById('screen');
+  const canvas = document.getElementById('screen');
   const patchOverlay = document.getElementById('patch-overlay');
-  let activeWsUrl = '';
-  let prefer2dVideo = false;
-  let rendererFallbackTriggered = false;
   const remoteCursorEl = document.getElementById('remote-cursor');
   const FALLBACK_GAME_CURSOR_SRC = 'data:image/svg+xml;utf8,' + encodeURIComponent(
     '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
@@ -320,9 +317,6 @@
       patchGl.clear(patchGl.COLOR_BUFFER_BIT);
       patchGl.drawArrays(patchGl.TRIANGLE_STRIP, 0, 4);
       // 必须等新纹理上传并完成 WebGL2 绘制后再亮起不透明度，杜绝切换瞬间的 1 帧旧画面闪现（刷屏感）。
-      if (patchOverlay.style.visibility !== 'visible') {
-        patchOverlay.style.visibility = 'visible';
-      }
       if (patchOverlay.style.opacity !== '1') {
         patchOverlay.style.opacity = '1';
       }
@@ -334,9 +328,6 @@
       patchCtxFallback.clearRect(0, 0, patchSrcW, patchSrcH);
       patchCtxFallback.drawImage(patchSourceCanvas, 0, 0);
       patchDirty = false;
-      if (patchOverlay.style.visibility !== 'visible') {
-        patchOverlay.style.visibility = 'visible';
-      }
       if (patchOverlay.style.opacity !== '1') {
         patchOverlay.style.opacity = '1';
       }
@@ -433,10 +424,7 @@
     patchBatchExpected = 0;
     patchBatchHasMore = false;
     patchVisible = false;
-    if (patchOverlay) {
-      patchOverlay.style.opacity = '0';
-      patchOverlay.style.visibility = 'hidden';
-    }
+    if (patchOverlay) patchOverlay.style.opacity = '0';
     if (!wipeCache) {
       // 软隐藏：保留客户端 4:4:4 瓦片画布缓存，静屏后服务端只需发 1~5 块真正变化的脏块（省 95% 流量、零全屏扫刷）！
       return;
@@ -471,10 +459,7 @@
     patchBatchExpected = 0;
     patchBatchHasMore = false;
     patchVisible = false;
-    if (patchOverlay) {
-      patchOverlay.style.opacity = '0';
-      patchOverlay.style.visibility = 'hidden';
-    }
+    if (patchOverlay) patchOverlay.style.opacity = '0';
   }
 
   function showCachedPatchOverlay(seq) {
@@ -485,7 +470,6 @@
     if (patchDirty) {
       schedulePatchRender();
     } else {
-      patchOverlay.style.visibility = 'visible';
       patchOverlay.style.opacity = '1';
     }
   }
@@ -789,92 +773,89 @@
     sendControl({ t: 'mouse', a: 'move', x: m.nx, y: m.ny });
   }
 
-  function bindCanvasEvents(targetCanvas) {
-    targetCanvas.addEventListener('pointermove', (e) => {
-      if (viewOnly || gameMouseMode) return;
-      const pos = mapClientToNorm(e.clientX, e.clientY);
-      const now = performance.now();
-      if (now - lastMoveSentMs >= 4) {
-        lastMoveSentMs = now;
-        pendingMove = null;
-        if (moveTimer) { clearTimeout(moveTimer); moveTimer = 0; }
-        sendControl({ t: 'mouse', a: 'move', x: pos.nx, y: pos.ny });
-      } else {
-        pendingMove = pos;
-        if (!moveTimer) moveTimer = setTimeout(flushPendingMove, 4 - (now - lastMoveSentMs));
-      }
-    });
-
-    targetCanvas.addEventListener('pointerdown', (e) => {
-      stage.focus();
-      postHost({ type: 'focus', focused: true });
-      if (viewOnly || gameMouseMode) return;
-      e.preventDefault();
-      try { targetCanvas.setPointerCapture(e.pointerId); } catch {}
+  canvas.addEventListener('pointermove', (e) => {
+    if (viewOnly || gameMouseMode) return;
+    const pos = mapClientToNorm(e.clientX, e.clientY);
+    const now = performance.now();
+    if (now - lastMoveSentMs >= 4) {
+      lastMoveSentMs = now;
       pendingMove = null;
       if (moveTimer) { clearTimeout(moveTimer); moveTimer = 0; }
-      const now = performance.now();
-      const dist = Math.hypot(e.clientX - lastClickX, e.clientY - lastClickY);
-      if (e.button === lastClickBtn && (now - lastClickTime) <= 500 && dist <= 10) {
-        clickCount = Math.min(clickCount + 1, 3);
-      } else {
-        clickCount = 1;
-      }
-      lastClickTime = now;
-      lastClickBtn = e.button;
-      lastClickX = e.clientX;
-      lastClickY = e.clientY;
-      activeButtonClicks.set(e.button, clickCount);
-      const { nx, ny } = mapClientToNorm(e.clientX, e.clientY);
-      const mods = getModifiers(e);
-      if (mods === 0 && pressedModifierCodes.size > 0) {
-        releaseAllModifiers();
-      }
-      lastMoveSentMs = now;
-      lastUserInteractionMs = now;
-      if (e.button === 2) {
-        // 右键按下时 0ms 隐藏静态无损补丁层，避免桌面右键菜单被已绘制的静态壁纸补丁短时遮挡。
-        hidePatchOverlayForLiveVideo();
-      }
-      // down 报文已携带精确坐标 (nx, ny)，Mac 侧会在同一 inputQueue 原子对齐光标再点击；
-      // 不再额外并发一条走 UDP 的 move，避免 UDP move 与 TCP down 乱序干扰 macOS 桌面右键菜单弹出。
-      sendControl({ t: 'mouse', a: 'down', x: nx, y: ny, b: e.button, clicks: clickCount, mods });
-    });
+      sendControl({ t: 'mouse', a: 'move', x: pos.nx, y: pos.ny });
+    } else {
+      pendingMove = pos;
+      if (!moveTimer) moveTimer = setTimeout(flushPendingMove, 4 - (now - lastMoveSentMs));
+    }
+  });
 
-    targetCanvas.addEventListener('pointerup', (e) => {
-      if (viewOnly || gameMouseMode) return;
-      e.preventDefault();
-      try { if (targetCanvas.hasPointerCapture(e.pointerId)) targetCanvas.releasePointerCapture(e.pointerId); } catch {}
-      const upClicks = activeButtonClicks.get(e.button) || 1;
-      activeButtonClicks.delete(e.button);
-      const { nx, ny } = mapClientToNorm(e.clientX, e.clientY);
-      lastUserInteractionMs = performance.now();
-      sendControl({ t: 'mouse', a: 'up', x: nx, y: ny, b: e.button, clicks: upClicks, mods: getModifiers(e) });
-    });
+  canvas.addEventListener('pointerdown', (e) => {
+    stage.focus();
+    postHost({ type: 'focus', focused: true });
+    if (viewOnly || gameMouseMode) return;
+    e.preventDefault();
+    try { canvas.setPointerCapture(e.pointerId); } catch {}
+    pendingMove = null;
+    if (moveTimer) { clearTimeout(moveTimer); moveTimer = 0; }
+    const now = performance.now();
+    const dist = Math.hypot(e.clientX - lastClickX, e.clientY - lastClickY);
+    if (e.button === lastClickBtn && (now - lastClickTime) <= 500 && dist <= 10) {
+      clickCount = Math.min(clickCount + 1, 3);
+    } else {
+      clickCount = 1;
+    }
+    lastClickTime = now;
+    lastClickBtn = e.button;
+    lastClickX = e.clientX;
+    lastClickY = e.clientY;
+    activeButtonClicks.set(e.button, clickCount);
+    const { nx, ny } = mapClientToNorm(e.clientX, e.clientY);
+    const mods = getModifiers(e);
+    if (mods === 0 && pressedModifierCodes.size > 0) {
+      releaseAllModifiers();
+    }
+    lastMoveSentMs = now;
+    lastUserInteractionMs = now;
+    if (e.button === 2) {
+      // 右键按下时 0ms 隐藏静态无损补丁层，避免桌面右键菜单被已绘制的静态壁纸补丁短时遮挡。
+      hidePatchOverlayForLiveVideo();
+    }
+    // down 报文已携带精确坐标 (nx, ny)，Mac 侧会在同一 inputQueue 原子对齐光标再点击；
+    // 不再额外并发一条走 UDP 的 move，避免 UDP move 与 TCP down 乱序干扰 macOS 桌面右键菜单弹出。
+    sendControl({ t: 'mouse', a: 'down', x: nx, y: ny, b: e.button, clicks: clickCount, mods });
+  });
 
-    targetCanvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  canvas.addEventListener('pointerup', (e) => {
+    if (viewOnly || gameMouseMode) return;
+    e.preventDefault();
+    try { if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId); } catch {}
+    const upClicks = activeButtonClicks.get(e.button) || 1;
+    activeButtonClicks.delete(e.button);
+    const { nx, ny } = mapClientToNorm(e.clientX, e.clientY);
+    lastUserInteractionMs = performance.now();
+    sendControl({ t: 'mouse', a: 'up', x: nx, y: ny, b: e.button, clicks: upClicks, mods: getModifiers(e) });
+  });
 
-    targetCanvas.addEventListener('wheel', (e) => {
-      if (viewOnly || gameMouseMode) return;
-      e.preventDefault();
-      if (pendingMove) {
-        pendingMove = null;
-        if (moveTimer) { clearTimeout(moveTimer); moveTimer = 0; }
-      }
-      const { nx, ny } = mapClientToNorm(e.clientX, e.clientY);
-      // 归一化不同滚轮模式（像素 / 行 / 页）并施加平滑阻尼，避免在 macOS 上滚轮步幅过大飞页。
-      const unitScale = e.deltaMode === 1 ? 24 : (e.deltaMode === 2 ? 320 : 1);
-      const rawY = e.deltaY * unitScale * 0.65;
-      const rawX = e.deltaX * unitScale * 0.65;
-      const clamp = (v) => Math.max(-180, Math.min(180, Math.round(v)));
-      const dy = clamp(-rawY);
-      const dx = clamp(-rawX);
-      if (dx === 0 && dy === 0) return;
-      lastUserInteractionMs = performance.now();
-      sendControl({ t: 'wheel', x: nx, y: ny, dx, dy });
-    }, { passive: false });
-  }
-  bindCanvasEvents(canvas);
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  canvas.addEventListener('wheel', (e) => {
+    if (viewOnly || gameMouseMode) return;
+    e.preventDefault();
+    if (pendingMove) {
+      pendingMove = null;
+      if (moveTimer) { clearTimeout(moveTimer); moveTimer = 0; }
+    }
+    const { nx, ny } = mapClientToNorm(e.clientX, e.clientY);
+    // 归一化不同滚轮模式（像素 / 行 / 页）并施加平滑阻尼，避免在 macOS 上滚轮步幅过大飞页。
+    const unitScale = e.deltaMode === 1 ? 24 : (e.deltaMode === 2 ? 320 : 1);
+    const rawY = e.deltaY * unitScale * 0.65;
+    const rawX = e.deltaX * unitScale * 0.65;
+    const clamp = (v) => Math.max(-180, Math.min(180, Math.round(v)));
+    const dy = clamp(-rawY);
+    const dx = clamp(-rawX);
+    if (dx === 0 && dy === 0) return;
+    lastUserInteractionMs = performance.now();
+    sendControl({ t: 'wheel', x: nx, y: ny, dx, dy });
+  }, { passive: false });
 
   const imeReleaseTimers = new Map();
   const textSwallowedCodes = new Set();
@@ -1071,21 +1052,7 @@
     }
   }
 
-  function recreateCanvasFor2dFallback() {
-    const fresh = document.createElement('canvas');
-    fresh.id = 'screen';
-    fresh.width = canvas.width || 1440;
-    fresh.height = canvas.height || 900;
-    fresh.style.width = canvas.style.width;
-    fresh.style.height = canvas.style.height;
-    fresh.style.cursor = canvas.style.cursor;
-    canvas.replaceWith(fresh);
-    canvas = fresh;
-    bindCanvasEvents(canvas);
-  }
-
   function startWorker(wsUrl, expectedWidth, expectedHeight) {
-    if (wsUrl) activeWsUrl = wsUrl;
     if (expectedWidth > 0 && expectedHeight > 0) {
       videoW = expectedWidth;
       videoH = expectedHeight;
@@ -1155,18 +1122,6 @@
           postHost({ type: 'fallbackH264', reason: m.reason || '' });
         } else if (m.type === 'wsError') {
           postHost({ type: 'error', message: '回环 WebSocket 连接失败（播放器与本地桥断开）' });
-        } else if (m.type === 'rendererSlow') {
-          if (!rendererFallbackTriggered && activeWsUrl) {
-            rendererFallbackTriggered = true;
-            prefer2dVideo = true;
-            postHost({ type: 'decoderLog', message: `检测到 WebGL2 单帧渲染偏慢（均耗 ${m.avgDrawMs}ms），自动切换至 Canvas2D 直通渲染` });
-            try { worker.terminate(); } catch {}
-            worker = null;
-            wsReady = false;
-            recreateCanvasFor2dFallback();
-            startWorker(activeWsUrl, videoW, videoH);
-            sendControl({ t: 'idr' });
-          }
         } else if (m.type === 'requestIdr') {
           sendControl({ t: 'idr' });
         } else if (m.type === 'error') {
@@ -1178,11 +1133,11 @@
         }
       };
       const offscreen = canvas.transferControlToOffscreen();
-      worker.postMessage({ type: 'init', canvas: offscreen, wsUrl, expectedWidth, expectedHeight, decoderMode: currentDecoderMode, prefer2d: prefer2dVideo }, [offscreen]);
+      worker.postMessage({ type: 'init', canvas: offscreen, wsUrl, expectedWidth, expectedHeight, decoderMode: currentDecoderMode }, [offscreen]);
       layoutCanvas();
     } else if (wsUrl) {
       wsReady = false;
-      worker.postMessage({ type: 'connect', wsUrl, expectedWidth, expectedHeight, decoderMode: currentDecoderMode, prefer2d: prefer2dVideo });
+      worker.postMessage({ type: 'connect', wsUrl, expectedWidth, expectedHeight, decoderMode: currentDecoderMode });
     }
   }
 
@@ -1318,8 +1273,6 @@
           { codec: 'hev1.1.6.L150.90', hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true },
           { codec: 'hvc1.1.6.L150.90', hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true },
           { codec: 'hev1.1.6.L120.90', hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true },
-          { codec: 'hvc1.1.6.L120.90', hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true },
-          { codec: 'hev1.1.6.L120.B0', hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true },
           { codec: 'hev1.1.6.L150.90', hardwareAcceleration: 'no-preference', optimizeForLatency: true },
         ];
         for (const cfg of probes) {
