@@ -76,6 +76,8 @@ internal sealed class WasapiAudioLoopbackCapturer : IDisposable
 
             var noDeviceWarned = false;
             var firstPacketLogged = false;
+            var consecutiveErrors = 0;
+            string? lastErrorMsg = null;
             int adpcmLeftIdx = 0;
             int adpcmRightIdx = 0;
             ushort audioSeq = 1;
@@ -175,6 +177,8 @@ internal sealed class WasapiAudioLoopbackCapturer : IDisposable
 
                     _logger.LogInformation("WinStream WASAPI 桌面音频采集已启动：{Rate}Hz {Ch}ch {Bits}bit {Fmt} → 48kHz 立体声 IMA-ADPCM",
                         srcRate, srcChannels, srcBits, isFloat ? "Float" : "PCM");
+                    consecutiveErrors = 0;
+                    lastErrorMsg = null;
 
                     var outRing = new short[WinStreamAudioCodec.FrameInterleavedShorts];
                     int outFilledPairs = 0;
@@ -258,8 +262,21 @@ internal sealed class WasapiAudioLoopbackCapturer : IDisposable
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogWarning(ex, "WinStream WASAPI 桌面音频采集异常，1 秒后自动恢复");
-                    SleepInterruptible(1000);
+                    consecutiveErrors++;
+                    var backoffMs = consecutiveErrors switch
+                    {
+                        1 => 1000,
+                        2 => 2000,
+                        3 => 5000,
+                        4 => 15000,
+                        _ => 30000,
+                    };
+                    if (!string.Equals(lastErrorMsg, ex.Message, StringComparison.Ordinal) || consecutiveErrors == 1 || consecutiveErrors % 20 == 0)
+                    {
+                        lastErrorMsg = ex.Message;
+                        _logger.LogWarning(ex, "WinStream WASAPI 桌面音频采集异常（连续第 {Count} 次），{DelaySec} 秒后自动恢复", consecutiveErrors, backoffMs / 1000);
+                    }
+                    SleepInterruptible(backoffMs);
                 }
                 finally
                 {

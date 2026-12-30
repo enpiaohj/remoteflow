@@ -469,21 +469,62 @@ public static class WinStreamServiceEntry
 
         private void KillWorkerLocked()
         {
+            Process? procToKill;
             lock (_workerLock)
             {
-                if (_workerProc is null) return;
-                try
+                procToKill = _workerProc;
+                _workerProc = null;
+                _workerSessionId = 0xFFFFFFFF;
+            }
+            if (procToKill is null) return;
+            try
+            {
+                if (!procToKill.HasExited)
                 {
-                    if (!_workerProc.HasExited) _workerProc.Kill(entireProcessTree: true);
-                }
-                catch { }
-                finally
-                {
-                    _workerProc.Dispose();
-                    _workerProc = null;
-                    _workerSessionId = 0xFFFFFFFF;
+                    procToKill.Kill(entireProcessTree: true);
+                    // 等待旧 Worker 完全退出释放命名管道与桌面句柄，杜绝新 Worker 启动后出现「所有的管道范例都在使用中」。
+                    procToKill.WaitForExit(1500);
                 }
             }
+            catch { }
+            finally
+            {
+                try { procToKill.Dispose(); } catch { }
+            }
+        }
+
+        private void CleanupOrphanWorkers(string exePath)
+        {
+            var myPid = Environment.ProcessId;
+            var procName = Path.GetFileNameWithoutExtension(exePath);
+            if (string.IsNullOrWhiteSpace(procName)) return;
+            try
+            {
+                foreach (var p in Process.GetProcessesByName(procName))
+                {
+                    try
+                    {
+                        if (p.Id == myPid) continue;
+                        // 仅清理同样以 SYSTEM 运行在不同/残留会话上的孤儿 Worker（服务自身在 Session 0，Worker 在控制台会话 >= 1）。
+                        if (p.SessionId <= 0) continue;
+                        string? pPath = null;
+                        try { pPath = p.MainModule?.FileName; } catch { }
+                        if (!string.Equals(pPath, exePath, StringComparison.OrdinalIgnoreCase)) continue;
+                        if (!p.HasExited)
+                        {
+                            AppendLog($"清理残留孤儿 Worker（PID={p.Id}，session={p.SessionId}）以释放命名管道");
+                            p.Kill(entireProcessTree: true);
+                            p.WaitForExit(1000);
+                        }
+                    }
+                    catch { }
+                    finally
+                    {
+                        try { p.Dispose(); } catch { }
+                    }
+                }
+            }
+            catch { }
         }
 
         private void StopSupervisor()
@@ -531,6 +572,7 @@ public static class WinStreamServiceEntry
                     if (needSpawn)
                     {
                         KillWorkerLocked();
+                        CleanupOrphanWorkers(exePath);
                         if (TrySpawnSystemProcessInSession(exePath, $"\"{exePath}\" {WorkerArgument}", consoleSid, out var pid))
                         {
                             try

@@ -445,10 +445,10 @@ public static class WinStreamVirtualDisplayManager
             var targetHz = NormalizeRefreshHz(refreshHz);
             RememberCustomResolution(targetW, targetH);
 
-            // 快速路径：模式已存在时直接切换（窗口 ↔ 全屏 / 刷新率变更零重载）。
-            if (TryApplyDisplayResolution(devName, targetW, targetH, targetHz, log, logFailure: false))
+            // 快速路径：模式已存在（含当前宽高已匹配且驱动不支持更高刷新率的无损短路）时直接返回，避免无意义重载或重复闪屏。
+            if (TryApplyDisplayResolution(devName, targetW, targetH, targetHz, log, logFailure: false, out var appliedChanged))
             {
-                Thread.Sleep(150);
+                if (appliedChanged) Thread.Sleep(150);
                 return true;
             }
 
@@ -797,15 +797,26 @@ public static class WinStreamVirtualDisplayManager
     }
 
     private static bool TryApplyDisplayResolution(string deviceName, int width, int height, int refreshHz, Action<string>? log, bool logFailure = true)
+        => TryApplyDisplayResolution(deviceName, width, height, refreshHz, log, logFailure, out _);
+
+    private static bool TryApplyDisplayResolution(string deviceName, int width, int height, int refreshHz, Action<string>? log, bool logFailure, out bool changed)
     {
+        changed = false;
         try
         {
             var dm = new DEVMODE { dmSize = (ushort)Marshal.SizeOf<DEVMODE>() };
             if (!EnumDisplaySettingsExW(deviceName, EnumCurrentSettings, ref dm, 0))
                 return false;
             var targetHz = (uint)Math.Max(60, refreshHz);
-            if (dm.dmPelsWidth == width && dm.dmPelsHeight == height && dm.dmDisplayFrequency == targetHz)
-                return true;
+            if (dm.dmPelsWidth == width && dm.dmPelsHeight == height)
+            {
+                if (dm.dmDisplayFrequency == targetHz)
+                    return true;
+                // 若宽高已完全一致，先检查驱动模式表是否真的支持目标刷新率；不支持则直接短路保持当前模式，
+                // 杜绝因高刷 fallback 到 60Hz 后每秒重复调用 ChangeDisplaySettingsExW 导致画面闪烁与 DXGI 重建！
+                if (!SupportsDisplayMode(deviceName, (uint)width, (uint)height, targetHz))
+                    return true;
+            }
 
             dm.dmPelsWidth = (uint)width;
             dm.dmPelsHeight = (uint)height;
@@ -815,12 +826,13 @@ public static class WinStreamVirtualDisplayManager
             var rc = ChangeDisplaySettingsExW(deviceName, ref dm, IntPtr.Zero, CdsUpdateRegistry | CdsGlobal, IntPtr.Zero);
             if (rc != 0)
             {
-                // 若 60Hz 频点不匹配则去掉频率约束重试
+                // 若目标刷新率频点不匹配则去掉频率约束重试
                 dm.dmFields = DmPelsWidth | DmPelsHeight;
                 rc = ChangeDisplaySettingsExW(deviceName, ref dm, IntPtr.Zero, 0, IntPtr.Zero);
             }
             if (rc == 0)
             {
+                changed = true;
                 log?.Invoke($"已将虚拟显示器 {deviceName} 分辨率自适应调整为 {width}×{height}。");
                 return true;
             }
@@ -833,6 +845,21 @@ public static class WinStreamVirtualDisplayManager
             log?.Invoke($"调整虚拟显示器分辨率异常：{ex.Message}");
             return false;
         }
+    }
+
+    private static bool SupportsDisplayMode(string deviceName, uint width, uint height, uint refreshHz)
+    {
+        try
+        {
+            var mode = new DEVMODE { dmSize = (ushort)Marshal.SizeOf<DEVMODE>() };
+            for (uint i = 0; i < 512 && EnumDisplaySettingsExW(deviceName, (int)i, ref mode, 0); i++)
+            {
+                if (mode.dmPelsWidth == width && mode.dmPelsHeight == height && mode.dmDisplayFrequency == refreshHz)
+                    return true;
+            }
+        }
+        catch { }
+        return false;
     }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]

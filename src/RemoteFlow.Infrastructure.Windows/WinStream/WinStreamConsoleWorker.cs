@@ -68,6 +68,8 @@ public static class WinStreamConsoleWorker
 
         Log("特权控制台 Worker 已就绪，等待本机主进程接入…");
         var security = WinStreamBrokerProtocol.CreateLocalOnlyPipeSecurity();
+        var consecutivePipeErrors = 0;
+        string? lastPipeErrorMsg = null;
 
         while (true)
         {
@@ -84,6 +86,8 @@ public static class WinStreamConsoleWorker
                     outBufferSize: 64 * 1024,
                     security);
 
+                consecutivePipeErrors = 0;
+                lastPipeErrorMsg = null;
                 pipe.WaitForConnection();
                 Log("主进程已连接特权控制台管道");
                 Interlocked.Increment(ref _activePipeClients);
@@ -99,8 +103,20 @@ public static class WinStreamConsoleWorker
             }
             catch (Exception ex)
             {
-                Log($"管道循环异常：{ex.Message}");
-                Thread.Sleep(300);
+                consecutivePipeErrors++;
+                if (!string.Equals(lastPipeErrorMsg, ex.Message, StringComparison.Ordinal) || consecutivePipeErrors == 1 || consecutivePipeErrors % 20 == 0)
+                {
+                    lastPipeErrorMsg = ex.Message;
+                    var suffix = consecutivePipeErrors > 1 ? $"（连续第 {consecutivePipeErrors} 次）" : string.Empty;
+                    Log($"管道循环异常：{ex.Message}{suffix}");
+                }
+                var backoffMs = consecutivePipeErrors switch
+                {
+                    <= 3 => 400,
+                    <= 10 => 1000,
+                    _ => 2000,
+                };
+                Thread.Sleep(backoffMs);
             }
             finally
             {
@@ -797,6 +813,7 @@ public static class WinStreamConsoleWorker
     /// <summary>跟踪并动态绑定当前线程到活动输入桌面（Default / Winlogon 锁屏 / UAC 安全桌面）。</summary>
     private sealed class ThreadDesktopTracker(Action<string> log) : IDisposable
     {
+        private static string _lastLoggedGlobalDesktop = string.Empty;
         private IntPtr _currentDesktop;
         private string _currentName = string.Empty;
 
@@ -823,11 +840,12 @@ public static class WinStreamConsoleWorker
             }
 
             var prev = _currentDesktop;
-            var prevName = _currentName;
             _currentDesktop = hDesk;
             _currentName = name;
             if (prev != IntPtr.Zero) CloseDesktop(prev);
-            log($"输入桌面已切换：{(string.IsNullOrEmpty(prevName) ? "<init>" : prevName)} -> {name}");
+            var prevGlobal = Interlocked.Exchange(ref _lastLoggedGlobalDesktop, name);
+            if (!string.Equals(prevGlobal, name, StringComparison.OrdinalIgnoreCase))
+                log($"输入桌面已切换：{(string.IsNullOrEmpty(prevGlobal) ? "<init>" : prevGlobal)} -> {name}");
             return true;
         }
 

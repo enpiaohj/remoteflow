@@ -300,6 +300,8 @@ final class MacLosslessPatchEncoder {
 
         var dirty: [(idx: Int, x: Int, y: Int, w: Int, h: Int, hash: UInt64)] = []
         dirty.reserveCapacity(resetAll ? total : 8)
+        var changedExistingCount = 0
+        var hasUncommittedZero = false
 
         for ty in 0..<rows {
             let y0 = ty * Self.tileHeight
@@ -309,14 +311,24 @@ final class MacLosslessPatchEncoder {
                 let tw = min(Self.tileWidth, width - x0)
                 let idx = ty * cols + tx
                 let h = computeTileHash(rawBytes, stride: stride, x0: x0, y0: y0, tw: tw, th: th)
-                if !resetAll && h == prevHashes[idx] { continue }
+                if !resetAll {
+                    let prev = prevHashes[idx]
+                    if prev == 0 {
+                        hasUncommittedZero = true
+                    } else if h == prev {
+                        continue
+                    } else {
+                        changedExistingCount += 1
+                    }
+                }
                 dirty.append((idx, x0, y0, tw, th, h))
             }
         }
 
-        // 大面积画面切换（如切窗口/关弹窗，脏块 >= 12 或占整屏 >= 35%）自动升级为全量清空重建（wipe:true），
-        // 物理清空客户端离屏缓存，杜绝旧窗口残片在任意边缘/跳过块上残留！
-        if !resetAll && total > 0 && (dirty.count >= 12 || dirty.count * 100 >= total * 35) {
+        // 大面积画面切换（如切窗口/关弹窗）自动升级为全量清空重建（wipe:true），物理清空客户端离屏缓存杜绝旧窗口残片：
+        // 关键防死循环守卫：仅当上一轮全屏补丁已完全收敛（!hasUncommittedZero）且「已有历史指纹的修改块」>= 12 或占比 >= 35% 时才触发，
+        // 绝不把公网 220KB 预算下尚未发完的 prevHashes==0 续传块误判为切窗，避免无限反复 wipe 重发同一批小瓦片！
+        if !resetAll && !hasUncommittedZero && total > 0 && (changedExistingCount >= 12 || changedExistingCount * 100 >= total * 35) {
             resetAll = true
             dirty.removeAll(keepingCapacity: true)
             for ty in 0..<rows {
