@@ -63,7 +63,8 @@ public sealed class ClipboardFileBatchReceiver : IDisposable
         }
 
         var safeName = SanitizeFileName(rawFileName);
-        if (string.IsNullOrEmpty(safeName)) return false;
+        if (string.IsNullOrEmpty(safeName) || ClipboardFileSender.IsIgnoredClipboardPlaceholderName(safeName, expectedSize))
+            return false;
 
         lock (_lock)
         {
@@ -314,6 +315,64 @@ public sealed class ClipboardFileBatchReceiver : IDisposable
 
 public static class ClipboardFileSender
 {
+    private static readonly string[] IgnoredPlaceholderPrefixes =
+    [
+        ".uuremote",
+        ".todesk_clip",
+        ".sunlogin_clip",
+        ".rustdesk_clip",
+        ".parsec_clip",
+    ];
+
+    private static readonly string[] ThirdPartyRemoteClipboardMarkers =
+    [
+        "com.netease.uuremote",
+        "/uuremote/",
+        "/todesk/",
+        "/sunlogin/",
+        "/oray/",
+        "/anydesk/",
+        "/teamviewer/",
+    ];
+
+    /// <summary>
+    /// 识别第三方远程控制软件（如网易 UU 远程的 0 字节 <c>.uuremote_aeaww*</c>）周期写入系统剪贴板的占位探测文件，
+    /// 防止其每 250ms 打断在途大文件同步或把对端真实剪贴板覆盖掉。
+    /// </summary>
+    public static bool IsIgnoredClipboardPlaceholderName(string? fileName, long fileSize = -1)
+    {
+        if (string.IsNullOrWhiteSpace(fileName)) return true;
+        var name = Path.GetFileName(fileName.Replace('\\', '/').Trim());
+        if (string.IsNullOrEmpty(name)) return true;
+        foreach (var prefix in IgnoredPlaceholderPrefixes)
+        {
+            if (name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    public static bool IsIgnoredClipboardPlaceholderPath(string? fullPath, long fileSize = -1)
+    {
+        if (string.IsNullOrWhiteSpace(fullPath)) return true;
+        var normalized = fullPath.Replace('\\', '/');
+        var name = Path.GetFileName(normalized.Trim());
+        if (IsIgnoredClipboardPlaceholderName(name, fileSize)) return true;
+
+        var lower = normalized.ToLowerInvariant();
+        if (lower.Contains("/clipboard/", StringComparison.Ordinal))
+        {
+            foreach (var marker in ThirdPartyRemoteClipboardMarkers)
+            {
+                if (lower.Contains(marker, StringComparison.Ordinal))
+                    return true;
+            }
+            if (fileSize == 0 && name.StartsWith('.'))
+                return true;
+        }
+        return false;
+    }
+
     public static List<FileInfo> FilterRegularFiles(IEnumerable<string> paths)
     {
         var list = new List<FileInfo>();
@@ -325,6 +384,7 @@ public static class ClipboardFileSender
             try
             {
                 var fi = new FileInfo(raw);
+                if (IsIgnoredClipboardPlaceholderPath(fi.FullName, fi.Length)) continue;
                 if (fi.Length < 0 || total + fi.Length > ClipboardFileBatchReceiver.MaxBatchTotalBytes) continue;
                 total += fi.Length;
                 list.Add(fi);

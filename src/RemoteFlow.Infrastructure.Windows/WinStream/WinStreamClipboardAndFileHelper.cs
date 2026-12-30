@@ -66,6 +66,8 @@ internal static class WinStreamHostClipboard
                             try
                             {
                                 var len = new FileInfo(path).Length;
+                                if (RemoteFlow.Core.Sessions.ClipboardFileSender.IsIgnoredClipboardPlaceholderPath(path, len))
+                                    continue;
                                 if (len < 0 || totalBytes + len > MaxClipboardFilesTotalBytes) continue;
                                 totalBytes += len;
                                 files.Add(path);
@@ -76,6 +78,8 @@ internal static class WinStreamHostClipboard
                             return (true, null, null, files);
                     }
                 }
+                // 剪贴板已包含 CF_HDROP（例如纯文件夹或第三方远控占位文件）：直接结束，不回落误读纯文本。
+                return (true, null, null, null);
             }
 
             // 1. 优先读取 Unicode 文本

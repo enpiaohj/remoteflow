@@ -35,8 +35,40 @@ internal sealed class StreamClipboardSyncTracker
     private uint _lastObservedSeq;
     private bool _hasObservedSeq;
 
+    private const uint CfHdrop = 15;
+    private const uint GmemMoveable = 0x0002;
+    private const uint GmemZeroInit = 0x0040;
+    private static readonly uint CfPreferredDropEffect = RegisterClipboardFormatW("Preferred DropEffect");
+
     [DllImport("user32.dll")]
     private static extern uint GetClipboardSequenceNumber();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool OpenClipboard(IntPtr hWndNewOwner);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool CloseClipboard();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool EmptyClipboard();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SetClipboardData(uint uFormat, IntPtr hMem);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint RegisterClipboardFormatW(string lpszFormat);
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GlobalAlloc(uint uFlags, UIntPtr dwBytes);
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GlobalFree(IntPtr hMem);
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GlobalLock(IntPtr hMem);
+
+    [DllImport("kernel32.dll")]
+    private static extern bool GlobalUnlock(IntPtr hMem);
 
     private void RecordSharedRemoteApply(uint seq, string digest)
     {
@@ -53,63 +85,146 @@ internal sealed class StreamClipboardSyncTracker
     {
         if (string.IsNullOrEmpty(text)) return;
         var digest = "T:" + ComputeDigest(Encoding.UTF8.GetBytes(text));
-        _lastSyncedDigest = digest;
-        try
+        for (int attempt = 0; attempt < 5; attempt++)
         {
-            ClipboardText.TryCopy(text);
-            var seq = GetClipboardSequenceNumber();
-            _lastObservedSeq = seq;
-            _hasObservedSeq = true;
-            RecordSharedRemoteApply(seq, digest);
+            if (ClipboardText.TryCopy(text))
+            {
+                _lastSyncedDigest = digest;
+                var seq = GetClipboardSequenceNumber();
+                _lastObservedSeq = seq;
+                _hasObservedSeq = true;
+                RecordSharedRemoteApply(seq, digest);
+                return;
+            }
+            if (attempt < 4) Thread.Sleep(20);
         }
-        catch { }
     }
 
     public void ApplyRemoteImagePng(byte[] pngBytes)
     {
         if (pngBytes is null || pngBytes.Length < 32 || pngBytes.Length > MaxImageBytes) return;
         var digest = "I:" + ComputeDigest(pngBytes);
-        _lastSyncedDigest = digest;
         try
         {
             using var ms = new MemoryStream(pngBytes, writable: false);
             var decoder = new PngBitmapDecoder(ms, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
-            if (decoder.Frames.Count > 0)
+            if (decoder.Frames.Count == 0) return;
+            var frame = decoder.Frames[0];
+            frame.Freeze();
+            for (int attempt = 0; attempt < 5; attempt++)
             {
-                var frame = decoder.Frames[0];
-                frame.Freeze();
-                Clipboard.SetImage(frame);
-                var seq = GetClipboardSequenceNumber();
-                _lastObservedSeq = seq;
-                _hasObservedSeq = true;
-                RecordSharedRemoteApply(seq, digest);
+                try
+                {
+                    Clipboard.SetImage(frame);
+                    _lastSyncedDigest = digest;
+                    var seq = GetClipboardSequenceNumber();
+                    _lastObservedSeq = seq;
+                    _hasObservedSeq = true;
+                    RecordSharedRemoteApply(seq, digest);
+                    return;
+                }
+                catch
+                {
+                    if (attempt < 4) Thread.Sleep(20);
+                }
             }
         }
         catch { }
     }
 
-    public void ApplyRemoteFiles(IReadOnlyList<string> stagedPaths)
+    /// <summary>
+    /// 使用原生 Win32 <c>CF_HDROP</c> + <c>Preferred DropEffect (DROPEFFECT_COPY)</c> 写入本机剪贴板（带 10 次重试），
+    /// 彻底规避 WPF OLE <c>CLIPBRD_E_CANT_OPEN</c> 偶发失败被静默吞掉导致粘贴出旧文件的问题。
+    /// </summary>
+    public bool ApplyRemoteFiles(IReadOnlyList<string> stagedPaths)
     {
         var files = ClipboardFileSender.FilterRegularFiles(stagedPaths);
-        if (files.Count == 0) return;
+        if (files.Count == 0) return false;
         var digest = ClipboardFileSender.ComputeFilesDigest(files);
+        if (!TryWriteWin32FileDropList(files.Select(f => f.FullName).ToList(), out var seq))
+            return false;
+
         _lastSyncedDigest = digest;
+        _lastObservedSeq = seq;
+        _hasObservedSeq = true;
+        RecordSharedRemoteApply(seq, digest);
+        return true;
+    }
+
+    private static bool TryWriteWin32FileDropList(IReadOnlyList<string> paths, out uint newSeq)
+    {
+        newSeq = GetClipboardSequenceNumber();
+        if (paths.Count == 0) return false;
+
+        var payloadSb = new StringBuilder();
+        foreach (var p in paths) payloadSb.Append(p).Append('\0');
+        payloadSb.Append('\0');
+        var pathBytes = Encoding.Unicode.GetBytes(payloadSb.ToString());
+        const int dropFilesHeaderBytes = 20;
+        var totalBytes = dropFilesHeaderBytes + pathBytes.Length;
+
+        var opened = false;
+        for (int i = 0; i < 10; i++)
+        {
+            if (OpenClipboard(IntPtr.Zero))
+            {
+                opened = true;
+                break;
+            }
+            if (i < 9) Thread.Sleep(25);
+        }
+        if (!opened) return false;
+
         try
         {
-            var dataObj = new DataObject();
-            var sc = new StringCollection();
-            foreach (var f in files) sc.Add(f.FullName);
-            dataObj.SetFileDropList(sc);
-            // 显式标记 DROPEFFECT_COPY (1)，确保从 Temp\RemoteFlowClipboard 粘贴到同盘目录时始终执行复制而非移动。
-            var dropEffect = new MemoryStream(BitConverter.GetBytes(1));
-            dataObj.SetData("Preferred DropEffect", dropEffect);
-            Clipboard.SetDataObject(dataObj, copy: true);
-            var seq = GetClipboardSequenceNumber();
-            _lastObservedSeq = seq;
-            _hasObservedSeq = true;
-            RecordSharedRemoteApply(seq, digest);
+            EmptyClipboard();
+            var hMem = GlobalAlloc(GmemMoveable | GmemZeroInit, (UIntPtr)totalBytes);
+            if (hMem == IntPtr.Zero) return false;
+            var ptr = GlobalLock(hMem);
+            if (ptr == IntPtr.Zero)
+            {
+                GlobalFree(hMem);
+                return false;
+            }
+            Marshal.WriteInt32(ptr, 0, dropFilesHeaderBytes); // pFiles
+            Marshal.WriteInt32(ptr, 4, 0);                    // pt.x
+            Marshal.WriteInt32(ptr, 8, 0);                    // pt.y
+            Marshal.WriteInt32(ptr, 12, 0);                   // fNC
+            Marshal.WriteInt32(ptr, 16, 1);                   // fWide = TRUE (UTF-16LE)
+            Marshal.Copy(pathBytes, 0, IntPtr.Add(ptr, dropFilesHeaderBytes), pathBytes.Length);
+            GlobalUnlock(hMem);
+            if (SetClipboardData(CfHdrop, hMem) == IntPtr.Zero)
+            {
+                GlobalFree(hMem);
+                return false;
+            }
+
+            if (CfPreferredDropEffect != 0)
+            {
+                var hEffect = GlobalAlloc(GmemMoveable | GmemZeroInit, (UIntPtr)4);
+                if (hEffect != IntPtr.Zero)
+                {
+                    var effPtr = GlobalLock(hEffect);
+                    if (effPtr != IntPtr.Zero)
+                    {
+                        Marshal.WriteInt32(effPtr, 0, 1); // DROPEFFECT_COPY
+                        GlobalUnlock(hEffect);
+                        if (SetClipboardData(CfPreferredDropEffect, hEffect) == IntPtr.Zero)
+                            GlobalFree(hEffect);
+                    }
+                    else
+                    {
+                        GlobalFree(hEffect);
+                    }
+                }
+            }
+            return true;
         }
-        catch { }
+        finally
+        {
+            CloseClipboard();
+            newSeq = GetClipboardSequenceNumber();
+        }
     }
 
     /// <summary>当文件同步因网络异常或中途取消未完成时，撤销上次已记摘要，允许用户下次按 Ctrl+V / Cmd+V 重试。</summary>
@@ -185,8 +300,9 @@ internal sealed class StreamClipboardSyncTracker
                         _lastSyncedDigest = digest;
                         return (null, null, regularFiles.Select(f => f.FullName).ToList());
                     }
-                    return (null, null, null);
                 }
+                // 剪贴板包含 FileDropList（即使全是文件夹或第三方占位文件）：绝不回落误读纯文本！
+                return (null, null, null);
             }
 
             if (Clipboard.ContainsText())

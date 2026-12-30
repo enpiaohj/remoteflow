@@ -737,7 +737,7 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
         if (_detached || paths.Count == 0) return;
         NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
         {
-            if (_detached || Hidden || Window is null) return;
+            if (_detached || Window is null) return;
             _clipboardSync.ApplyRemoteFiles(paths);
             ShowToast(paths.Count == 1
                 ? $"已从远端同步文件“{Path.GetFileName(paths[0])}”到本机剪贴板，可直接粘贴。"

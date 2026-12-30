@@ -412,12 +412,18 @@ public sealed class WinStreamSessionView : ContentControl, IDisposable
         if (_disposed || paths.Count == 0) return;
         Dispatcher.BeginInvoke(() =>
         {
-            // 多会话并行打开时，仅当前前台可见会话可写入本机剪贴板，防止后台会话覆盖前台会话的剪贴板内容。
-            if (_disposed || !IsVisible) return;
-            _clipboardSync.ApplyRemoteFiles(paths);
-            ShowToast(paths.Count == 1
-                ? $"已从远端同步文件“{Path.GetFileName(paths[0])}”到本机剪贴板，可直接粘贴。"
-                : $"已从远端同步 {paths.Count} 个文件到本机剪贴板，可直接粘贴。");
+            // 文件批次可能耗时数秒，用户期间可能已切到其他标签准备粘贴：允许后台完成的文件正常写入本机剪贴板。
+            if (_disposed) return;
+            if (_clipboardSync.ApplyRemoteFiles(paths))
+            {
+                ShowToast(paths.Count == 1
+                    ? $"已从远端同步文件“{Path.GetFileName(paths[0])}”到本机剪贴板，可直接粘贴。"
+                    : $"已从远端同步 {paths.Count} 个文件到本机剪贴板，可直接粘贴。");
+            }
+            else
+            {
+                ShowToast("本机剪贴板正被其他程序占用，远端文件写入失败，请重试复制。");
+            }
         });
     }
 

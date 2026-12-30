@@ -3107,6 +3107,46 @@ func macPasteboardExtractPng(maxBytes: Int = 2 * 1024 * 1024) -> Data? {
     return nil
 }
 
+func macIsIgnoredClipboardPlaceholderName(_ name: String, fileSize: Int64 = -1) -> Bool {
+    let clean = (name.replacingOccurrences(of: "\\", with: "/") as NSString).lastPathComponent
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+        .lowercased()
+    if clean.isEmpty { return true }
+    let prefixes = [".uuremote", ".todesk_clip", ".sunlogin_clip", ".rustdesk_clip", ".parsec_clip"]
+    for p in prefixes {
+        if clean.hasPrefix(p) { return true }
+    }
+    return false
+}
+
+func macIsIgnoredClipboardPlaceholderPath(_ path: String, fileSize: Int64 = -1) -> Bool {
+    let norm = path.replacingOccurrences(of: "\\", with: "/")
+    let name = (norm as NSString).lastPathComponent
+    if macIsIgnoredClipboardPlaceholderName(name, fileSize: fileSize) { return true }
+    let lower = norm.lowercased()
+    if lower.contains("/clipboard/") {
+        let markers = ["com.netease.uuremote", "/uuremote/", "/todesk/", "/sunlogin/", "/oray/", "/anydesk/", "/teamviewer/"]
+        for m in markers {
+            if lower.contains(m) { return true }
+        }
+        if fileSize == 0 && name.hasPrefix(".") { return true }
+    }
+    return false
+}
+
+func macPasteboardHasFileEntries() -> Bool {
+    let pb = NSPasteboard.general
+    if let items = pb.pasteboardItems {
+        for item in items {
+            if let s = item.string(forType: .fileURL), !s.isEmpty { return true }
+        }
+    }
+    if let legacy = pb.propertyList(forType: NSPasteboard.PasteboardType("NSFilenamesPboardType")) as? [String], !legacy.isEmpty {
+        return true
+    }
+    return false
+}
+
 func macPasteboardExtractFilePaths(maxFiles: Int = 50, maxTotalBytes: Int64 = 2 * 1024 * 1024 * 1024) -> [String] {
     let pb = NSPasteboard.general
     var rawPaths: [String] = []
@@ -3132,6 +3172,7 @@ func macPasteboardExtractFilePaths(maxFiles: Int = 50, maxTotalBytes: Int64 = 2 
         guard fm.fileExists(atPath: path, isDirectory: &isDir), !isDir.boolValue else { continue }
         guard let attrs = try? fm.attributesOfItem(atPath: path),
               let sz = (attrs[.size] as? NSNumber)?.int64Value,
+              !macIsIgnoredClipboardPlaceholderPath(path, fileSize: sz),
               sz >= 0, total + sz <= maxTotalBytes else { continue }
         total += sz
         out.append(path)
@@ -3405,7 +3446,8 @@ final class MacClipboardFileBatchReceiver {
 
         let baseName = (rawName.replacingOccurrences(of: "\\", with: "/") as NSString).lastPathComponent
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !baseName.isEmpty, baseName != ".", baseName != ".." else { return false }
+        guard !baseName.isEmpty, baseName != ".", baseName != "..",
+              !macIsIgnoredClipboardPlaceholderName(baseName, fileSize: expectedSize) else { return false }
         let safeName = String(baseName.prefix(180))
 
         lock.lock()
@@ -5110,7 +5152,8 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
             let prevDigest = self.lastClipboardDigest
             self.clipboardLock.unlock()
 
-            let filePaths = macPasteboardExtractFilePaths()
+            let hasFiles = macPasteboardHasFileEntries()
+            let filePaths = hasFiles ? macPasteboardExtractFilePaths() : []
             if !filePaths.isEmpty {
                 let dig = macComputeFilesDigest(filePaths)
                 if dig != prevDigest {
@@ -5119,6 +5162,9 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
                         self?.sendCtlJson(obj)
                     }
                 }
+            } else if hasFiles {
+                // 剪贴板仅包含被过滤的文件夹或第三方远控占位文件（如 .uuremote_*）：静默忽略，绝不回落读纯文本或打断在途文件传输。
+                return
             } else if let str = pb.string(forType: .string), !str.isEmpty, str.utf8.count <= 256 * 1024 {
                 let dig = "T:\(str)"
                 if dig != prevDigest {

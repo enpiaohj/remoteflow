@@ -38,7 +38,7 @@ struct AgentConfig: Codable {
 }
 
 let kAgentVersion = "0.2.3"
-let kAgentBuild = "0.2.3-rc.9"
+let kAgentBuild = "0.2.3-rc.10"
 
 struct ClientHello: Codable {
     var token: String
@@ -1975,7 +1975,8 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
             let prevDigest = self.lastClipboardDigest
             self.clipboardLock.unlock()
 
-            let filePaths = macPasteboardExtractFilePaths()
+            let hasFiles = macPasteboardHasFileEntries()
+            let filePaths = hasFiles ? macPasteboardExtractFilePaths() : []
             if !filePaths.isEmpty {
                 let dig = macComputeFilesDigest(filePaths)
                 if dig != prevDigest {
@@ -1984,6 +1985,9 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
                         self?.sendEventThrottled(obj)
                     }
                 }
+            } else if hasFiles {
+                // 剪贴板仅包含被过滤的文件夹或第三方远控占位文件（如 .uuremote_*）：静默忽略，绝不回落读纯文本。
+                return
             } else if let str = pb.string(forType: .string), !str.isEmpty, str.utf8.count <= 256 * 1024 {
                 let dig = "T:\(str)"
                 if dig != prevDigest {

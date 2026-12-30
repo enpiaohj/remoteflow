@@ -1416,6 +1416,8 @@ public sealed class P2pTests
         Assert.Contains("private let windowCond = NSCondition()", p2pSwift, StringComparison.Ordinal);
         Assert.Contains("while !localClosed && unacked.count >= Self.maxInFlight", p2pSwift, StringComparison.Ordinal);
         Assert.Contains("entry.written == entry.expectedSize", p2pSwift, StringComparison.Ordinal);
+        Assert.Contains("macIsIgnoredClipboardPlaceholderName", p2pSwift, StringComparison.Ordinal);
+        Assert.Contains("macPasteboardHasFileEntries", p2pSwift, StringComparison.Ordinal);
         Assert.Contains("lastClipboardDigest", mainSwift, StringComparison.Ordinal);
         Assert.Contains("sendEventThrottled", mainSwift, StringComparison.Ordinal);
         Assert.Contains("macPasteboardExtractFilePaths", p2pSwift, StringComparison.Ordinal);

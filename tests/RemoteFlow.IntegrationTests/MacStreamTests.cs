@@ -535,6 +535,26 @@ public sealed class MacStreamTests
         }
     }
 
+    [Fact]
+    public void ClipboardFile_filters_out_third_party_remote_placeholder_files()
+    {
+        var staging = Path.Combine(Path.GetTempPath(), "rf-clip-uu-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Assert.True(ClipboardFileSender.IsIgnoredClipboardPlaceholderName(".uuremote_aeaww246591946631779", 0));
+            Assert.True(ClipboardFileSender.IsIgnoredClipboardPlaceholderPath(
+                "/Users/demo/Library/Application Support/com.netease.uuremote.server/Clipboard/.uuremote_aeaww246591946631779", 0));
+            Assert.False(ClipboardFileSender.IsIgnoredClipboardPlaceholderPath("/Users/demo/Desktop/RemoteFlow.exe", 221_000_000));
+
+            using var receiver = new ClipboardFileBatchReceiver(staging);
+            Assert.False(receiver.Begin("batch-uu", "f0", ".uuremote_aeaww246591946631779", expectedSize: 0, batchCount: 1));
+        }
+        finally
+        {
+            try { Directory.Delete(staging, recursive: true); } catch { }
+        }
+    }
+
     private sealed class StubMacStreamSecretStore : IMacStreamSecretStore
     {
         public Task SaveAsync(Guid connectionId, MacStreamSecret secret, CancellationToken ct = default) => Task.CompletedTask;
