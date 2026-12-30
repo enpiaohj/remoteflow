@@ -1200,6 +1200,23 @@ public sealed class SettingsPaneView : NSView
         var email = CloudTextInput(c, nameof(c.Email), () => c.Email, v => c.Email = v, "name@example.com");
         var pwd = CloudSecureInput(c, nameof(c.Password), () => c.Password, v => c.Password = v, "AppsCloud 登录密码");
 
+        void SubmitSignIn()
+        {
+            c.Email = email.StringValue;
+            c.Password = pwd.StringValue;
+            if (!c.IsBusy && c.ConnectCommand.CanExecute(null))
+                c.ConnectCommand.Execute(null);
+        }
+
+        BindReturnKey(email, () =>
+        {
+            if (string.IsNullOrEmpty(pwd.StringValue))
+                pwd.Window?.MakeFirstResponder(pwd);
+            else
+                SubmitSignIn();
+        });
+        BindReturnKey(pwd, SubmitSignIn);
+
         var connect = new WinStyle.Button("登录并启用同步", () => c.ConnectCommand.Execute(null), WinStyle.ButtonKind.Primary);
         var register = new WinStyle.Button("创建账户", () => c.OpenRegisterPageCommand.Execute(null), WinStyle.ButtonKind.Secondary);
         var resetPwd = new WinStyle.Button("忘记密码？", () => c.OpenResetPasswordPageCommand.Execute(null), WinStyle.ButtonKind.Subtle);
@@ -1239,6 +1256,19 @@ public sealed class SettingsPaneView : NSView
         var rk = CloudTextInput(c, nameof(c.RecoveryKeyInput), () => c.RecoveryKeyInput, v => c.RecoveryKeyInput = v, "XXXX-XXXX-...");
         var restore = new WinStyle.Button("用恢复密钥解锁并重封", () => c.RestoreWithRecoveryKeyCommand.Execute(null), WinStyle.ButtonKind.Secondary);
         var resetVault = new WinStyle.Button("重置云端加密保管库…", () => c.ResetCloudVaultCommand.Execute(null), WinStyle.ButtonKind.Danger);
+
+        BindReturnKey(pwd, () =>
+        {
+            c.UnlockPassword = pwd.StringValue;
+            if (!c.IsBusy && c.UnlockCommand.CanExecute(null))
+                c.UnlockCommand.Execute(null);
+        });
+        BindReturnKey(rk, () =>
+        {
+            c.RecoveryKeyInput = rk.StringValue;
+            if (!c.IsBusy && c.RestoreWithRecoveryKeyCommand.CanExecute(null))
+                c.RestoreWithRecoveryKeyCommand.Execute(null);
+        });
 
         Binder.On(c, nameof(c.IsBusy), () =>
         {
@@ -2109,6 +2139,19 @@ public sealed class SettingsPaneView : NSView
         var f = SecureInput(setter, width: 420, placeholder: placeholder);
         Binder.Text(f, c, property, getter);
         return f;
+    }
+
+    private static void BindReturnKey(NSTextField field, Action onReturn)
+    {
+        field.DoCommandBySelector = (_, _, selector) =>
+        {
+            if (selector?.Name == "insertNewline:")
+            {
+                onReturn();
+                return true;
+            }
+            return false;
+        };
     }
 
     private static NSTextField CloudErrorLabel(CloudSyncViewModel c)

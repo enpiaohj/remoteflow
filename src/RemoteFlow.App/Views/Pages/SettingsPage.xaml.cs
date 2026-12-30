@@ -60,6 +60,58 @@ public partial class SettingsPage : UserControl
         }
     }
 
+    // 云同步登录表单回车提交：在邮箱框按回车时若密码为空则跳到密码框，否则直接触发登录。
+    private void CloudSignInInput_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter || Cloud is not { } cloud)
+        {
+            return;
+        }
+
+        e.Handled = true;
+        cloud.Password = CloudPasswordBox.Password;
+
+        if (ReferenceEquals(sender, CloudEmailBox) && string.IsNullOrEmpty(CloudPasswordBox.Password))
+        {
+            CloudPasswordBox.Focus();
+            return;
+        }
+
+        if (!cloud.IsBusy && cloud.ConnectCommand.CanExecute(null))
+        {
+            cloud.ConnectCommand.Execute(null);
+        }
+    }
+
+    private void CloudUnlockPasswordBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter || Cloud is not { } cloud)
+        {
+            return;
+        }
+
+        e.Handled = true;
+        cloud.UnlockPassword = CloudUnlockPasswordBox.Password;
+        if (!cloud.IsBusy && cloud.UnlockCommand.CanExecute(null))
+        {
+            cloud.UnlockCommand.Execute(null);
+        }
+    }
+
+    private void CloudRecoveryKeyBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter || Cloud is not { } cloud)
+        {
+            return;
+        }
+
+        e.Handled = true;
+        if (!cloud.IsBusy && cloud.RestoreWithRecoveryKeyCommand.CanExecute(null))
+        {
+            cloud.RestoreWithRecoveryKeyCommand.Execute(null);
+        }
+    }
+
     // 服务地址默认只读；左键三击进入可编辑（无界面提示，属刻意隐藏的高级操作）。
     private void CloudServerUrlBox_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
