@@ -235,6 +235,42 @@
                         ToolTip="{Binding StreamAudioToolTip}"
                         AutomationProperties.Name="切换远端声音"
                         FocusVisualStyle="{x:Null}" />
+                <!-- 本地麦克风重定向开关（关闭态紧凑图标；启用态带隐私红点与标签提示正在采集） -->
+                <Button Style="{StaticResource Button.Subtle}"
+                        Height="28"
+                        MinWidth="30"
+                        Padding="6,0"
+                        Margin="0,0,2,0"
+                        Focusable="False"
+                        Command="{Binding ToggleStreamMicCommand}"
+                        ToolTip="{Binding StreamMicToolTip}"
+                        AutomationProperties.Name="切换本地麦克风重定向"
+                        FocusVisualStyle="{x:Null}"
+                        Visibility="{Binding IsFastStream, Converter={StaticResource BoolToVisibility}}">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Grid Width="16" Height="16" VerticalAlignment="Center">
+                            <Path Style="{StaticResource UiIcon}"
+                                  Data="{Binding StreamMicIconKey, Converter={StaticResource UiIconGeometry}}"
+                                  Width="15" Height="15"
+                                  Fill="{Binding StreamMicBrushKey, Converter={StaticResource KeyToBrush}}"
+                                  HorizontalAlignment="Center"
+                                  VerticalAlignment="Center" />
+                            <Ellipse Width="5" Height="5"
+                                     Fill="{DynamicResource Status.Error}"
+                                     HorizontalAlignment="Right"
+                                     VerticalAlignment="Top"
+                                     Margin="0,-1,-1,0"
+                                     Visibility="{Binding IsStreamMicEnabled, Converter={StaticResource BoolToVisibility}}" />
+                        </Grid>
+                        <TextBlock Text="{Binding StreamMicLabel}"
+                                   FontSize="11"
+                                   FontWeight="SemiBold"
+                                   Margin="5,0,0,0"
+                                   Foreground="{DynamicResource Brand.Default}"
+                                   VerticalAlignment="Center"
+                                   Visibility="{Binding ShowStreamMicLabel, Converter={StaticResource BoolToVisibility}}" />
+                    </StackPanel>
+                </Button>
                 <!-- 游戏鼠标模式：常规态仅精致手柄图标，激活态带品牌色与紧凑圆点提示 -->
                 <Button Style="{StaticResource Button.Subtle}"
                         Height="28"

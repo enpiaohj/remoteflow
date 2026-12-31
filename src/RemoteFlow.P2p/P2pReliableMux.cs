@@ -296,6 +296,7 @@ public sealed class P2pReliableMux : IAsyncDisposable
                 case P2pPacketType.MediaAudioChunk:
                 case P2pPacketType.InputFastControl:
                 case P2pPacketType.MediaControl:
+                case P2pPacketType.MediaMicAudioChunk:
                 {
                     try { RawDatagramReceived?.Invoke(plain[0], plain); }
                     catch (Exception ex) { _logger?.LogDebug(ex, "P2P 原始媒体数据报回调异常"); }

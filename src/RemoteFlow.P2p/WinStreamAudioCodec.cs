@@ -19,6 +19,11 @@ public static class WinStreamAudioCodec
     public const int EncodedPacketBytes = HeaderBytes + (FrameSamplesPerChannel - 1); // 973 bytes
     public const byte FlagsStereo48k = 0x03;
 
+    // ── 上行麦克风（48 kHz 单声道 20ms IMA-ADPCM，单包 491 字节，极低带宽且任意丢包自愈）──
+    public const int MicHeaderBytes = 11;
+    public const int MicEncodedPacketBytes = MicHeaderBytes + ((FrameSamplesPerChannel - 1 + 1) / 2); // 11 + 480 = 491 bytes
+    public const byte FlagsMono48k = 0x01;
+
     private static readonly int[] IndexTable =
     [
         -1, -1, -1, -1, 2, 4, 6, 8,
@@ -167,5 +172,72 @@ public static class WinStreamAudioCodec
 
         index = Math.Clamp(index + IndexTable[nibble & 0x0F], 0, 88);
         return predictor;
+    }
+
+    /// <summary>
+    /// 编码 20 ms 48 kHz 单声道麦克风 PCM（960 shorts）为单个 <see cref="P2pPacketType.MediaMicAudioChunk"/> 数据报（491 字节）。
+    /// 包头携带首采样预测值与步长索引，任意丢包下一帧 20ms 自动恢复。
+    /// </summary>
+    public static byte[] EncodeMonoMicFrame(
+        ReadOnlySpan<short> monoPcm,
+        ushort sequence,
+        uint timestampMs,
+        ref int stepIndex)
+    {
+        if (monoPcm.Length < FrameSamplesPerChannel)
+            throw new ArgumentException($"Expected at least {FrameSamplesPerChannel} mono PCM samples.", nameof(monoPcm));
+
+        var packet = new byte[MicEncodedPacketBytes];
+        packet[0] = (byte)P2pPacketType.MediaMicAudioChunk;
+        BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(1, 2), sequence);
+        BinaryPrimitives.WriteUInt32BigEndian(packet.AsSpan(3, 4), timestampMs);
+        packet[7] = FlagsMono48k;
+
+        int pred = monoPcm[0];
+        stepIndex = Math.Clamp(stepIndex, 0, 88);
+        BinaryPrimitives.WriteInt16LittleEndian(packet.AsSpan(8, 2), (short)pred);
+        packet[10] = (byte)stepIndex;
+
+        int outIdx = MicHeaderBytes;
+        int i = 1;
+        while (i < FrameSamplesPerChannel)
+        {
+            int nib0 = EncodeSample(monoPcm[i++], ref pred, ref stepIndex);
+            int nib1 = i < FrameSamplesPerChannel ? EncodeSample(monoPcm[i++], ref pred, ref stepIndex) : 0;
+            packet[outIdx++] = (byte)((nib0 & 0x0F) | ((nib1 & 0x0F) << 4));
+        }
+        return packet;
+    }
+
+    /// <summary>解码 <see cref="P2pPacketType.MediaMicAudioChunk"/> 数据报为 48 kHz 单声道 PCM（960 shorts）。</summary>
+    public static bool TryDecodeMonoMicFrame(
+        ReadOnlySpan<byte> packet,
+        Span<short> outMonoPcm,
+        out ushort sequence,
+        out uint timestampMs)
+    {
+        sequence = 0;
+        timestampMs = 0;
+        if (packet.Length < MicEncodedPacketBytes || packet[0] != (byte)P2pPacketType.MediaMicAudioChunk)
+            return false;
+        if (outMonoPcm.Length < FrameSamplesPerChannel)
+            return false;
+
+        sequence = BinaryPrimitives.ReadUInt16BigEndian(packet.Slice(1, 2));
+        timestampMs = BinaryPrimitives.ReadUInt32BigEndian(packet.Slice(3, 4));
+
+        int pred = BinaryPrimitives.ReadInt16LittleEndian(packet.Slice(8, 2));
+        int idx = Math.Clamp((int)packet[10], 0, 88);
+        outMonoPcm[0] = (short)pred;
+
+        int outPos = 1;
+        for (int b = MicHeaderBytes; b < MicEncodedPacketBytes && outPos < FrameSamplesPerChannel; b++)
+        {
+            byte packed = packet[b];
+            outMonoPcm[outPos++] = (short)DecodeSample(packed & 0x0F, ref pred, ref idx);
+            if (outPos < FrameSamplesPerChannel)
+                outMonoPcm[outPos++] = (short)DecodeSample((packed >> 4) & 0x0F, ref pred, ref idx);
+        }
+        return true;
     }
 }

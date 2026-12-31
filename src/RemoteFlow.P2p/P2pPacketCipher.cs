@@ -20,6 +20,7 @@ public enum P2pPacketType : byte
     MediaAudioChunk = 0x51,
     InputFastControl = 0x52,
     MediaControl = 0x53,
+    MediaMicAudioChunk = 0x54,
 }
 
 /// <summary>

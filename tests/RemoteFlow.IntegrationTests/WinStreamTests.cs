@@ -281,4 +281,104 @@ public sealed class WinStreamTests
         Assert.Equal("NVIDIA HEVC", session.EncoderName);
         Assert.Equal(2, session.DisplayCount);
     }
+
+    [Fact]
+    public void WinStreamAudioCodec_mono_mic_frame_roundtrips_491_bytes_accurately()
+    {
+        var pcm = new short[WinStreamAudioCodec.FrameSamplesPerChannel];
+        for (int i = 0; i < pcm.Length; i++)
+        {
+            // 1 kHz 语音幅度正弦波（48 kHz 采样率）
+            pcm[i] = (short)Math.Round(12000.0 * Math.Sin(2.0 * Math.PI * 1000.0 * i / WinStreamAudioCodec.SampleRate));
+        }
+
+        int stepIdx = 0;
+        var packet = WinStreamAudioCodec.EncodeMonoMicFrame(pcm, sequence: 0x1234, timestampMs: 987654, ref stepIdx);
+        Assert.Equal(WinStreamAudioCodec.MicEncodedPacketBytes, packet.Length);
+        Assert.Equal(491, packet.Length);
+        Assert.Equal((byte)P2pPacketType.MediaMicAudioChunk, packet[0]);
+        Assert.Equal(WinStreamAudioCodec.FlagsMono48k, packet[7]);
+
+        var decoded = new short[WinStreamAudioCodec.FrameSamplesPerChannel];
+        Assert.True(WinStreamAudioCodec.TryDecodeMonoMicFrame(packet, decoded, out var seq, out var tsMs));
+        Assert.Equal((ushort)0x1234, seq);
+        Assert.Equal(987654u, tsMs);
+        Assert.Equal(pcm[0], decoded[0]);
+
+        double sqErr = 0;
+        for (int i = 0; i < pcm.Length; i++)
+        {
+            double diff = pcm[i] - decoded[i];
+            sqErr += diff * diff;
+        }
+        var rmse = Math.Sqrt(sqErr / pcm.Length);
+        Assert.True(rmse < 600.0, $"IMA-ADPCM mono mic RMSE too high: {rmse:F1}");
+    }
+
+    [Fact]
+    public async Task WinStreamSession_forwards_mic_control_status_and_0x54_audio_datagram()
+    {
+        var key = RandomNumberGenerator.GetBytes(32);
+        const uint sid = 0x77AA1234u;
+        var hostSock = P2pCandidateGatherer.CreateDualStackUdpSocket();
+        var ctrlSock = P2pCandidateGatherer.CreateDualStackUdpSocket();
+        var hostPort = ((IPEndPoint)hostSock.LocalEndPoint!).Port;
+        var ctrlPort = ((IPEndPoint)ctrlSock.LocalEndPoint!).Port;
+
+        var hostCipher = new P2pPacketCipher(sid, key, isController: false);
+        var ctrlCipher = new P2pPacketCipher(sid, key, isController: true);
+        var diag = new P2pConnectionDiagnostics(P2pTransportMode.P2pUdp, P2pNatType.PortRestrictedCone, P2pNatType.PortRestrictedCone, "127.0.0.1", 5, false, 1);
+
+        var hostLink = new P2pPunchedLink(hostSock, hostCipher, P2pHolePuncher.NormalizeForSocket(hostSock, IPAddress.Loopback, ctrlPort), diag, null);
+        var ctrlLink = new P2pPunchedLink(ctrlSock, ctrlCipher, P2pHolePuncher.NormalizeForSocket(ctrlSock, IPAddress.Loopback, hostPort), diag, null);
+
+        var micDatagramTcs = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var micStatusTcs = new TaskCompletionSource<(bool Ready, bool CanInstall, string Dev)>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using var hostMux = new P2pReliableMux(hostLink, isController: false, onIncomingStream: async (_, service, stream) =>
+        {
+            if (service != P2pServiceWhitelist.WinStreamControl) return;
+            using var reader = new StreamReader(stream, leaveOpen: true);
+            while (await reader.ReadLineAsync() is { } line)
+            {
+                if (line.Contains("\"t\":\"hello\"", StringComparison.Ordinal))
+                {
+                    await stream.WriteAsync("{\"t\":\"hello_ack\",\"ready\":true,\"w\":1920,\"h\":1080,\"codec\":\"h264\",\"hw\":true,\"enc\":\"Mock\",\"displays\":1,\"activeDisplay\":0}\n"u8.ToArray());
+                }
+                else if (line.Contains("\"t\":\"mic\"", StringComparison.Ordinal))
+                {
+                    await stream.WriteAsync("{\"t\":\"mic_status\",\"ready\":true,\"canInstall\":false,\"device\":\"CABLE Output (VB-Audio Virtual Cable)\",\"msg\":\"\"}\n"u8.ToArray());
+                }
+            }
+        });
+        hostMux.RawDatagramReceived += (ptype, data) =>
+        {
+            if (ptype == (byte)P2pPacketType.MediaMicAudioChunk)
+                micDatagramTcs.TrySetResult(data.ToArray());
+        };
+
+        var ctrlMux = new P2pReliableMux(ctrlLink, isController: true);
+        var route = new P2pSessionRoute(ctrlMux, "MockWinHost", P2pServiceWhitelist.WinStream);
+        var profile = new ConnectionProfile { Name = "WinMicHost", Protocol = ProtocolType.Rdp, Host = "127.0.0.1", Port = 3389 };
+        await using var session = new RemoteFlow.Protocol.Vnc.WinStreamSession(
+            new SessionRequest { Profile = profile, Route = route },
+            Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance);
+        session.MicStatusChanged += (ready, canInstall, dev, _) => micStatusTcs.TrySetResult((ready, canInstall, dev));
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await session.ConnectAsync(cts.Token);
+
+        await session.SetMicEnabledAsync(true, cts.Token);
+        var status = await micStatusTcs.Task.WaitAsync(cts.Token);
+        Assert.True(status.Ready);
+        Assert.False(status.CanInstall);
+        Assert.Contains("CABLE Output", status.Dev);
+
+        int stepIdx = 0;
+        var pkt = WinStreamAudioCodec.EncodeMonoMicFrame(new short[WinStreamAudioCodec.FrameSamplesPerChannel], 7, 1234, ref stepIdx);
+        await session.SendMicAudioPacketAsync(pkt, cts.Token);
+        var received = await micDatagramTcs.Task.WaitAsync(cts.Token);
+        Assert.Equal(WinStreamAudioCodec.MicEncodedPacketBytes, received.Length);
+        Assert.Equal((byte)P2pPacketType.MediaMicAudioChunk, received[0]);
+    }
 }

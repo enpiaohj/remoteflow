@@ -121,6 +121,11 @@ public sealed class WinStreamSession : IRemoteSession, IWinStreamSessionControl,
     /// <summary>远端桌面实时音频包（0x51 48kHz 立体声 IMA-ADPCM 20ms 帧）。</summary>
     public event Action<ReadOnlyMemory<byte>>? AudioPacketReceived;
     public bool IsAudioMuted { get; private set; }
+    public bool IsMicEnabled { get; private set; }
+    /// <summary>远程 Windows 虚拟音频输入设备状态回执（ready, canInstall, deviceName, message）。</summary>
+    public event Action<bool, bool, string, string>? MicStatusChanged;
+    /// <summary>远程 Windows 安装虚拟音频驱动程序完成回执（ok, deviceName, message）。</summary>
+    public event Action<bool, string, string>? MicInstallCompleted;
 
     private string _connectNotice = string.Empty;
     public string ConnectNotice => _connectNotice;
@@ -795,6 +800,31 @@ public sealed class WinStreamSession : IRemoteSession, IWinStreamSessionControl,
         return SendControlJsonAsync(new { t = "audio", on = !muted }, ct);
     }
 
+    public Task SetMicEnabledAsync(bool enabled, CancellationToken ct = default)
+    {
+        IsMicEnabled = enabled;
+        if (!HasActiveTransport || State != ConnectionState.Connected)
+            return Task.CompletedTask;
+        return SendControlJsonAsync(new { t = "mic", on = enabled }, ct);
+    }
+
+    public Task SendMicAudioPacketAsync(byte[] packet, CancellationToken ct = default)
+    {
+        if (!IsMicEnabled || _closing || _disposed || !HasActiveTransport || State != ConnectionState.Connected
+            || packet.Length < WinStreamAudioCodec.MicEncodedPacketBytes)
+        {
+            return Task.CompletedTask;
+        }
+        return SendRawSafeAsync(packet);
+    }
+
+    public Task RequestInstallVirtualMicAsync(CancellationToken ct = default)
+    {
+        if (!HasActiveTransport || State != ConnectionState.Connected)
+            return Task.CompletedTask;
+        return SendControlJsonAsync(new { t = "mic_install" }, ct);
+    }
+
     public Task NotifyGameModeActiveAsync(bool active, CancellationToken ct = default)
     {
         if (!HasActiveTransport || State != ConnectionState.Connected)
@@ -918,6 +948,27 @@ public sealed class WinStreamSession : IRemoteSession, IWinStreamSessionControl,
                         NoticeRaised?.Invoke(notice);
                     }
                     break;
+
+                case "mic_status":
+                {
+                    var ready = root.TryGetProperty("ready", out var micReadyEl) && micReadyEl.GetBoolean();
+                    var canInstall = root.TryGetProperty("canInstall", out var micCanEl) && micCanEl.GetBoolean();
+                    var dev = root.TryGetProperty("device", out var micDevEl) ? (micDevEl.GetString() ?? string.Empty) : string.Empty;
+                    var msg = root.TryGetProperty("msg", out var micMsgEl) ? (micMsgEl.GetString() ?? string.Empty) : string.Empty;
+                    if (!ready)
+                        IsMicEnabled = false;
+                    MicStatusChanged?.Invoke(ready, canInstall, dev, msg);
+                    break;
+                }
+
+                case "mic_install_done":
+                {
+                    var ok = root.TryGetProperty("ok", out var miOkEl) && miOkEl.GetBoolean();
+                    var dev = root.TryGetProperty("device", out var miDevEl) ? (miDevEl.GetString() ?? string.Empty) : string.Empty;
+                    var msg = root.TryGetProperty("msg", out var miMsgEl) ? (miMsgEl.GetString() ?? string.Empty) : string.Empty;
+                    MicInstallCompleted?.Invoke(ok, dev, msg);
+                    break;
+                }
 
                 case "notice_clear":
                     NoticeCleared?.Invoke();

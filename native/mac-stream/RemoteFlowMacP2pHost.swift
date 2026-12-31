@@ -7,6 +7,7 @@ import CoreGraphics
 import CoreVideo
 import CoreMedia
 import CoreAudio
+import AudioToolbox
 import ImageIO
 import UniformTypeIdentifiers
 import ScreenCaptureKit
@@ -689,6 +690,7 @@ enum MacP2pPacketType: UInt8 {
     case mediaAudioChunk = 0x51
     case inputFastControl = 0x52
     case mediaControl = 0x53
+    case mediaMicAudioChunk = 0x54
 }
 
 final class MacP2pPacketCipher {
@@ -2712,7 +2714,8 @@ final class MacP2pReliableMux {
             case MacP2pPacketType.mediaVideoChunk.rawValue,
                  MacP2pPacketType.mediaAudioChunk.rawValue,
                  MacP2pPacketType.inputFastControl.rawValue,
-                 MacP2pPacketType.mediaControl.rawValue:
+                 MacP2pPacketType.mediaControl.rawValue,
+                 MacP2pPacketType.mediaMicAudioChunk.rawValue:
                 onRawDatagram?(ptype, plain)
             default:
                 break
@@ -4145,6 +4148,7 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
     }()
     private var sleepAssertionID: IOPMAssertionID = 0
     private var hasSleepAssertion = false
+    private let virtualMic = MacVirtualMicSink()
     private let onClosed: ((P2pMacStreamSession) -> Void)?
 
     var liveStatusSummary: String {
@@ -4171,6 +4175,8 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
                 let jsonPayload = plain.subdata(in: 1..<plain.count)
                 // 极速路径：原始加密 UDP 上的鼠标移动 / 滚轮 / IDR 绕过主控制队列与二次 JSON 解析，直接进入 inputQueue（0ms 排队）。
                 self.handleFastRawControl(jsonPayload)
+            } else if ptype == MacP2pPacketType.mediaMicAudioChunk.rawValue {
+                self.virtualMic.enqueueAdpcmPacket(plain)
             }
         }
     }
@@ -4286,6 +4292,7 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
             self.patchQueue.async { [weak self] in self?.patchEncoder.reset() }
             if let s = self.stream { s.stopCapture { _ in }; self.stream = nil }
             self.encoder?.invalidate(); self.encoder = nil
+            self.virtualMic.stop()
             _ = MacAdaptiveDisplayManager.shared.restore(owner: self.adaptiveDisplayOwner)
             self.preferredDisplayID = nil
             self.fileReceiver.disposeAll()
@@ -4589,6 +4596,22 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
             sendCtlJson(["t": "file_done", "id": id, "ok": ok, "name": savedName, "msg": msg])
         case "audio":
             audioEnabled = (obj["on"] as? Bool) ?? true
+        case "mic":
+            let wantOn = (obj["on"] as? Bool) ?? false
+            if wantOn {
+                let (ok, devName, msg) = virtualMic.start()
+                let canInstall = !ok && MacVirtualMicSink.installedVirtualDeviceName() == nil
+                sendCtlJson(["t": "mic_status", "ready": ok, "canInstall": canInstall, "device": devName, "msg": msg])
+            } else {
+                virtualMic.stop()
+            }
+        case "mic_install":
+            MacVirtualMicSink.installBlackHoleDriverAsync { [weak self] ok, devName, msg in
+                self?.queue.async {
+                    guard let self = self, !self.closed else { return }
+                    self.sendCtlJson(["t": "mic_install_done", "ok": ok, "device": devName, "msg": msg])
+                }
+            }
         case "cfg":
             var needRestart = false
             if let q = obj["quality"] as? String, q != currentQuality { currentQuality = q; needRestart = true }
@@ -6849,5 +6872,593 @@ final class MacP2pFileStreamHandler {
         default:
             sendJson(errorResp(id, code: "Unsupported", msg: "不支持的文件操作：\(op)"))
         }
+    }
+}
+
+// MARK: - Virtual Microphone Sink (CoreAudio HALOutput → BlackHole 2ch / Virtual Loopback Driver)
+
+/// 将主控端传来的 48 kHz 单声道 IMA-ADPCM 麦克风音频（491 B/包）实时解码并注入 macOS 虚拟音频回环设备
+/// （优先 BlackHole 2ch，亦兼容 BlackHole 16ch / VB-Cable / Loopback / Soundflower），
+/// 期间自动将系统默认输入设备切换至该虚拟设备，并在关闭麦克风、断开会话或退出代理时自动还原原默认输入设备。
+/// 全程仅写入虚拟设备输出端（不触碰系统默认扬声器），配合 ScreenCaptureKit 的 excludesCurrentProcessAudio=true 实现零回声。
+final class MacVirtualMicSink {
+    private static let frameSamples = 960 // 20ms @ 48 kHz mono
+    private static let micHeaderBytes = 11
+    private static let micPacketBytes = 491
+    private static let ringCapacity = 16384 // ~341ms mono Float32
+    private static let maxBufferedSamples = 4800 // 超过 100ms 丢弃最旧样本，保持低延迟
+    private static let trimTargetSamples = 1920  // 回落至 40ms
+
+    private static let indexTable: [Int] = [
+        -1, -1, -1, -1, 2, 4, 6, 8,
+        -1, -1, -1, -1, 2, 4, 6, 8,
+    ]
+    private static let stepTable: [Int] = [
+        7, 8, 9, 10, 11, 12, 13, 14, 16, 17,
+        19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
+        50, 55, 60, 66, 73, 80, 88, 97, 107, 118,
+        130, 143, 157, 173, 190, 209, 230, 253, 279, 307,
+        337, 371, 408, 449, 494, 544, 598, 658, 724, 796,
+        876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066,
+        2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358,
+        5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899,
+        15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
+    ]
+
+    private static let globalLock = NSLock()
+    private static var globalSavedDefaultInput: AudioDeviceID = 0
+    private static var globalActiveOwners: Int = 0
+    private static var globalInstallingDriver: Bool = false
+
+    static let blackHolePkgUrl = "https://existential.audio/downloads/BlackHole2ch-0.7.1.pkg"
+    static let blackHolePkgSha256 = "57b540f27a3e29c37e310e01bee0fdfab76733087e47f997ef9dccf851400dcf"
+
+    static var isInstallingDriver: Bool {
+        globalLock.lock()
+        let v = globalInstallingDriver
+        globalLock.unlock()
+        return v
+    }
+
+    static func installedVirtualDeviceName() -> String? {
+        findVirtualLoopbackDevice()?.name
+    }
+
+    /// 后台下载官方签名开源驱动 BlackHole 2ch 并执行 SHA-256 完整性校验，随后通过 macOS 原生管理员身份验证安装并重载音频服务。
+    static func installBlackHoleDriverAsync(completion: @escaping (_ ok: Bool, _ deviceName: String, _ message: String) -> Void) {
+        if let existing = installedVirtualDeviceName() {
+            completion(true, existing, "虚拟音频驱动程序“\(existing)”已就绪。")
+            return
+        }
+        globalLock.lock()
+        if globalInstallingDriver {
+            globalLock.unlock()
+            completion(false, "", "正在安装虚拟音频驱动程序，请在远程画面中完成管理员身份验证。")
+            return
+        }
+        globalInstallingDriver = true
+        globalLock.unlock()
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            defer {
+                globalLock.lock()
+                globalInstallingDriver = false
+                globalLock.unlock()
+            }
+
+            let tmpPkg = "/tmp/rf-BlackHole2ch-0.7.1-\(getuid()).pkg"
+            try? FileManager.default.removeItem(atPath: tmpPkg)
+            defer { try? FileManager.default.removeItem(atPath: tmpPkg) }
+
+            let alreadyOnDisk = FileManager.default.fileExists(atPath: "/Library/Audio/Plug-Ins/HAL/BlackHole2ch.driver")
+            let shellCmd: String
+            if alreadyOnDisk {
+                shellCmd = "(/usr/bin/killall coreaudiod 2>/dev/null || /usr/bin/killall -9 coreaudiod 2>/dev/null || true)"
+            } else {
+                // 1. 下载官方签名安装包
+                let curlProc = Process()
+                curlProc.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
+                curlProc.arguments = ["-fsSL", "--connect-timeout", "15", "--max-time", "60", blackHolePkgUrl, "-o", tmpPkg]
+                let curlErrPipe = Pipe()
+                curlProc.standardError = curlErrPipe
+                do {
+                    try curlProc.run()
+                    curlProc.waitUntilExit()
+                } catch {
+                    completion(false, "", "无法启动驱动程序下载：\(error.localizedDescription)")
+                    return
+                }
+                guard curlProc.terminationStatus == 0,
+                      let pkgData = try? Data(contentsOf: URL(fileURLWithPath: tmpPkg)),
+                      !pkgData.isEmpty else {
+                    let errTxt = String(data: curlErrPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    completion(false, "", "无法下载虚拟音频驱动程序（\(errTxt.isEmpty ? "请检查网络连接" : errTxt)）。")
+                    return
+                }
+
+                // 2. 执行 SHA-256 完整性校验
+                let digestHex = SHA256.hash(data: pkgData).map { String(format: "%02x", $0) }.joined()
+                guard digestHex == blackHolePkgSha256 else {
+                    macP2pLog("virtual mic pkg sha256 mismatch: actual=\(digestHex)")
+                    completion(false, "", "驱动程序安装包的 SHA-256 完整性校验未通过，安装已中止。")
+                    return
+                }
+
+                // macOS 14.4+ SIP 禁止 launchctl kickstart system/com.apple.audio.coreaudiod（错误 150），
+                // 改用 killall coreaudiod 由 launchd 自动重新拉起音频服务。
+                shellCmd = "/usr/sbin/installer -pkg '\(tmpPkg)' -target / && (/usr/bin/killall coreaudiod 2>/dev/null || /usr/bin/killall -9 coreaudiod 2>/dev/null || true)"
+            }
+
+            // 3. 弹出 macOS 原生管理员身份验证对话框
+            let appleScript = "do shell script \"\(shellCmd)\" with administrator privileges with prompt \"RemoteFlow 需要安装虚拟音频驱动程序（BlackHole 2ch），以支持远程麦克风重定向。\""
+            let osaProc = Process()
+            osaProc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+            osaProc.arguments = ["-e", appleScript]
+            let osaErrPipe = Pipe()
+            osaProc.standardError = osaErrPipe
+            do {
+                try osaProc.run()
+                osaProc.waitUntilExit()
+            } catch {
+                completion(false, "", "无法请求系统管理员身份验证：\(error.localizedDescription)")
+                return
+            }
+
+            if osaProc.terminationStatus != 0 {
+                let errTxt = String(data: osaErrPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if errTxt.contains("-128") || errTxt.localizedCaseInsensitiveContains("canceled") || errTxt.contains("已取消") {
+                    completion(false, "", "已取消安装虚拟音频驱动程序。")
+                } else {
+                    completion(false, "", "安装虚拟音频驱动程序失败：\(errTxt.isEmpty ? "退出代码 \(osaProc.terminationStatus)" : errTxt)")
+                }
+                return
+            }
+
+            // 4. 等待 coreaudiod 重新加载 HAL 插件
+            var detected: String? = nil
+            for _ in 0..<12 {
+                usleep(500_000)
+                if let name = installedVirtualDeviceName() {
+                    detected = name
+                    break
+                }
+            }
+            let devName = detected ?? "BlackHole 2ch"
+            macP2pLog("virtual mic driver installed: detected=\(detected ?? "pending")")
+            if detected != nil {
+                completion(true, devName, "虚拟音频驱动程序“\(devName)”已安装并就绪，现在可以启用远程麦克风重定向。")
+            } else {
+                completion(true, devName, "虚拟音频驱动程序已安装完成。如“系统设置 → 声音 → 输入”尚未显示该设备，请稍候片刻或重新启动 Mac。")
+            }
+        }
+    }
+
+    private let stateLock = NSLock()
+    private var audioUnit: AudioComponentInstance?
+    private var activeDeviceId: AudioDeviceID = 0
+    private var activeDeviceName: String = ""
+    private var activeOutputChannels: Int = 2
+    private var ownsGlobalInputSwitch: Bool = false
+
+    private let ringLock = NSLock()
+    private var ringBuffer = [Float](repeating: 0, count: MacVirtualMicSink.ringCapacity)
+    private var ringHead: Int = 0
+    private var ringTail: Int = 0
+    private var ringCount: Int = 0
+
+    deinit {
+        stop()
+    }
+
+    static func restoreDefaultInputOnExit() {
+        globalLock.lock()
+        let saved = globalSavedDefaultInput
+        globalSavedDefaultInput = 0
+        globalActiveOwners = 0
+        globalLock.unlock()
+        if saved != 0 {
+            setDefaultInputDevice(saved)
+            macP2pLog("virtual mic restored default input device \(saved) on exit")
+        }
+    }
+
+    func start() -> (ok: Bool, deviceName: String, message: String) {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+
+        if audioUnit != nil {
+            return (true, activeDeviceName, "")
+        }
+
+        guard let found = Self.findVirtualLoopbackDevice() else {
+            return (
+                false,
+                "",
+                "远程 macOS 设备尚未安装虚拟音频驱动程序（BlackHole 2ch）。请单击上方“安装虚拟音频驱动”，或在 Mac 顶部菜单栏选择“安装虚拟音频驱动（BlackHole 2ch）…”。"
+            )
+        }
+
+        // 尽力将虚拟设备标称采样率切到 48 kHz（失败亦无妨，CoreAudio AUHAL 会自动重采样）。
+        Self.trySetNominalSampleRate(found.id, rate: 48000.0)
+
+        var desc = AudioComponentDescription(
+            componentType: kAudioUnitType_Output,
+            componentSubType: kAudioUnitSubType_HALOutput,
+            componentManufacturer: kAudioUnitManufacturer_Apple,
+            componentFlags: 0,
+            componentFlagsMask: 0
+        )
+        guard let comp = AudioComponentFindNext(nil, &desc) else {
+            return (false, "", "无法初始化 macOS HALOutput 音频组件。")
+        }
+        var unitOpt: AudioComponentInstance?
+        guard AudioComponentInstanceNew(comp, &unitOpt) == noErr, let au = unitOpt else {
+            return (false, "", "无法创建虚拟音频输出实例。")
+        }
+
+        var devId = found.id
+        var st = AudioUnitSetProperty(
+            au,
+            kAudioOutputUnitProperty_CurrentDevice,
+            kAudioUnitScope_Global,
+            0,
+            &devId,
+            UInt32(MemoryLayout<AudioDeviceID>.size)
+        )
+        if st != noErr {
+            AudioComponentInstanceDispose(au)
+            return (false, "", "无法绑定虚拟音频设备“\(found.name)”（状态代码 \(st)）。")
+        }
+
+        let chCount = found.outputChannels >= 2 ? 2 : 1
+        var asbd = AudioStreamBasicDescription(
+            mSampleRate: 48000.0,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+            mBytesPerPacket: UInt32(chCount * MemoryLayout<Float>.size),
+            mFramesPerPacket: 1,
+            mBytesPerFrame: UInt32(chCount * MemoryLayout<Float>.size),
+            mChannelsPerFrame: UInt32(chCount),
+            mBitsPerChannel: 32,
+            mReserved: 0
+        )
+        st = AudioUnitSetProperty(
+            au,
+            kAudioUnitProperty_StreamFormat,
+            kAudioUnitScope_Input,
+            0,
+            &asbd,
+            UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        )
+        if st != noErr {
+            AudioComponentInstanceDispose(au)
+            return (false, "", "无法配置虚拟音频流格式（状态代码 \(st)）。")
+        }
+
+        activeOutputChannels = chCount
+        resetRing()
+
+        var cb = AURenderCallbackStruct(
+            inputProc: Self.renderCallback,
+            inputProcRefCon: Unmanaged.passUnretained(self).toOpaque()
+        )
+        st = AudioUnitSetProperty(
+            au,
+            kAudioUnitProperty_SetRenderCallback,
+            kAudioUnitScope_Input,
+            0,
+            &cb,
+            UInt32(MemoryLayout<AURenderCallbackStruct>.size)
+        )
+        if st != noErr {
+            AudioComponentInstanceDispose(au)
+            return (false, "", "无法注册虚拟音频渲染回调（状态代码 \(st)）。")
+        }
+
+        st = AudioUnitInitialize(au)
+        if st != noErr {
+            AudioComponentInstanceDispose(au)
+            return (false, "", "无法初始化虚拟音频输出组件（状态代码 \(st)）。")
+        }
+
+        st = AudioOutputUnitStart(au)
+        if st != noErr {
+            AudioUnitUninitialize(au)
+            AudioComponentInstanceDispose(au)
+            return (false, "", "无法启动虚拟音频输出（状态代码 \(st)）。")
+        }
+
+        audioUnit = au
+        activeDeviceId = found.id
+        activeDeviceName = found.name
+        acquireGlobalDefaultInputSwitch(to: found.id)
+        ownsGlobalInputSwitch = true
+        macP2pLog("virtual mic started: device=\(found.name) id=\(found.id) ch=\(chCount)")
+        return (true, found.name, "")
+    }
+
+    func stop() {
+        stateLock.lock()
+        let au = audioUnit
+        audioUnit = nil
+        let devName = activeDeviceName
+        activeDeviceId = 0
+        activeDeviceName = ""
+        let shouldRestore = ownsGlobalInputSwitch
+        ownsGlobalInputSwitch = false
+        stateLock.unlock()
+
+        if let unit = au {
+            AudioOutputUnitStop(unit)
+            AudioUnitUninitialize(unit)
+            AudioComponentInstanceDispose(unit)
+        }
+        resetRing()
+        if shouldRestore {
+            releaseGlobalDefaultInputSwitch()
+            macP2pLog("virtual mic stopped: device=\(devName)")
+        }
+    }
+
+    func enqueueAdpcmPacket(_ packet: Data) {
+        guard packet.count >= Self.micPacketBytes, packet.first == MacP2pPacketType.mediaMicAudioChunk.rawValue else {
+            return
+        }
+        var decoded = [Float](repeating: 0, count: Self.frameSamples)
+        packet.withUnsafeBytes { rawBuf in
+            guard let ptr = rawBuf.bindMemory(to: UInt8.self).baseAddress else { return }
+            let lo = UInt16(ptr[8])
+            let hi = UInt16(ptr[9]) << 8
+            var pred = Int(Int16(bitPattern: lo | hi))
+            var idx = max(0, min(88, Int(ptr[10])))
+            decoded[0] = Float(pred) / 32768.0
+
+            var outPos = 1
+            for b in Self.micHeaderBytes..<Self.micPacketBytes where outPos < Self.frameSamples {
+                let packed = Int(ptr[b])
+                decoded[outPos] = Float(Self.decodeSample(packed & 0x0F, pred: &pred, idx: &idx)) / 32768.0
+                outPos += 1
+                if outPos < Self.frameSamples {
+                    decoded[outPos] = Float(Self.decodeSample((packed >> 4) & 0x0F, pred: &pred, idx: &idx)) / 32768.0
+                    outPos += 1
+                }
+            }
+        }
+
+        ringLock.lock()
+        // 堆积超过 100ms 时丢弃最旧样本，保持实时对话低延迟
+        if ringCount + Self.frameSamples > Self.maxBufferedSamples {
+            let target = max(0, Self.trimTargetSamples - Self.frameSamples)
+            let drop = max(0, ringCount - target)
+            if drop > 0 {
+                ringHead = (ringHead + drop) % Self.ringCapacity
+                ringCount -= drop
+            }
+        }
+        for i in 0..<Self.frameSamples {
+            if ringCount < Self.ringCapacity {
+                ringBuffer[ringTail] = decoded[i]
+                ringTail = (ringTail + 1) % Self.ringCapacity
+                ringCount += 1
+            } else {
+                ringHead = (ringHead + 1) % Self.ringCapacity
+                ringBuffer[ringTail] = decoded[i]
+                ringTail = (ringTail + 1) % Self.ringCapacity
+            }
+        }
+        ringLock.unlock()
+    }
+
+    private func resetRing() {
+        ringLock.lock()
+        ringHead = 0
+        ringTail = 0
+        ringCount = 0
+        ringLock.unlock()
+    }
+
+    private func fillRenderBuffer(frameCount: Int, ioData: UnsafeMutablePointer<AudioBufferList>) {
+        let abl = UnsafeMutableAudioBufferListPointer(ioData)
+        guard !abl.isEmpty, frameCount > 0 else { return }
+
+        ringLock.lock()
+        if abl.count == 1, let mData = abl[0].mData {
+            let ch = max(1, activeOutputChannels)
+            let outPtr = mData.assumingMemoryBound(to: Float.self)
+            for i in 0..<frameCount {
+                let sample: Float
+                if ringCount > 0 {
+                    sample = ringBuffer[ringHead]
+                    ringHead = (ringHead + 1) % Self.ringCapacity
+                    ringCount -= 1
+                } else {
+                    sample = 0.0
+                }
+                let base = i * ch
+                for c in 0..<ch {
+                    outPtr[base + c] = sample
+                }
+            }
+        } else {
+            // 防御性兼容非交错布局
+            for i in 0..<frameCount {
+                let sample: Float
+                if ringCount > 0 {
+                    sample = ringBuffer[ringHead]
+                    ringHead = (ringHead + 1) % Self.ringCapacity
+                    ringCount -= 1
+                } else {
+                    sample = 0.0
+                }
+                for buf in abl {
+                    if let mData = buf.mData {
+                        mData.assumingMemoryBound(to: Float.self)[i] = sample
+                    }
+                }
+            }
+        }
+        ringLock.unlock()
+    }
+
+    private static let renderCallback: AURenderCallback = { (inRefCon, _, _, _, inNumberFrames, ioData) -> OSStatus in
+        guard let ioData = ioData else { return noErr }
+        let sink = Unmanaged<MacVirtualMicSink>.fromOpaque(inRefCon).takeUnretainedValue()
+        sink.fillRenderBuffer(frameCount: Int(inNumberFrames), ioData: ioData)
+        return noErr
+    }
+
+    private static func decodeSample(_ nibble: Int, pred: inout Int, idx: inout Int) -> Int {
+        let step = stepTable[idx]
+        var delta = step >> 3
+        if (nibble & 4) != 0 { delta += step }
+        if (nibble & 2) != 0 { delta += step >> 1 }
+        if (nibble & 1) != 0 { delta += step >> 2 }
+
+        pred += (nibble & 8) != 0 ? -delta : delta
+        if pred > 32767 { pred = 32767 } else if pred < -32768 { pred = -32768 }
+
+        idx += indexTable[nibble & 0x0F]
+        if idx < 0 { idx = 0 } else if idx > 88 { idx = 88 }
+        return pred
+    }
+
+    private func acquireGlobalDefaultInputSwitch(to virtualDevId: AudioDeviceID) {
+        Self.globalLock.lock()
+        if Self.globalActiveOwners == 0 {
+            let cur = Self.getDefaultInputDevice()
+            if cur != 0 && cur != virtualDevId {
+                Self.globalSavedDefaultInput = cur
+            }
+        }
+        Self.globalActiveOwners += 1
+        Self.globalLock.unlock()
+        Self.setDefaultInputDevice(virtualDevId)
+    }
+
+    private func releaseGlobalDefaultInputSwitch() {
+        Self.globalLock.lock()
+        Self.globalActiveOwners = max(0, Self.globalActiveOwners - 1)
+        var toRestore: AudioDeviceID = 0
+        if Self.globalActiveOwners == 0 && Self.globalSavedDefaultInput != 0 {
+            toRestore = Self.globalSavedDefaultInput
+            Self.globalSavedDefaultInput = 0
+        }
+        Self.globalLock.unlock()
+        if toRestore != 0 {
+            Self.setDefaultInputDevice(toRestore)
+        }
+    }
+
+    private static func findVirtualLoopbackDevice() -> (id: AudioDeviceID, name: String, outputChannels: Int)? {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size) == noErr,
+              size > 0 else { return nil }
+        let count = Int(size) / MemoryLayout<AudioDeviceID>.size
+        var devices = [AudioDeviceID](repeating: 0, count: count)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &devices) == noErr else {
+            return nil
+        }
+
+        let patterns: [(String, Int)] = [
+            ("blackhole 2ch", 100),
+            ("blackhole", 90),
+            ("vb-cable", 80),
+            ("vbcable", 75),
+            ("loopback", 70),
+            ("soundflower", 60),
+        ]
+
+        var best: (id: AudioDeviceID, name: String, outCh: Int, score: Int)?
+        for dev in devices {
+            guard let name = getDeviceName(dev) else { continue }
+            let lower = name.lowercased()
+            var matchedScore = 0
+            for (pat, score) in patterns {
+                if lower.contains(pat) {
+                    matchedScore = score
+                    break
+                }
+            }
+            guard matchedScore > 0 else { continue }
+            let outCh = channelCount(dev, scope: kAudioDevicePropertyScopeOutput)
+            let inCh = channelCount(dev, scope: kAudioDevicePropertyScopeInput)
+            guard outCh >= 1 && inCh >= 1 else { continue }
+            if best == nil || matchedScore > best!.score {
+                best = (dev, name, outCh, matchedScore)
+            }
+        }
+        if let b = best {
+            return (b.id, b.name, b.outCh)
+        }
+        return nil
+    }
+
+    private static func getDeviceName(_ deviceId: AudioDeviceID) -> String? {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDeviceNameCFString,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var cfName: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        let st = AudioObjectGetPropertyData(deviceId, &addr, 0, nil, &size, &cfName)
+        guard st == noErr, let unm = cfName else { return nil }
+        return unm.takeRetainedValue() as String
+    }
+
+    private static func channelCount(_ deviceId: AudioDeviceID, scope: AudioObjectPropertyScope) -> Int {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyStreamConfiguration,
+            mScope: scope,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(deviceId, &addr, 0, nil, &size) == noErr, size > 0 else { return 0 }
+        let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: MemoryLayout<AudioBufferList>.alignment)
+        defer { raw.deallocate() }
+        guard AudioObjectGetPropertyData(deviceId, &addr, 0, nil, &size, raw) == noErr else { return 0 }
+        let listPtr = raw.assumingMemoryBound(to: AudioBufferList.self)
+        let buffers = UnsafeMutableAudioBufferListPointer(listPtr)
+        var total = 0
+        for buf in buffers { total += Int(buf.mNumberChannels) }
+        return total
+    }
+
+    private static func trySetNominalSampleRate(_ deviceId: AudioDeviceID, rate: Float64) {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyNominalSampleRate,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var r = rate
+        _ = AudioObjectSetPropertyData(deviceId, &addr, 0, nil, UInt32(MemoryLayout<Float64>.size), &r)
+    }
+
+    private static func getDefaultInputDevice() -> AudioDeviceID {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var devId: AudioDeviceID = 0
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        let st = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &devId)
+        return st == noErr ? devId : 0
+    }
+
+    private static func setDefaultInputDevice(_ devId: AudioDeviceID) {
+        guard devId != 0 else { return }
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var id = devId
+        _ = AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, UInt32(MemoryLayout<AudioDeviceID>.size), &id)
     }
 }

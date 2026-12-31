@@ -375,8 +375,8 @@ public sealed class SshMacStreamDeployer(
               <key>CFBundleDisplayName</key><string>RemoteFlowAgent</string>
               <key>CFBundleExecutable</key><string>RemoteFlowAgent</string>
               <key>CFBundleIconFile</key><string>AppIcon.icns</string>
-              <key>CFBundleVersion</key><string>0.2.4</string>
-              <key>CFBundleShortVersionString</key><string>0.2.4</string>
+              <key>CFBundleVersion</key><string>0.2.8</string>
+              <key>CFBundleShortVersionString</key><string>0.2.8</string>
               <key>CFBundlePackageType</key><string>APPL</string>
               <key>LSMinimumSystemVersion</key><string>13.0</string>
               <key>LSUIElement</key><true/>
@@ -412,7 +412,7 @@ public sealed class SshMacStreamDeployer(
               TMP_BIN="$BASE_DIR/RemoteFlowAgent.tmp"
               swiftc -O "$SRC_FILE" "$P2P_SRC_FILE" -o "$TMP_BIN" \
                 -framework Foundation -framework Accelerate -framework AppKit -framework ApplicationServices -framework CoreGraphics \
-                -framework CoreMedia -framework CoreAudio -framework VideoToolbox -framework ScreenCaptureKit \
+                -framework CoreMedia -framework CoreAudio -framework AudioToolbox -framework VideoToolbox -framework ScreenCaptureKit \
                 -framework ImageIO -framework UniformTypeIdentifiers \
                 -framework Network -framework Security -framework IOKit
               mv -f "$TMP_BIN" "$BIN_PATH"
@@ -776,6 +776,37 @@ public sealed class SshMacStreamDeployer(
               echo "  • 对等直连 (P2P)：已保留现有配置，正在自动连接协调服务。"
             else
               echo "  • 对等直连 (P2P)：未配置。请单击顶部菜单栏 RemoteFlow 图标，然后选择“登录 AppsCloud…”。"
+            fi
+
+            # 检测虚拟麦克风驱动（BlackHole 2ch 等）；交互式安装时自动引导提权安装，静默自更新跳过。
+            HAS_VMIC=0
+            for d in /Library/Audio/Plug-Ins/HAL/*; do
+              case "$(basename "$d" 2>/dev/null | tr '[:upper:]' '[:lower:]')" in
+                *blackhole*|*vb-cable*|*vbcable*|*loopback*|*soundflower*) HAS_VMIC=1; break ;;
+              esac
+            done
+            if [ "$HAS_VMIC" = "1" ]; then
+              echo "  • 虚拟音频驱动：已安装（支持远程麦克风重定向）"
+            elif [ "$NON_INTERACTIVE" = "0" ]; then
+              echo ""
+              echo "正在准备虚拟音频驱动程序（BlackHole 2ch），以支持远程麦克风重定向…"
+              BH_PKG="/tmp/rf-BlackHole2ch-0.7.1.pkg"
+              BH_SHA="57b540f27a3e29c37e310e01bee0fdfab76733087e47f997ef9dccf851400dcf"
+              rm -f "$BH_PKG"
+              if curl -fsSL --connect-timeout 15 --max-time 60 "https://existential.audio/downloads/BlackHole2ch-0.7.1.pkg" -o "$BH_PKG" 2>/dev/null \
+                 && [ "$(shasum -a 256 "$BH_PKG" 2>/dev/null | awk '{print $1}')" = "$BH_SHA" ]; then
+                echo "请在弹出的系统窗口中完成管理员身份验证（如暂不需要远程麦克风，可单击“取消”跳过）…"
+                if osascript -e 'do shell script "/usr/sbin/installer -pkg '\''/tmp/rf-BlackHole2ch-0.7.1.pkg'\'' -target / && (/usr/bin/killall coreaudiod 2>/dev/null || /usr/bin/killall -9 coreaudiod 2>/dev/null || true)" with administrator privileges with prompt "RemoteFlow 需要安装虚拟音频驱动程序（BlackHole 2ch），以支持远程麦克风重定向。"' >/dev/null 2>&1; then
+                  echo "  • 虚拟音频驱动：已安装 BlackHole 2ch"
+                else
+                  echo "  • 虚拟音频驱动：已跳过（可随时单击顶部菜单栏 RemoteFlow 图标 →“安装虚拟音频驱动（BlackHole 2ch）…”进行安装）"
+                fi
+              else
+                echo "  • 虚拟音频驱动：未能完成下载，已跳过（可随时单击顶部菜单栏 RemoteFlow 图标 →“安装虚拟音频驱动（BlackHole 2ch）…”重试）"
+              fi
+              rm -f "$BH_PKG"
+            else
+              echo "  • 虚拟音频驱动：未安装（可单击顶部菜单栏 RemoteFlow 图标 →“安装虚拟音频驱动（BlackHole 2ch）…”进行安装）"
             fi
             echo ""
             echo "后续更新可在 Mac 顶部菜单栏选择 RemoteFlow 图标 →“检查更新…”。"

@@ -50,6 +50,9 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
     private readonly Border _updateBanner;
     private readonly TextBlock _updateText;
     private readonly Button _updateNowBtn;
+    private readonly Border _micDriverBanner;
+    private readonly TextBlock _micDriverText;
+    private readonly DispatcherTimer _micHandshakeTimer;
     private readonly Border _toastPill;
     private readonly TextBlock _toastText;
     private readonly DispatcherTimer _toastTimer;
@@ -59,6 +62,7 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
     private readonly SemaphoreSlim _clipFileSendGate = new(1, 1);
     private CancellationTokenSource? _clipFileSendCts;
     private readonly WaveOutAudioPlayer _audioPlayer = new();
+    private readonly WaveInMicCapturer _micCapturer = new();
     private readonly short[] _audioDecodePcm = new short[WinStreamAudioCodec.FrameInterleavedShorts];
     private readonly TaskCompletionSource<(bool SupportsHevc, int ViewportW, int ViewportH)> _playerReadyTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -69,6 +73,8 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
     private bool _holdsSharedEnvironment;
     private bool _disposed;
     private bool _updatingAgent;
+    private bool _installingMicDriver;
+    private bool _micInstallPromptOpen;
     private bool _decoderHardware = true;
     private bool _activeHevc;
     private string _transportMode = "TCP";
@@ -281,19 +287,26 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
         _updateBanner.SetResourceReference(Border.BorderBrushProperty, "Brand.Default");
         dismissUpdateBtn.Click += (_, _) => _updateBanner.Visibility = Visibility.Collapsed;
 
+        // ── 远程安装虚拟音频驱动程序期间的高辨识度顶部进度条（非阻断，便于用户在远程画面完成管理员身份验证） ──
+        _micDriverBanner = RemoteMicUxHelper.CreateInstallingBanner(out _micDriverText);
+        _micHandshakeTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4.0) };
+        _micHandshakeTimer.Tick += (_, _) => OnMicHandshakeTimeout();
+
         _toastText = new TextBlock
         {
             FontSize = 12,
             Foreground = Brushes.White,
+            TextWrapping = TextWrapping.Wrap,
+            MaxWidth = 680,
             VerticalAlignment = VerticalAlignment.Center,
         };
         _toastPill = new Border
         {
-            Background = new SolidColorBrush(Color.FromArgb(215, 24, 27, 34)),
+            Background = new SolidColorBrush(Color.FromArgb(220, 24, 27, 34)),
             BorderBrush = new SolidColorBrush(Color.FromArgb(90, 255, 255, 255)),
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(16),
-            Padding = new Thickness(14, 6, 14, 6),
+            CornerRadius = new CornerRadius(14),
+            Padding = new Thickness(16, 7, 16, 7),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Top,
             Margin = new Thickness(0, 14, 0, 0),
@@ -321,8 +334,10 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
         var dock = new DockPanel();
         DockPanel.SetDock(_permBanner, Dock.Top);
         DockPanel.SetDock(_updateBanner, Dock.Top);
+        DockPanel.SetDock(_micDriverBanner, Dock.Top);
         dock.Children.Add(_permBanner);
         dock.Children.Add(_updateBanner);
+        dock.Children.Add(_micDriverBanner);
         dock.Children.Add(videoArea);
 
         Content = dock;
@@ -343,6 +358,8 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
         _session.ClipboardFilesReceived += OnClipboardFilesReceived;
         _session.FileTransferNoticeReceived += OnFileTransferNoticeReceived;
         _session.AudioPacketReceived += OnAudioPacketReceived;
+        _session.MicStatusChanged += OnMicStatusChanged;
+        _session.MicInstallCompleted += OnMicInstallCompleted;
         _session.CursorShapeReceived += OnCursorShapeReceived;
         _session.TransportUpdated += OnTransportUpdated;
         _session.VideoSizeUpdated += OnVideoSizeUpdated;
@@ -360,6 +377,7 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
         _viewModel.MacRestartAgentRequested += OnMacRestartAgentRequested;
         _viewModel.MacOpenStandardVncRequested += OnMacOpenStandardVncRequested;
         _viewModel.StreamAudioMuteChanged += OnStreamAudioMuteChanged;
+        _viewModel.StreamMicEnabledChanged += OnStreamMicEnabledChanged;
         _viewModel.StreamRefreshRatePersisted += OnMacRefreshRateChangedToast;
         _viewModel.StreamSingleLayerPersisted += OnMacSingleLayerChangedToast;
         _viewModel.StreamAdaptResolutionPersisted += OnMacAdaptResolutionChangedToast;
@@ -990,12 +1008,13 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
         Dispatcher.BeginInvoke(() => PostToWeb(new { type = "cursor", b64, hx, hy }));
     }
 
-    private void ShowToast(string message)
+    private void ShowToast(string message, double durationSeconds = 2.5)
     {
         if (_disposed) return;
         _toastText.Text = message;
         _toastPill.Visibility = Visibility.Visible;
         _toastTimer.Stop();
+        _toastTimer.Interval = TimeSpan.FromSeconds(durationSeconds);
         _toastTimer.Start();
     }
 
@@ -1101,6 +1120,155 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
     }
 
     private void OnStreamAudioMuteChanged(bool muted) => _audioPlayer.SetMuted(muted);
+
+    private void OnStreamMicEnabledChanged(bool enabled)
+    {
+        if (_disposed) return;
+        if (!enabled)
+        {
+            var wasActive = _viewModel.IsStreamMicEnabled;
+            _micHandshakeTimer.Stop();
+            _micCapturer.Stop();
+            _ = _session.SetMicEnabledAsync(false);
+            _viewModel.SetStreamMicPhase(SessionTabViewModel.StreamMicPhase.Off);
+            if (wasActive)
+                ShowToast("已关闭本地麦克风重定向。");
+            return;
+        }
+
+        if (_installingMicDriver)
+        {
+            ShowToast("正在安装虚拟音频驱动程序，请在远程画面中完成管理员身份验证。", durationSeconds: 5.0);
+            return;
+        }
+
+        if (_session.State != ConnectionState.Connected)
+        {
+            _viewModel.SetStreamMicPhase(SessionTabViewModel.StreamMicPhase.Off);
+            ShowToast("当前会话未连接，无法启用麦克风重定向。");
+            return;
+        }
+
+        var (ok, err) = _micCapturer.Start(pkt => _ = _session.SendMicAudioPacketAsync(pkt));
+        if (!ok)
+        {
+            _viewModel.SetStreamMicPhase(SessionTabViewModel.StreamMicPhase.Off);
+            _ = _dialogs.ShowMessageAsync(
+                RemoteMicUxHelper.LocalMicErrorTitle,
+                err ?? "无法访问本地默认音频输入设备。",
+                DialogKind.Warning);
+            return;
+        }
+
+        _viewModel.SetStreamMicPhase(SessionTabViewModel.StreamMicPhase.Connecting);
+        _micHandshakeTimer.Stop();
+        _micHandshakeTimer.Start();
+        _ = _session.SetMicEnabledAsync(true);
+    }
+
+    private void OnMicHandshakeTimeout()
+    {
+        _micHandshakeTimer.Stop();
+        if (_disposed || _viewModel.MicPhase != SessionTabViewModel.StreamMicPhase.Connecting) return;
+        _micCapturer.Stop();
+        _ = _session.SetMicEnabledAsync(false);
+        _viewModel.SetStreamMicPhase(SessionTabViewModel.StreamMicPhase.Off);
+        _ = _dialogs.ShowMessageAsync(
+            RemoteMicUxHelper.MicUnsupportedTitle,
+            RemoteMicUxHelper.BuildLegacyRemoteMessage(isMac: true),
+            DialogKind.Warning);
+    }
+
+    private void OnMicStatusChanged(bool ready, bool canInstall, string deviceName, string message)
+    {
+        if (_disposed) return;
+        Dispatcher.BeginInvoke(() => _ = HandleMicStatusChangedAsync(ready, canInstall, deviceName, message));
+    }
+
+    private async Task HandleMicStatusChangedAsync(bool ready, bool canInstall, string deviceName, string message)
+    {
+        if (_disposed) return;
+        _micHandshakeTimer.Stop();
+        if (ready)
+        {
+            _micDriverBanner.Visibility = Visibility.Collapsed;
+            _viewModel.SetStreamMicPhase(SessionTabViewModel.StreamMicPhase.Active);
+            var devLabel = string.IsNullOrWhiteSpace(deviceName) ? "虚拟音频输入设备" : deviceName;
+            ShowToast($"麦克风重定向已启用，远程默认音频输入设备已切换为“{devLabel}”。", durationSeconds: 3.5);
+            return;
+        }
+
+        _micCapturer.Stop();
+        _viewModel.SetStreamMicPhase(SessionTabViewModel.StreamMicPhase.Off);
+        if (canInstall)
+        {
+            if (_micInstallPromptOpen || _installingMicDriver) return;
+            _micInstallPromptOpen = true;
+            try
+            {
+                var confirmed = await _dialogs.ConfirmAsync(
+                    RemoteMicUxHelper.InstallDialogTitle,
+                    RemoteMicUxHelper.BuildInstallPromptMessage(isMac: true),
+                    RemoteMicUxHelper.InstallConfirmButtonText);
+                if (confirmed && !_disposed)
+                    TriggerInstallVirtualMicDriver();
+            }
+            finally
+            {
+                _micInstallPromptOpen = false;
+            }
+        }
+        else if (!string.IsNullOrWhiteSpace(message))
+        {
+            await _dialogs.ShowMessageAsync(
+                RemoteMicUxHelper.MicUnsupportedTitle,
+                message,
+                DialogKind.Warning);
+        }
+    }
+
+    private void TriggerInstallVirtualMicDriver()
+    {
+        if (_disposed || _installingMicDriver || _session.State != ConnectionState.Connected) return;
+        _installingMicDriver = true;
+        _viewModel.SetStreamMicPhase(SessionTabViewModel.StreamMicPhase.InstallingDriver);
+        _micDriverText.Text = RemoteMicUxHelper.BuildInstallingBannerText(isMac: true);
+        _micDriverBanner.Visibility = Visibility.Visible;
+        _ = _session.RequestInstallVirtualMicAsync();
+    }
+
+    private void OnMicInstallCompleted(bool ok, string deviceName, string message)
+    {
+        if (_disposed) return;
+        Dispatcher.BeginInvoke(() => _ = HandleMicInstallCompletedAsync(ok, deviceName, message));
+    }
+
+    private async Task HandleMicInstallCompletedAsync(bool ok, string deviceName, string message)
+    {
+        if (_disposed) return;
+        _installingMicDriver = false;
+        _micDriverBanner.Visibility = Visibility.Collapsed;
+        _viewModel.SetStreamMicPhase(SessionTabViewModel.StreamMicPhase.Off);
+        if (ok)
+        {
+            var devLabel = string.IsNullOrWhiteSpace(deviceName) ? "BlackHole 2ch" : deviceName;
+            ShowToast($"虚拟音频驱动程序“{devLabel}”已安装，正在启用麦克风重定向…", durationSeconds: 3.5);
+            OnStreamMicEnabledChanged(true);
+            return;
+        }
+
+        if (RemoteMicUxHelper.IsUserCanceledMessage(message))
+        {
+            ShowToast("已取消安装虚拟音频驱动程序。");
+            return;
+        }
+
+        var kind = RemoteMicUxHelper.IsRebootRequiredMessage(message) ? DialogKind.Info : DialogKind.Warning;
+        await _dialogs.ShowMessageAsync(
+            RemoteMicUxHelper.DriverInstallResultTitle,
+            string.IsNullOrWhiteSpace(message) ? "虚拟音频驱动程序安装未完成。" : message,
+            kind);
+    }
 
     private void OnMacRefreshRateChangedToast(ConnectionProfile _, int fps)
     {
@@ -1237,9 +1405,11 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
         if (_disposed) return;
         _disposed = true;
         _toastTimer.Stop();
+        _micHandshakeTimer.Stop();
         _clipboardTimer.Stop();
         SettingsPageViewModel.SettingsSaved -= OnGlobalSettingsSaved;
         _audioPlayer.Dispose();
+        _micCapturer.Dispose();
         DetachHostWindowHooks();
         _keyboardHook.HardwareKeySampled -= OnHardwareKeySampled;
         _keyboardHook.ToolbarRevealRequested -= OnHardwareToolbarRevealRequested;
@@ -1259,6 +1429,8 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
         _session.ClipboardFilesReceived -= OnClipboardFilesReceived;
         _session.FileTransferNoticeReceived -= OnFileTransferNoticeReceived;
         _session.AudioPacketReceived -= OnAudioPacketReceived;
+        _session.MicStatusChanged -= OnMicStatusChanged;
+        _session.MicInstallCompleted -= OnMicInstallCompleted;
         _session.CursorShapeReceived -= OnCursorShapeReceived;
         _session.TransportUpdated -= OnTransportUpdated;
         _session.VideoSizeUpdated -= OnVideoSizeUpdated;
@@ -1272,6 +1444,7 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
         _viewModel.MacRestartAgentRequested -= OnMacRestartAgentRequested;
         _viewModel.MacOpenStandardVncRequested -= OnMacOpenStandardVncRequested;
         _viewModel.StreamAudioMuteChanged -= OnStreamAudioMuteChanged;
+        _viewModel.StreamMicEnabledChanged -= OnStreamMicEnabledChanged;
         _viewModel.StreamRefreshRatePersisted -= OnMacRefreshRateChangedToast;
         _viewModel.StreamSingleLayerPersisted -= OnMacSingleLayerChangedToast;
         _viewModel.StreamAdaptResolutionPersisted -= OnMacAdaptResolutionChangedToast;

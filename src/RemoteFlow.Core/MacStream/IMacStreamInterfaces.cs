@@ -21,6 +21,9 @@ public interface IMacStreamSessionControl
     Task RequestKeyframeAsync(bool force = false) => Task.CompletedTask;
     bool IsAudioMuted => false;
     Task SetAudioMutedAsync(bool muted, CancellationToken ct = default) => Task.CompletedTask;
+    bool IsMicEnabled => false;
+    Task SetMicEnabledAsync(bool enabled, CancellationToken ct = default) => Task.CompletedTask;
+    Task SendMicAudioPacketAsync(ReadOnlyMemory<byte> packet, CancellationToken ct = default) => Task.CompletedTask;
     int TargetFps => 0;
     bool SingleLayerHighRefresh => false;
     bool AdaptResolution => true;

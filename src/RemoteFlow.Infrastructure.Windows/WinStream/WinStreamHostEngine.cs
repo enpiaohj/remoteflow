@@ -44,6 +44,7 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
         private readonly Action<string>? _onHostNotice;
         private readonly ILogger _logger;
         private readonly Win32InputInjector _injector = new();
+        private readonly WasapiVirtualMicSink _virtualMic;
         private readonly WinStreamHostFileReceiver _fileReceiver = new();
         private readonly RemoteFlow.Core.Sessions.ClipboardFileBatchReceiver _clipFileReceiver =
             new(WinStreamHostClipboard.ResolveClipboardStagingRoot());
@@ -136,6 +137,7 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
             _sendRawAsync = sendRawAsync;
             _onHostNotice = onHostNotice;
             _logger = logger;
+            _virtualMic = new WasapiVirtualMicSink(logger);
 
             _injector.UipiBlocked += () =>
             {
@@ -333,6 +335,12 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
                             _monitorLeft, _monitorTop, _monitorWidth, _monitorHeight);
                     }
                 }
+                return;
+            }
+
+            if (packetType == (byte)P2pPacketType.MediaMicAudioChunk)
+            {
+                _virtualMic.EnqueueAdpcmPacket(datagram.Span);
                 return;
             }
 
@@ -831,6 +839,43 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
                         {
                             _audioEnabled = onProp.ValueKind != JsonValueKind.False;
                         }
+                        break;
+
+                    case "mic":
+                        if (root.TryGetProperty("on", out var micOnProp) && micOnProp.ValueKind == JsonValueKind.True)
+                        {
+                            var (micOk, micDev, micMsg) = _virtualMic.Start();
+                            var canInstall = !micOk && WasapiVirtualMicSink.FindInstalledVirtualMicName() is null;
+                            _ = SendControlJsonAsync(new
+                            {
+                                t = "mic_status",
+                                ready = micOk,
+                                canInstall,
+                                device = micDev,
+                                msg = micMsg,
+                            });
+                        }
+                        else
+                        {
+                            _virtualMic.Stop();
+                        }
+                        break;
+
+                    case "mic_install":
+                        _ = Task.Run(async () =>
+                        {
+                            var (ok, devName, msg) = await WasapiVirtualMicSink.InstallVbCableDriverAsync(_logger).ConfigureAwait(false);
+                            if (!_disposed)
+                            {
+                                await SendControlJsonAsync(new
+                                {
+                                    t = "mic_install_done",
+                                    ok,
+                                    device = devName,
+                                    msg,
+                                }).ConfigureAwait(false);
+                            }
+                        });
                         break;
 
                     case "game_mode":
@@ -2558,6 +2603,7 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
             _fileReceiver.Dispose();
             _clipFileReceiver.Dispose();
             _fileWriteLock.Dispose();
+            _virtualMic.Dispose();
             _injector.ReleaseAllInputs();
             _cts.Dispose();
         }

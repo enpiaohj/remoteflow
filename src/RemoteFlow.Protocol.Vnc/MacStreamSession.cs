@@ -36,6 +36,7 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl,
     private const byte TypePing = 0x06;
     private const byte TypePong = 0x07;
     private const byte TypeAudioFrame = 0x08;
+    private const byte TypeMicAudioFrame = 0x09;
 
     private readonly SessionRequest _request;
     private readonly IMacStreamSecretStore? _secretStore;
@@ -127,6 +128,11 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl,
     /// <summary>远端 Mac 桌面实时音频包（0x51 48kHz 立体声 IMA-ADPCM 20ms 帧）。</summary>
     public event Action<ReadOnlyMemory<byte>>? AudioPacketReceived;
     public bool IsAudioMuted { get; private set; }
+    public bool IsMicEnabled { get; private set; }
+    /// <summary>远端 Mac 虚拟麦克风状态回执（ready, canInstall, deviceName, message）。</summary>
+    public event Action<bool, bool, string, string>? MicStatusChanged;
+    /// <summary>远端 Mac 一键安装虚拟麦克风驱动完成回执（ok, deviceName, message）。</summary>
+    public event Action<bool, string, string>? MicInstallCompleted;
     public event Action<string, int, int>? CursorShapeReceived;
     public event Action<string, string>? TransportUpdated;
     public event Action<int, int>? VideoSizeUpdated;
@@ -761,6 +767,15 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl,
         return WritePacketSafeAsync(TypeClientControl, NowMicros(), bytes);
     }
 
+    /// <summary>请求远端 Mac 轻代理触发提权安装开源虚拟麦克风驱动（BlackHole 2ch）。</summary>
+    public Task RequestInstallVirtualMicAsync()
+    {
+        if (State != ConnectionState.Connected) return Task.CompletedTask;
+        if (_p2pCtlStream is not null) return WriteP2pControlLineSafeAsync("{\"t\":\"mic_install\"}");
+        var bytes = "{\"t\":\"mic_install\"}"u8.ToArray();
+        return WritePacketSafeAsync(TypeClientControl, NowMicros(), bytes);
+    }
+
     // ── 原生 P2P 加密 UDP + XOR FEC + macstream-ctl 控制流路径 ────
 
     private async Task<bool> TryConnectNativeP2pAsync(MacStreamOptions macOpts, CancellationToken ct)
@@ -968,6 +983,25 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl,
         if (State != ConnectionState.Connected)
             return Task.CompletedTask;
         return SendControlJsonAsync(JsonSerializer.Serialize(new { t = "audio", on = !muted }));
+    }
+
+    public Task SetMicEnabledAsync(bool enabled, CancellationToken ct = default)
+    {
+        IsMicEnabled = enabled;
+        if (State != ConnectionState.Connected)
+            return Task.CompletedTask;
+        return SendControlJsonAsync(JsonSerializer.Serialize(new { t = "mic", on = enabled }));
+    }
+
+    public Task SendMicAudioPacketAsync(ReadOnlyMemory<byte> packet, CancellationToken ct = default)
+    {
+        if (!IsMicEnabled || _closing || _disposed || State != ConnectionState.Connected || packet.IsEmpty)
+            return Task.CompletedTask;
+        if (_p2pNativeRoute is { } p2p)
+            return p2p.Mux.SendRawDatagramAsync(packet, ct).AsTask();
+        if (_ssl is not null)
+            return WritePacketSafeAsync(TypeMicAudioFrame, NowMicros(), packet.ToArray());
+        return Task.CompletedTask;
     }
 
     private void OnP2pRawDatagram(byte packetType, ReadOnlyMemory<byte> datagram)
@@ -1387,6 +1421,25 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl,
                     if (root.TryGetProperty("msg", out var mEl) && !string.IsNullOrWhiteSpace(mEl.GetString()))
                         NoticeRaised?.Invoke(mEl.GetString()!);
                     break;
+                case "mic_status":
+                {
+                    var ready = root.TryGetProperty("ready", out var micReadyEl) && micReadyEl.GetBoolean();
+                    var canInstall = root.TryGetProperty("canInstall", out var micCanEl) && micCanEl.GetBoolean();
+                    var dev = root.TryGetProperty("device", out var micDevEl) ? (micDevEl.GetString() ?? string.Empty) : string.Empty;
+                    var msg = root.TryGetProperty("msg", out var micMsgEl) ? (micMsgEl.GetString() ?? string.Empty) : string.Empty;
+                    if (!ready)
+                        IsMicEnabled = false;
+                    MicStatusChanged?.Invoke(ready, canInstall, dev, msg);
+                    break;
+                }
+                case "mic_install_done":
+                {
+                    var ok = root.TryGetProperty("ok", out var miOkEl) && miOkEl.GetBoolean();
+                    var dev = root.TryGetProperty("device", out var miDevEl) ? (miDevEl.GetString() ?? string.Empty) : string.Empty;
+                    var msg = root.TryGetProperty("msg", out var miMsgEl) ? (miMsgEl.GetString() ?? string.Empty) : string.Empty;
+                    MicInstallCompleted?.Invoke(ok, dev, msg);
+                    break;
+                }
                 case "taken_over":
                     var takenMsg = root.TryGetProperty("msg", out var tkEl) && !string.IsNullOrWhiteSpace(tkEl.GetString())
                         ? tkEl.GetString()!

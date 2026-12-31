@@ -94,6 +94,52 @@ public sealed partial class SessionTabViewModel
 
     public event Action<bool>? StreamAudioMuteChanged;
 
+    public enum StreamMicPhase
+    {
+        Off = 0,
+        Connecting = 1,
+        InstallingDriver = 2,
+        Active = 3,
+    }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsStreamMicEnabled))]
+    [NotifyPropertyChangedFor(nameof(ShowStreamMicLabel))]
+    [NotifyPropertyChangedFor(nameof(StreamMicLabel))]
+    [NotifyPropertyChangedFor(nameof(StreamMicIconKey))]
+    [NotifyPropertyChangedFor(nameof(StreamMicBrushKey))]
+    [NotifyPropertyChangedFor(nameof(StreamMicToolTip))]
+    private StreamMicPhase _micPhase = StreamMicPhase.Off;
+
+    public bool IsStreamMicEnabled => MicPhase == StreamMicPhase.Active;
+    public bool ShowStreamMicLabel => MicPhase != StreamMicPhase.Off;
+    public string StreamMicLabel => MicPhase switch
+    {
+        StreamMicPhase.Active => "麦克风",
+        StreamMicPhase.Connecting => "连接中…",
+        StreamMicPhase.InstallingDriver => "安装中…",
+        _ => string.Empty,
+    };
+    public string StreamMicIconKey => MicPhase == StreamMicPhase.Off ? "Ui.MicOff" : "Ui.Mic";
+    public string StreamMicBrushKey => MicPhase == StreamMicPhase.Off ? "Text.Tertiary" : "Brand.Default";
+    public string StreamMicToolTip => MicPhase switch
+    {
+        StreamMicPhase.Active => "本地麦克风重定向已启用\n单击以关闭远程音频输入",
+        StreamMicPhase.Connecting => "正在启用本地麦克风重定向…",
+        StreamMicPhase.InstallingDriver => "正在远程安装虚拟音频驱动程序，请在远程画面中完成管理员身份验证",
+        _ => "将本地麦克风重定向至远程设备\n单击以启用音频输入",
+    };
+
+    public event Action<bool>? StreamMicEnabledChanged;
+
+    public void SetStreamMicPhase(StreamMicPhase phase)
+    {
+        if (MicPhase == phase) return;
+        MicPhase = phase;
+    }
+
+    public void ForceStreamMicDisabled() => SetStreamMicPhase(StreamMicPhase.Off);
+
     /// <summary>全屏胶囊条实时遥测参数（延迟 / FPS / 码率 / 编码）展开态，可一键显示或隐藏（对标 UU 悬浮条）。</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(FullScreenHudToggleIconKey))]
@@ -197,6 +243,15 @@ public sealed partial class SessionTabViewModel
         else if (Session is IMacStreamSessionControl macCtrl)
             _ = macCtrl.SetAudioMutedAsync(IsStreamAudioMuted);
         StreamAudioMuteChanged?.Invoke(IsStreamAudioMuted);
+    }
+
+    [RelayCommand]
+    private void ToggleStreamMic()
+    {
+        if (!IsFastStream) return;
+        // 不在此处提前切 Active（避免驱动未装时图标先闪烁再回弹），由会话视图按实际握手结果驱动 MicPhase 状态机。
+        var wantEnable = MicPhase is StreamMicPhase.Off or StreamMicPhase.InstallingDriver;
+        StreamMicEnabledChanged?.Invoke(wantEnable);
     }
 
     [ObservableProperty]

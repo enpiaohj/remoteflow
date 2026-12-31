@@ -28,6 +28,7 @@ enum FrameType: UInt8 {
     case ping = 0x06
     case pong = 0x07
     case audioFrame = 0x08
+    case micAudioFrame = 0x09
 }
 
 struct AgentConfig: Codable {
@@ -37,8 +38,8 @@ struct AgentConfig: Codable {
     var pkcs12Password: String
 }
 
-let kAgentVersion = "0.2.4"
-let kAgentBuild = "0.2.4"
+let kAgentVersion = "0.2.8"
+let kAgentBuild = "0.2.8"
 
 struct ClientHello: Codable {
     var token: String
@@ -1180,6 +1181,7 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
     }()
     private var sleepAssertionID: IOPMAssertionID = 0
     private var hasSleepAssertion = false
+    private let virtualMic = MacVirtualMicSink()
     private var activeModKeys: Set<CGKeyCode> = []
     private let onAuthenticated: ((StreamClientSession) -> Void)?
     private let onClosed: ((StreamClientSession) -> Void)?
@@ -1268,6 +1270,7 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
             }
             self.encoder?.invalidate()
             self.encoder = nil
+            self.virtualMic.stop()
             _ = MacAdaptiveDisplayManager.shared.restore(owner: self.adaptiveDisplayOwner)
             self.preferredDisplayID = nil
             self.fileReceiver.disposeAll()
@@ -1337,6 +1340,9 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
         case .ping:
             guard authenticated else { return }
             sendRaw(makePacket(type: .pong, timestampUs: timestampUs, payload: payload))
+        case .micAudioFrame:
+            guard authenticated else { return }
+            virtualMic.enqueueAdpcmPacket(payload)
         default:
             break
         }
@@ -2438,6 +2444,24 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
             if let obj = try? JSONSerialization.jsonObject(with: payload) as? [String: Any] {
                 audioEnabled = (obj["on"] as? Bool) ?? true
             }
+        case "mic":
+            if let obj = try? JSONSerialization.jsonObject(with: payload) as? [String: Any] {
+                let wantOn = (obj["on"] as? Bool) ?? false
+                if wantOn {
+                    let (ok, devName, msg) = virtualMic.start()
+                    let canInstall = !ok && MacVirtualMicSink.installedVirtualDeviceName() == nil
+                    sendEvent(["t": "mic_status", "ready": ok, "canInstall": canInstall, "device": devName, "msg": msg])
+                } else {
+                    virtualMic.stop()
+                }
+            }
+        case "mic_install":
+            MacVirtualMicSink.installBlackHoleDriverAsync { [weak self] ok, devName, msg in
+                self?.queue.async {
+                    guard let self = self, !self.closed else { return }
+                    self.sendEvent(["t": "mic_install_done", "ok": ok, "device": devName, "msg": msg])
+                }
+            }
         case "idr":
             encoder?.requestKeyframe()
         case "cfg":
@@ -2936,6 +2960,26 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             action: #selector(openAccessPerm),
             enabled: true
         ))
+        if MacVirtualMicSink.isInstallingDriver {
+            menu.addItem(makeMenuItem(
+                title: "虚拟音频驱动：正在安装…",
+                symbol: "mic.circle",
+                enabled: false
+            ))
+        } else if let micDev = MacVirtualMicSink.installedVirtualDeviceName() {
+            menu.addItem(makeMenuItem(
+                title: "虚拟音频驱动：已就绪（\(micDev)）",
+                symbol: "mic.circle",
+                enabled: false
+            ))
+        } else {
+            menu.addItem(makeMenuItem(
+                title: "安装虚拟音频驱动（BlackHole 2ch）…",
+                symbol: "mic.badge.plus",
+                action: #selector(installVirtualMicDriver),
+                enabled: true
+            ))
+        }
 
         // 诊断与定位工具
         menu.addItem(NSMenuItem.separator())
@@ -2963,6 +3007,36 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     @objc private func openAccessPerm() {
         launchPermissionHelper(kind: "access")
+    }
+
+    @objc private func installVirtualMicDriver() {
+        NSApp.activate(ignoringOtherApps: true)
+        let confirm = NSAlert()
+        confirm.alertStyle = .informational
+        confirm.messageText = "安装远程虚拟音频驱动"
+        confirm.informativeText = """
+        当前 macOS 设备尚未安装虚拟音频驱动程序（BlackHole 2ch），安装后即可支持远程麦克风重定向。
+
+        • 安装包来自官方签名发行源，安装前将执行 SHA-256 完整性校验；
+        • 接下来将弹出系统管理员身份验证窗口，完成验证后无需重启即可生效。
+
+        是否立即下载并安装？
+        """
+        confirm.addButton(withTitle: "立即安装")
+        confirm.addButton(withTitle: "取消")
+        guard confirm.runModal() == .alertFirstButtonReturn else { return }
+
+        MacVirtualMicSink.installBlackHoleDriverAsync { ok, _, msg in
+            DispatchQueue.main.async {
+                NSApp.activate(ignoringOtherApps: true)
+                let alert = NSAlert()
+                alert.alertStyle = ok ? .informational : .warning
+                alert.messageText = ok ? "虚拟音频驱动安装完成" : "无法安装虚拟音频驱动"
+                alert.informativeText = msg
+                alert.addButton(withTitle: "确定")
+                alert.runModal()
+            }
+        }
     }
 
     @objc private func revealBundle() {
@@ -3728,6 +3802,7 @@ func runMain() {
     signal(SIGTERM, SIG_IGN)
     let sigTermSrc = DispatchSource.makeSignalSource(signal: SIGTERM, queue: DispatchQueue.global())
     sigTermSrc.setEventHandler {
+        MacVirtualMicSink.restoreDefaultInputOnExit()
         p2pCoordinator?.stop()
         exit(0)
     }
@@ -3751,11 +3826,13 @@ func runMain() {
         onRestart: {
             activeSession?.stop()
             p2pCoordinator?.stop()
+            MacVirtualMicSink.restoreDefaultInputOnExit()
             performMacAgentSelfRestart()
         },
         onStop: {
             activeSession?.stop()
             p2pCoordinator?.stop()
+            MacVirtualMicSink.restoreDefaultInputOnExit()
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/bin/launchctl")
             proc.arguments = ["bootout", "gui/\(getuid())/cn.remoteflow.mac-agent"]

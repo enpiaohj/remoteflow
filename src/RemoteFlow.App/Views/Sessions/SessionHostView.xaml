@@ -515,6 +515,27 @@
                                 AutomationProperties.Name="切换远端声音" />
                         <Button Style="{StaticResource Session.BarButton}"
                                 Focusable="False"
+                                Command="{Binding ToggleStreamMicCommand}"
+                                ToolTip="{Binding StreamMicToolTip}"
+                                AutomationProperties.Name="切换本地麦克风重定向"
+                                Visibility="{Binding IsFastStream, Converter={StaticResource BoolToVisibility}}">
+                            <Grid Width="16" Height="16" VerticalAlignment="Center" HorizontalAlignment="Center">
+                                <Path Style="{StaticResource UiIcon}"
+                                      Data="{Binding StreamMicIconKey, Converter={StaticResource UiIconGeometry}}"
+                                      Width="14" Height="14"
+                                      Fill="{Binding StreamMicBrushKey, Converter={StaticResource KeyToBrush}}"
+                                      HorizontalAlignment="Center"
+                                      VerticalAlignment="Center" />
+                                <Ellipse Width="5" Height="5"
+                                         Fill="{DynamicResource Status.Error}"
+                                         HorizontalAlignment="Right"
+                                         VerticalAlignment="Top"
+                                         Margin="0,-1,-1,0"
+                                         Visibility="{Binding IsStreamMicEnabled, Converter={StaticResource BoolToVisibility}}" />
+                            </Grid>
+                        </Button>
+                        <Button Style="{StaticResource Session.BarButton}"
+                                Focusable="False"
                                 Content="{StaticResource Ui.GameMouse}"
                                 Foreground="{Binding GameMouseBrushKey, Converter={StaticResource KeyToBrush}}"
                                 Command="{Binding ToggleGameMouseModeCommand}"

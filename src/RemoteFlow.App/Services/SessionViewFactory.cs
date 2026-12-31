@@ -38,6 +38,7 @@ public sealed class SessionViewFactory(
         WinStreamSession winStream => new WinStreamSessionView(
             winStream,
             tab,
+            dialogs,
             loggerFactory.CreateLogger<WinStreamSessionView>(),
             openStandardRdpFallback: profile =>
             {
