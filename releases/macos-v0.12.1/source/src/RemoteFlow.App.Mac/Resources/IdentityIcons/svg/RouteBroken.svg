@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+<defs>
+  <linearGradient id="Id-Orange" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#FFB36B" />
+    <stop offset="1" stop-color="#E8590C" />
+  </linearGradient>
+</defs>
+  <path d="M0,0 H64 V64 H0 Z" fill="#000000" fill-opacity="0.000" fill-rule="nonzero" />
+  <path d="M34,10 C36,7 40,7 42,10 L62,50 C64,55 61,60 55,60 H19 C13,60 10,55 13,50 Z" fill="#461A00" fill-opacity="0.200" fill-rule="nonzero" />
+  <path d="M27,6 C29,2 35,2 37,6 L58,47 C60,51 58,56 52,56 H12 C6,56 4,51 6,47 Z" fill="url(#Id-Orange)" fill-rule="nonzero" />
+  <path d="M28,10 C30,7 34,7 36,10 L45,28 C34,26 25,28 17,34 Z" fill="#FFFFFF" fill-opacity="0.220" fill-rule="nonzero" />
+  <path d="M32,20 V35" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" fill-rule="nonzero" />
+  <path d="M27.5,46 A4.5,4.5 0 1 0 36.5,46 A4.5,4.5 0 1 0 27.5,46 Z" fill="#FFFFFF" fill-rule="nonzero" />
+</svg>
