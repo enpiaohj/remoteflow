@@ -74,12 +74,21 @@ if [ "$(uname -m)" = "x86_64" ] && [ "$OSX_ARCH" = "arm64" ]; then
 fi
 
 echo "==> 配置（通道内建；服务端 / 代理 / X11 / 音视频等一律关掉，只要客户端核心）"
+# 关键兼容性防护：当在高版本 macOS SDK（如 macOS 26/27 SDK）上以 DEPLOYMENT_TARGET=13.0 构建时，
+# SDK 头文件已新增 POSIX pipe2() 等高版本弱引用符号，默认 CMake check_symbol_exists 会误判为可用，
+# 导致在 macOS 13~15（含 Intel MacBook Air）运行时 _pipe2 弱符号解析为 NULL 直接 SIGSEGV 崩溃！
+# 启用 -Werror=unguarded-availability-new 让特征探测自动拒绝所有 >13.0 API，并显式关闭 HAVE_PIPE2。
 cmake -S "$SRC" -B "$BUILD" \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX="$DIST" \
   -DCMAKE_INSTALL_RPATH="@loader_path" \
   -DCMAKE_OSX_ARCHITECTURES="$OSX_ARCH" \
   -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
+  -DCMAKE_C_FLAGS="-Werror=unguarded-availability-new" \
+  -DHAVE_PIPE2=OFF \
+  -DWINPR_HAVE_PIPE2=OFF \
+  -DWITH_INTERNAL_MD4=ON \
+  -DWITH_INTERNAL_RC4=ON \
   -DBUILD_SHARED_LIBS=ON \
   -DBUILD_TESTING=OFF \
   -DOPENSSL_ROOT_DIR="$OPENSSL_PREFIX" \
@@ -121,5 +130,14 @@ else
   # 非致命：真正能不能加载在运行时看日志 [RDP/native] LoadChannels: load=1。
   echo "    !! 未在 libfreerdp-client3 里搜到 disp_DVCPluginEntry —— 若运行时 RDP 黑边再查 CMake。" >&2
 fi
+
+echo "==> 校验：禁止出现高于 macOS 13.0 的弱链接系统符号（如 macOS 26+ 新增的 _pipe2）"
+WEAK_SYMS="$(nm -m "$DIST"/lib/*.dylib 2>/dev/null | grep -i "weak external" || true)"
+if [ -n "$WEAK_SYMS" ]; then
+  echo "    !! 检测到弱链接外部符号，在旧版 macOS 上调用会引发空指针 SIGSEGV：" >&2
+  echo "$WEAK_SYMS" >&2
+  exit 1
+fi
+echo "    OK：零弱链接高版本系统符号，macOS 13~27 全版本安全兼容。"
 
 echo "完成（${OSX_ARCH}）。接着跑 native/rdp/build.sh $ARCH_IN 重编 shim（会自动优先用 ${DIST}）。"

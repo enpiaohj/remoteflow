@@ -50,6 +50,9 @@ public static class WinStreamVirtualDisplayManager
     private static readonly object OpLock = new();
     private static readonly List<(int W, int H)> RecentCustomResolutions = [];
     private static SavedPhysicalDisplayMode? _savedPhysicalMode;
+    private static SavedDisplayDpiState? _savedDisplayDpi;
+
+    private static readonly int[] StandardDpiPercents = [100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500];
 
     private readonly record struct SavedPhysicalDisplayMode(
         string DeviceName,
@@ -57,6 +60,12 @@ public static class WinStreamVirtualDisplayManager
         uint Height,
         uint Frequency,
         uint BitsPerPel);
+
+    private readonly record struct SavedDisplayDpiState(
+        string DeviceName,
+        LUID AdapterId,
+        uint SourceId,
+        int OriginalScaleRel);
 
     public static string DriverInstallDir =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "RemoteFlow", "VirtualDisplay");
@@ -111,6 +120,29 @@ public static class WinStreamVirtualDisplayManager
 
                 if (IsDriverDevicePresent())
                 {
+                    // Windows 10（Build < 22000，IddCx 1.5/1.6）上 MttVDD 26.x（IddCx 1.11）会静默初始化 0 台显示器。
+                    // 若检测到本机 Windows 10 已安装了与内嵌稳定签名版（24.12.24）大小不同的 MttVDD.dll，自动强制替换。
+                    var installedDll = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"drivers\UMDF\MttVDD.dll");
+                    if (Environment.OSVersion.Version.Build < 22000
+                        && File.Exists(installedDll)
+                        && File.Exists(dllPath)
+                        && new FileInfo(installedDll).Length != new FileInfo(dllPath).Length)
+                    {
+                        log?.Invoke("检测到 Windows 10 已安装不兼容的 MttVDD 驱动版本，正在自动替换为兼容 Windows 10/11 的稳定签名版（24.12.24）…");
+                        SetEnabledInternal(enabled: false, log);
+                        ImportTrustedPublisherCerts(dllPath, catPath, log);
+                        if (!UpdateDriverForPlugAndPlayDevicesW(IntPtr.Zero, HardwareId, infPath, InstallFlagForce, out _))
+                        {
+                            var err = Marshal.GetLastWin32Error();
+                            log?.Invoke($"替换 Windows 10 兼容版 MttVDD 驱动失败（err={err}）。");
+                            return false;
+                        }
+                        var lidAfterReplace = TryQueryCurrentLidState();
+                        DeactivateAfterRemoteSession(lidAfterReplace, log);
+                        log?.Invoke("已自动替换为 Windows 10/11 通用稳定签名版 MttVDD 虚拟显示驱动。");
+                        return true;
+                    }
+
                     log?.Invoke("虚拟显示驱动 Root\\MttVDD 已就绪。");
                     return true;
                 }
@@ -173,48 +205,90 @@ public static class WinStreamVirtualDisplayManager
                 }
 
                 // 等待 Windows WDDM/IddCx 枚举出虚拟显示器（通常 300~900ms，最长等 3.5s）。
+                // 关键：在曾执行过「仅物理屏」或外接物理屏的台式机上，重新启用 MttVDD 后 Windows CCD 会记住旧拓扑，
+                // 导致 MttVDD 虽已就绪（EnumDisplayDevices 可见、targetAvailable=1），但 DISPLAY_DEVICE_ATTACHED_TO_DESKTOP=0。
+                // 若只傻等 ATTACHED_TO_DESKTOP，3.5s 后必超时回退！因此一旦检测到未附加的 MttVDD 设备，
+                // 立即通过 CCD QDC_ALL_PATHS 将该 MttVDD 路径激活为独占主屏（失败再退回 SDC_TOPOLOGY_EXTEND 附加）。
                 var sw = Stopwatch.StartNew();
                 var virtualDeviceName = string.Empty;
+                var topologyAlreadySwitched = false;
+                var attachAttempted = false;
                 while (sw.ElapsedMilliseconds < 3500)
                 {
                     if (TryFindActiveVirtualDisplayDevice(out virtualDeviceName))
                         break;
+                    if (!attachAttempted && TryFindAnyVirtualDisplayDevice(out var unattachedDev))
+                    {
+                        attachAttempted = true;
+                        log?.Invoke($"检测到虚拟显示适配器 {unattachedDev} 已上线但未附加到桌面，正在通过 CCD 激活虚拟屏路径…");
+                        if (TrySwitchTopologyToVirtualDisplayOnly(unattachedDev, log))
+                        {
+                            topologyAlreadySwitched = true;
+                        }
+                        else
+                        {
+                            var extRc = SetDisplayConfig(0, IntPtr.Zero, 0, IntPtr.Zero, SdcApply | SdcTopologyExtend);
+                            log?.Invoke($"已回退调用 SetDisplayConfig(EXTEND) 附加虚拟显示器（rc={extRc}）。");
+                        }
+                        Thread.Sleep(300);
+                        if (TryFindActiveVirtualDisplayDevice(out virtualDeviceName))
+                            break;
+                    }
                     Thread.Sleep(150);
                 }
 
                 if (string.IsNullOrEmpty(virtualDeviceName))
                 {
-                    log?.Invoke("已启用虚拟显示适配器，但 3.5s 内未检测到活动虚拟输出，自动禁用回退。");
+                    log?.Invoke($"已启用虚拟显示适配器，但 3.5s 内未检测到活动虚拟输出（{DescribeDisplayDevicesForLog()}），自动禁用回退。");
                     SetEnabledInternal(enabled: false, log);
                     return false;
                 }
 
-                // 关键：笔记本合盖时物理内置屏（Internal）仍占着主屏位置导致所有窗口与任务栏滞留在死屏上。
-                // 若存在多个活动输出，调用 Windows 官方 SDC_TOPOLOGY_EXTERNAL（仅第二屏/虚拟屏），
-                // 将全部窗口、Win11 任务栏与桌面无缝迁移到 RTX/核显驱动的虚拟显示器上！
+                // 关键：无论笔记本合盖（内置屏占主屏）还是台式机外接物理屏（HDMI/DP），
+                // 若存在多个活动输出，必须精确切换到「仅 MttVDD 虚拟显示器」单屏拓扑：
+                // 1) 绝不使用模糊的 SDC_TOPOLOGY_EXTERNAL（台式机外接 HDMI/DP 时会反把虚拟屏顶掉！）
+                // 2) 绝不回退 SDC_TOPOLOGY_CLONE（克隆模式会把虚拟屏分辨率锁死在物理屏原生分辨率如 2560×1440，导致自适应彻底失效！）
+                // 使用 CCD SetDisplayConfig(SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES) 只保留 MttVDD 路径，
+                // 在笔记本和台式机上都能确定性地把全部窗口与任务栏迁入虚拟屏，且支持任意自定义分辨率。
                 var monitors = DxgiScreenCapture.EnumerateMonitors();
-                if (monitors.Count > 1)
+                if (!topologyAlreadySwitched && monitors.Count > 1)
                 {
-                    var rc = SetDisplayConfig(0, IntPtr.Zero, 0, IntPtr.Zero, SdcApply | SdcTopologyExternal);
-                    if (rc != 0)
+                    if (TrySwitchTopologyToVirtualDisplayOnly(virtualDeviceName, log))
                     {
-                        log?.Invoke($"SetDisplayConfig(EXTERNAL) 返回 {rc}，尝试 CLONE 模式。");
-                        SetDisplayConfig(0, IntPtr.Zero, 0, IntPtr.Zero, SdcApply | SdcTopologyClone);
+                        Thread.Sleep(250);
+                        if (TryFindActiveVirtualDisplayDevice(out var refreshedDev))
+                            virtualDeviceName = refreshedDev;
                     }
                     else
                     {
-                        log?.Invoke("已切换显示拓扑为虚拟屏输出（合盖物理屏已隔离，窗口与任务栏已迁入虚拟屏）。");
+                        log?.Invoke("未能切为虚拟屏独占拓扑，保持扩展模式直接调整虚拟显示器分辨率。");
                     }
-                    Thread.Sleep(250);
                 }
 
                 // 将虚拟显示器实际 Windows 桌面分辨率与刷新率适配到主控端窗口/全屏尺寸（1:1 零滚条、支持 60/90/120/144Hz 高刷）。
                 if (targetW > 0 && targetH > 0)
                 {
-                    if (TryApplyDisplayResolution(virtualDeviceName, targetW, targetH, targetHz, log))
+                    RememberCustomResolution(targetW, targetH);
+                    if (TryApplyDisplayResolution(virtualDeviceName, targetW, targetH, targetHz, log, logFailure: false))
                     {
                         // 给 DWM 200ms 完成新分辨率桌面首帧合成，减少主控端看到过渡黑帧的次数。
                         Thread.Sleep(200);
+                    }
+                    else if (TrySendVddPipeCommand("RELOAD_DRIVER", log))
+                    {
+                        // MttVDD 若此前已在运行（未经过重新 Enable），通过管道热重载 vdd_settings.xml 后再切换目标分辨率。
+                        var reloadSw = Stopwatch.StartNew();
+                        while (reloadSw.ElapsedMilliseconds < 2400)
+                        {
+                            Thread.Sleep(150);
+                            if (!TryFindActiveVirtualDisplayDevice(out var reloadedDev)) continue;
+                            virtualDeviceName = reloadedDev;
+                            if (TryApplyDisplayResolution(virtualDeviceName, targetW, targetH, targetHz, log, logFailure: false))
+                            {
+                                Thread.Sleep(200);
+                                break;
+                            }
+                        }
                     }
                 }
 
@@ -247,7 +321,7 @@ public static class WinStreamVirtualDisplayManager
     /// <summary>检查当前系统是否至少存在一个非虚拟/非远控的物理显示器处于桌面附加活动状态。</summary>
     public static bool HasActiveNonVirtualDisplay()
     {
-        for (uint i = 0; i < 32; i++)
+        for (uint i = 0; i < 128; i++)
         {
             var dd = new DISPLAY_DEVICE { cb = Marshal.SizeOf<DISPLAY_DEVICE>() };
             if (!EnumDisplayDevicesW(null, i, ref dd, 0)) break;
@@ -573,10 +647,19 @@ public static class WinStreamVirtualDisplayManager
             sb.AppendLine($"    <resolution><width>{w}</width><height>{h}</height><refresh_rate>60</refresh_rate></resolution>");
         }
         sb.AppendLine("  </resolutions>");
+        sb.AppendLine("  <options>");
+        sb.AppendLine("    <CustomEdid>false</CustomEdid>");
+        sb.AppendLine("    <PreventSpoof>false</PreventSpoof>");
+        sb.AppendLine("    <EdidCeaOverride>false</EdidCeaOverride>");
+        sb.AppendLine("    <HardwareCursor>true</HardwareCursor>");
+        sb.AppendLine("    <SDR10bit>false</SDR10bit>");
+        sb.AppendLine("    <HDRPlus>false</HDRPlus>");
+        sb.AppendLine("    <logging>false</logging>");
+        sb.AppendLine("    <debuglogging>false</debuglogging>");
+        sb.AppendLine("  </options>");
         sb.AppendLine("  <logging><SendLogsThroughPipe>false</SendLogsThroughPipe><logging>false</logging><debuglogging>false</debuglogging></logging>");
         sb.AppendLine("  <colour><SDR10bit>false</SDR10bit><HDRPlus>false</HDRPlus><ColourFormat>RGB</ColourFormat></colour>");
         sb.AppendLine("  <cursor><HardwareCursor>true</HardwareCursor><CursorMaxX>128</CursorMaxX><CursorMaxY>128</CursorMaxY><AlphaCursorSupport>true</AlphaCursorSupport></cursor>");
-        sb.AppendLine("  <iddcx><D3D12SwapChain>true</D3D12SwapChain><VirtualI2c>false</VirtualI2c><StaticDesktopReencodeFrameCount>0</StaticDesktopReencodeFrameCount></iddcx>");
         sb.AppendLine("</vdd_settings>");
         return sb.ToString();
     }
@@ -788,7 +871,7 @@ public static class WinStreamVirtualDisplayManager
     public static bool TryFindActiveVirtualDisplayDevice(out string deviceName)
     {
         deviceName = string.Empty;
-        for (uint i = 0; i < 32; i++)
+        for (uint i = 0; i < 128; i++)
         {
             var dd = new DISPLAY_DEVICE { cb = Marshal.SizeOf<DISPLAY_DEVICE>() };
             if (!EnumDisplayDevicesW(null, i, ref dd, 0)) break;
@@ -802,6 +885,38 @@ public static class WinStreamVirtualDisplayManager
             }
         }
         return false;
+    }
+
+    /// <summary>查询已上线但可能尚未附加到桌面（<c>DISPLAY_DEVICE_ATTACHED_TO_DESKTOP == 0</c>）的 MttVDD 虚拟显示器设备名。</summary>
+    private static bool TryFindAnyVirtualDisplayDevice(out string deviceName)
+    {
+        deviceName = string.Empty;
+        for (uint i = 0; i < 128; i++)
+        {
+            var dd = new DISPLAY_DEVICE { cb = Marshal.SizeOf<DISPLAY_DEVICE>() };
+            if (!EnumDisplayDevicesW(null, i, ref dd, 0)) break;
+            if (dd.DeviceString.Contains("Virtual Display Driver", StringComparison.OrdinalIgnoreCase)
+                || dd.DeviceString.Contains("MttVDD", StringComparison.OrdinalIgnoreCase)
+                || dd.DeviceString.Contains("IddSampleDriver", StringComparison.OrdinalIgnoreCase))
+            {
+                deviceName = dd.DeviceName;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static string DescribeDisplayDevicesForLog()
+    {
+        var items = new List<string>();
+        for (uint i = 0; i < 128; i++)
+        {
+            var dd = new DISPLAY_DEVICE { cb = Marshal.SizeOf<DISPLAY_DEVICE>() };
+            if (!EnumDisplayDevicesW(null, i, ref dd, 0)) break;
+            if (string.IsNullOrWhiteSpace(dd.DeviceName)) continue;
+            items.Add($"{dd.DeviceName}={dd.DeviceString}[0x{dd.StateFlags:X}]");
+        }
+        return items.Count == 0 ? "none" : string.Join("; ", items);
     }
 
     private static bool TryApplyDisplayResolution(string deviceName, int width, int height, int refreshHz, Action<string>? log, bool logFailure = true)
@@ -1022,7 +1137,7 @@ public static class WinStreamVirtualDisplayManager
         deviceName = string.Empty;
         var list = new List<string>();
         string? primary = null;
-        for (uint i = 0; i < 32; i++)
+        for (uint i = 0; i < 128; i++)
         {
             var dd = new DISPLAY_DEVICE { cb = Marshal.SizeOf<DISPLAY_DEVICE>() };
             if (!EnumDisplayDevicesW(null, i, ref dd, 0)) break;
@@ -1226,6 +1341,392 @@ public static class WinStreamVirtualDisplayManager
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern IntPtr RegisterPowerSettingNotification(IntPtr hRecipient, ref Guid powerSettingGuid, uint flags);
+
+    /// <summary>
+    /// 通过 Windows 原生 CCD 接口（<c>DISPLAYCONFIG_DEVICE_INFO_SET_DPI_SCALE</c>）将指定物理显示器的系统缩放比例
+    /// 调整为目标百分比（100% / 125% / 150% / 175% / 200%），并在首次调整前快照原始缩放供退出时自动还原。
+    /// </summary>
+    public static bool TryApplyDisplayDpiScale(
+        int displayIndex,
+        int targetScalePercent,
+        out bool changed,
+        Action<string>? log = null)
+    {
+        changed = false;
+        if (targetScalePercent < 100) return false;
+        lock (OpLock)
+        {
+            if (!TryFindPhysicalDisplayDevice(displayIndex, out var deviceName))
+                return false;
+            return TryApplyDpiScaleForDeviceLocked(deviceName, targetScalePercent, saveForRestore: true, out changed, log);
+        }
+    }
+
+    /// <summary>为当前活动的 MttVDD 虚拟显示器应用目标系统 DPI 缩放比例（虚拟屏销毁时随设备消失，不污染物理屏）。</summary>
+    public static bool TryApplyVirtualDisplayDpiScale(int targetScalePercent, Action<string>? log = null)
+    {
+        if (targetScalePercent < 100) return false;
+        lock (OpLock)
+        {
+            if (!IsVirtualDisplayEnabled() || !TryFindActiveVirtualDisplayDevice(out var deviceName))
+                return false;
+            return TryApplyDpiScaleForDeviceLocked(deviceName, targetScalePercent, saveForRestore: false, out _, log);
+        }
+    }
+
+    /// <summary>还原会话开始前快照的物理显示器原始 DPI 缩放比例。</summary>
+    public static bool RestoreDisplayDpiScale(Action<string>? log = null)
+    {
+        lock (OpLock)
+        {
+            if (_savedDisplayDpi is not { } saved) return false;
+            _savedDisplayDpi = null;
+            try
+            {
+                var setInfo = new DISPLAYCONFIG_SOURCE_DPI_SCALE_SET
+                {
+                    header = new DISPLAYCONFIG_DEVICE_INFO_HEADER
+                    {
+                        type = DisplayConfigDeviceInfoSetDpiScale,
+                        size = (uint)Marshal.SizeOf<DISPLAYCONFIG_SOURCE_DPI_SCALE_SET>(),
+                        adapterId = saved.AdapterId,
+                        id = saved.SourceId,
+                    },
+                    scaleRel = saved.OriginalScaleRel,
+                };
+                var rc = DisplayConfigSetDeviceInfo(ref setInfo);
+                log?.Invoke($"已还原物理显示器 {saved.DeviceName} 原始 DPI 缩放（rel={saved.OriginalScaleRel}, rc={rc}）。");
+                return rc == 0;
+            }
+            catch (Exception ex)
+            {
+                log?.Invoke($"还原物理显示器 DPI 缩放失败：{ex.Message}");
+                return false;
+            }
+        }
+    }
+
+    private static bool TryApplyDpiScaleForDeviceLocked(
+        string gdiDeviceName,
+        int targetScalePercent,
+        bool saveForRestore,
+        out bool changed,
+        Action<string>? log)
+    {
+        changed = false;
+        try
+        {
+            if (!TryResolveDisplayConfigSource(gdiDeviceName, out var adapterId, out var sourceId))
+                return false;
+
+            var getInfo = new DISPLAYCONFIG_SOURCE_DPI_SCALE_GET
+            {
+                header = new DISPLAYCONFIG_DEVICE_INFO_HEADER
+                {
+                    type = DisplayConfigDeviceInfoGetDpiScale,
+                    size = (uint)Marshal.SizeOf<DISPLAYCONFIG_SOURCE_DPI_SCALE_GET>(),
+                    adapterId = adapterId,
+                    id = sourceId,
+                },
+            };
+            if (DisplayConfigGetDeviceInfo(ref getInfo) != 0)
+                return false;
+
+            // 部分显示适配器（远程桌面 / 无 DPI 能力的虚拟屏）返回 min=cur=max=0，表示只支持单一推荐档位。
+            // 此时任何 scaleRel 都会被钳制为 0，若直接当作成功会向客户端谎报“已缩放”。必须显式判定为不支持。
+            if (getInfo.maxScaleRel <= getInfo.minScaleRel)
+            {
+                log?.Invoke($"显示器 {gdiDeviceName} 不支持通过 CCD 调整系统缩放（档位范围 {getInfo.minScaleRel}..{getInfo.maxScaleRel}）。");
+                return false;
+            }
+
+            int recommendedIdx = Math.Clamp(-getInfo.minScaleRel, 0, StandardDpiPercents.Length - 1);
+            int targetIdx = 0;
+            int bestDiff = int.MaxValue;
+            for (int i = 0; i < StandardDpiPercents.Length; i++)
+            {
+                int diff = Math.Abs(StandardDpiPercents[i] - targetScalePercent);
+                if (diff < bestDiff)
+                {
+                    bestDiff = diff;
+                    targetIdx = i;
+                }
+            }
+            int targetRel = Math.Clamp(targetIdx - recommendedIdx, getInfo.minScaleRel, getInfo.maxScaleRel);
+            if (targetRel == getInfo.curScaleRel)
+                return true;
+
+            if (saveForRestore && _savedDisplayDpi is null)
+            {
+                _savedDisplayDpi = new SavedDisplayDpiState(gdiDeviceName, adapterId, sourceId, getInfo.curScaleRel);
+            }
+
+            var setInfo = new DISPLAYCONFIG_SOURCE_DPI_SCALE_SET
+            {
+                header = new DISPLAYCONFIG_DEVICE_INFO_HEADER
+                {
+                    type = DisplayConfigDeviceInfoSetDpiScale,
+                    size = (uint)Marshal.SizeOf<DISPLAYCONFIG_SOURCE_DPI_SCALE_SET>(),
+                    adapterId = adapterId,
+                    id = sourceId,
+                },
+                scaleRel = targetRel,
+            };
+            int rc = DisplayConfigSetDeviceInfo(ref setInfo);
+            if (rc != 0)
+            {
+                log?.Invoke($"设置显示器 {gdiDeviceName} DPI 缩放 {targetScalePercent}% 失败（rc={rc}）。");
+                return false;
+            }
+
+            // 回读确认：仅当系统真的切换到目标档位才向客户端报告成功。
+            var verify = new DISPLAYCONFIG_SOURCE_DPI_SCALE_GET
+            {
+                header = new DISPLAYCONFIG_DEVICE_INFO_HEADER
+                {
+                    type = DisplayConfigDeviceInfoGetDpiScale,
+                    size = (uint)Marshal.SizeOf<DISPLAYCONFIG_SOURCE_DPI_SCALE_GET>(),
+                    adapterId = adapterId,
+                    id = sourceId,
+                },
+            };
+            if (DisplayConfigGetDeviceInfo(ref verify) != 0 || verify.curScaleRel != targetRel)
+            {
+                log?.Invoke($"设置显示器 {gdiDeviceName} DPI 缩放 {targetScalePercent}% 后回读不一致（期望 rel={targetRel}，实际 rel={(verify.curScaleRel)}），判定未生效。");
+                return false;
+            }
+
+            changed = true;
+            log?.Invoke($"已将显示器 {gdiDeviceName} 系统缩放调整为 {StandardDpiPercents[Math.Clamp(recommendedIdx + targetRel, 0, StandardDpiPercents.Length - 1)]}%。");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            log?.Invoke($"同步显示器 {gdiDeviceName} DPI 缩放异常：{ex.Message}");
+            return false;
+        }
+    }
+
+    private static bool TrySwitchTopologyToVirtualDisplayOnly(string virtualDeviceName, Action<string>? log)
+    {
+        const uint QdcAllPaths = 0x00000001;
+        const uint DisplayConfigPathActive = 0x00000001;
+        const uint ModeIdxInvalid = 0xFFFFFFFF;
+        const uint SdcUseSuppliedDisplayConfig = 0x00000020;
+        const uint SdcAllowChanges = 0x00000400;
+
+        try
+        {
+            // 使用 QDC_ALL_PATHS：即使 MttVDD 刚被重新启用、尚未附加到桌面（被旧拓扑记住为未连接），
+            // 只要驱动已上报 targetAvailable != 0，就能精确找到并激活它为唯一主屏！
+            if (GetDisplayConfigBufferSizes(QdcAllPaths, out var pathCount, out var modeCount) != 0 || pathCount == 0)
+                return false;
+
+            var paths = new DISPLAYCONFIG_PATH_INFO[pathCount];
+            var modes = new DISPLAYCONFIG_MODE_INFO[modeCount];
+            if (QueryDisplayConfig(QdcAllPaths, ref pathCount, paths, ref modeCount, modes, IntPtr.Zero) != 0)
+                return false;
+
+            for (int i = 0; i < pathCount; i++)
+            {
+                if (paths[i].targetInfo.targetAvailable == 0)
+                    continue;
+                var srcName = new DISPLAYCONFIG_SOURCE_DEVICE_NAME
+                {
+                    header = new DISPLAYCONFIG_DEVICE_INFO_HEADER
+                    {
+                        type = DisplayConfigDeviceInfoGetSourceName,
+                        size = (uint)Marshal.SizeOf<DISPLAYCONFIG_SOURCE_DEVICE_NAME>(),
+                        adapterId = paths[i].sourceInfo.adapterId,
+                        id = paths[i].sourceInfo.id,
+                    },
+                };
+                if (DisplayConfigGetDeviceInfo(ref srcName) != 0
+                    || !string.Equals(srcName.viewGdiDeviceName, virtualDeviceName, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var soloPath = paths[i];
+                soloPath.flags = DisplayConfigPathActive;
+                soloPath.sourceInfo.modeInfoIdx = ModeIdxInvalid;
+                soloPath.targetInfo.modeInfoIdx = ModeIdxInvalid;
+
+                var rc = SetDisplayConfig(1, [soloPath], 0, null, SdcApply | SdcUseSuppliedDisplayConfig | SdcAllowChanges);
+                if (rc == 0)
+                {
+                    log?.Invoke($"已通过 CCD 精确切换为虚拟显示器独占拓扑（{virtualDeviceName}，窗口与任务栏已迁入虚拟屏）。");
+                    return true;
+                }
+
+                log?.Invoke($"CCD 切换虚拟显示器独占拓扑（{virtualDeviceName}）返回 {rc}。");
+                return false;
+            }
+
+            log?.Invoke($"CCD QDC_ALL_PATHS 中未找到可用虚拟显示器路径（目标 {virtualDeviceName}）。");
+        }
+        catch (Exception ex)
+        {
+            log?.Invoke($"CCD 切换虚拟显示器独占拓扑异常：{ex.Message}");
+        }
+        return false;
+    }
+
+    private static bool TryResolveDisplayConfigSource(string gdiDeviceName, out LUID adapterId, out uint sourceId)
+    {
+        adapterId = default;
+        sourceId = 0;
+        const uint QdcOnlyActivePaths = 0x00000002;
+        if (GetDisplayConfigBufferSizes(QdcOnlyActivePaths, out var pathCount, out var modeCount) != 0 || pathCount == 0)
+            return false;
+
+        var paths = new DISPLAYCONFIG_PATH_INFO[pathCount];
+        var modes = new DISPLAYCONFIG_MODE_INFO[modeCount];
+        if (QueryDisplayConfig(QdcOnlyActivePaths, ref pathCount, paths, ref modeCount, modes, IntPtr.Zero) != 0)
+            return false;
+
+        for (int i = 0; i < pathCount; i++)
+        {
+            var srcName = new DISPLAYCONFIG_SOURCE_DEVICE_NAME
+            {
+                header = new DISPLAYCONFIG_DEVICE_INFO_HEADER
+                {
+                    type = DisplayConfigDeviceInfoGetSourceName,
+                    size = (uint)Marshal.SizeOf<DISPLAYCONFIG_SOURCE_DEVICE_NAME>(),
+                    adapterId = paths[i].sourceInfo.adapterId,
+                    id = paths[i].sourceInfo.id,
+                },
+            };
+            if (DisplayConfigGetDeviceInfo(ref srcName) == 0
+                && string.Equals(srcName.viewGdiDeviceName, gdiDeviceName, StringComparison.OrdinalIgnoreCase))
+            {
+                adapterId = paths[i].sourceInfo.adapterId;
+                sourceId = paths[i].sourceInfo.id;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private const int DisplayConfigDeviceInfoGetSourceName = 1;
+    private const int DisplayConfigDeviceInfoGetDpiScale = -3;
+    private const int DisplayConfigDeviceInfoSetDpiScale = -4;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LUID
+    {
+        public uint LowPart;
+        public int HighPart;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAYCONFIG_RATIONAL
+    {
+        public uint Numerator;
+        public uint Denominator;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAYCONFIG_PATH_SOURCE_INFO
+    {
+        public LUID adapterId;
+        public uint id;
+        public uint modeInfoIdx;
+        public uint statusFlags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAYCONFIG_PATH_TARGET_INFO
+    {
+        public LUID adapterId;
+        public uint id;
+        public uint modeInfoIdx;
+        public uint outputTechnology;
+        public uint rotation;
+        public uint scaling;
+        public DISPLAYCONFIG_RATIONAL refreshRate;
+        public uint scanLineOrdering;
+        public int targetAvailable;
+        public uint statusFlags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAYCONFIG_PATH_INFO
+    {
+        public DISPLAYCONFIG_PATH_SOURCE_INFO sourceInfo;
+        public DISPLAYCONFIG_PATH_TARGET_INFO targetInfo;
+        public uint flags;
+    }
+
+    [StructLayout(LayoutKind.Sequential, Size = 64)]
+    private struct DISPLAYCONFIG_MODE_INFO
+    {
+        public uint infoType;
+        public uint id;
+        public LUID adapterId;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAYCONFIG_DEVICE_INFO_HEADER
+    {
+        public int type;
+        public uint size;
+        public LUID adapterId;
+        public uint id;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct DISPLAYCONFIG_SOURCE_DEVICE_NAME
+    {
+        public DISPLAYCONFIG_DEVICE_INFO_HEADER header;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string viewGdiDeviceName;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAYCONFIG_SOURCE_DPI_SCALE_GET
+    {
+        public DISPLAYCONFIG_DEVICE_INFO_HEADER header;
+        public int minScaleRel;
+        public int curScaleRel;
+        public int maxScaleRel;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAYCONFIG_SOURCE_DPI_SCALE_SET
+    {
+        public DISPLAYCONFIG_DEVICE_INFO_HEADER header;
+        public int scaleRel;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern int GetDisplayConfigBufferSizes(uint flags, out uint numPathArrayElements, out uint numModeInfoArrayElements);
+
+    [DllImport("user32.dll")]
+    private static extern int QueryDisplayConfig(
+        uint flags,
+        ref uint numPathArrayElements,
+        [Out] DISPLAYCONFIG_PATH_INFO[] pathArray,
+        ref uint numModeInfoArrayElements,
+        [Out] DISPLAYCONFIG_MODE_INFO[] modeInfoArray,
+        IntPtr currentTopologyId);
+
+    [DllImport("user32.dll")]
+    private static extern int SetDisplayConfig(
+        uint numPathArrayElements,
+        [In] DISPLAYCONFIG_PATH_INFO[]? pathArray,
+        uint numModeInfoArrayElements,
+        [In] DISPLAYCONFIG_MODE_INFO[]? modeInfoArray,
+        uint flags);
+
+    [DllImport("user32.dll")]
+    private static extern int DisplayConfigGetDeviceInfo(ref DISPLAYCONFIG_SOURCE_DEVICE_NAME requestPacket);
+
+    [DllImport("user32.dll")]
+    private static extern int DisplayConfigGetDeviceInfo(ref DISPLAYCONFIG_SOURCE_DPI_SCALE_GET requestPacket);
+
+    [DllImport("user32.dll")]
+    private static extern int DisplayConfigSetDeviceInfo(ref DISPLAYCONFIG_SOURCE_DPI_SCALE_SET setPacket);
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool UnregisterPowerSettingNotification(IntPtr handle);

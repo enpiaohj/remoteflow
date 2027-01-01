@@ -18,8 +18,7 @@ public sealed class RdpScreenView : NSView
     private readonly IFrameSource _frames;
     private readonly CALayer _screen = new() { ContentsGravity = CALayer.GravityResizeAspect };
     private readonly LayerFramePump _pump;
-    private readonly NSTextField _overlay;
-    private readonly NSButton _reconnect;
+    private readonly SessionStatusOverlay _statusOverlay;
 
     public event EventHandler? ReconnectRequested;
 
@@ -35,6 +34,7 @@ public sealed class RdpScreenView : NSView
     private readonly List<NSObject> _winObservers = new();
     private int _lastReqW;
     private int _lastReqH;
+    private int _lastReqScale;
     private int _verifyAttempts;
 
     public RdpScreenView(RdpSession session)
@@ -47,31 +47,20 @@ public sealed class RdpScreenView : NSView
         RefreshMatte();
         Layer.AddSublayer(_screen);
 
-        _overlay = new NSTextField
-        {
-            StringValue = "正在连接…",
-            Bordered = false,
-            Editable = false,
-            Selectable = false,
-            DrawsBackground = false,
-            Alignment = NSTextAlignment.Center,
-            TextColor = NSColor.SecondaryLabel,
-            Font = NSFont.SystemFontOfSize(14),
-            TranslatesAutoresizingMaskIntoConstraints = false,
-        };
-        _reconnect = NSButton.CreateButton("重新连接", () => ReconnectRequested?.Invoke(this, EventArgs.Empty));
-        _reconnect.BezelStyle = NSBezelStyle.Rounded;
-        _reconnect.Hidden = true;
-        _reconnect.TranslatesAutoresizingMaskIntoConstraints = false;
+        _statusOverlay = new SessionStatusOverlay(
+            title: session.Profile.Name,
+            subtitle: $"{session.Profile.Host}:{session.Profile.Port}",
+            symbolName: "display",
+            onReconnect: () => ReconnectRequested?.Invoke(this, EventArgs.Empty));
+        _statusOverlay.ShowConnecting("正在连接远程桌面…");
 
-        AddSubview(_overlay);
-        AddSubview(_reconnect);
+        AddSubview(_statusOverlay);
         NSLayoutConstraint.ActivateConstraints(new[]
         {
-            _overlay.CenterXAnchor.ConstraintEqualTo(CenterXAnchor),
-            _overlay.CenterYAnchor.ConstraintEqualTo(CenterYAnchor),
-            _reconnect.CenterXAnchor.ConstraintEqualTo(CenterXAnchor),
-            _reconnect.TopAnchor.ConstraintEqualTo(_overlay.BottomAnchor, 12),
+            _statusOverlay.LeadingAnchor.ConstraintEqualTo(LeadingAnchor),
+            _statusOverlay.TrailingAnchor.ConstraintEqualTo(TrailingAnchor),
+            _statusOverlay.TopAnchor.ConstraintEqualTo(TopAnchor),
+            _statusOverlay.BottomAnchor.ConstraintEqualTo(BottomAnchor),
         });
 
         _frames.FrameSizeChanged += OnFrameSizeChanged;
@@ -81,7 +70,7 @@ public sealed class RdpScreenView : NSView
         _fw = initial.Width;
         _fh = initial.Height;
 
-        _pump = new LayerFramePump(_frames, _screen, () => _overlay.Hidden = true);
+        _pump = new LayerFramePump(_frames, _screen, () => _statusOverlay.HideOverlay());
         _pump.Start();
     }
 
@@ -262,7 +251,7 @@ public sealed class RdpScreenView : NSView
             _verifyAttempts++;
             try
             {
-                _session.Resize(_lastReqW, _lastReqH);
+                _session.Resize(_lastReqW, _lastReqH, _lastReqScale);
             }
             catch
             {
@@ -295,24 +284,26 @@ public sealed class RdpScreenView : NSView
         // FreeRDP 要求偶数宽高。
         w -= w % 2;
         h -= h % 2;
-        if (w < 640 || h < 480 || (w == _lastReqW && h == _lastReqH))
+        // 与 native 侧的 4 对齐保持一致，避免"请求 782、实到 780"被误判成没生效而反复重试。
+        w -= w % 4;
+        h -= h % 4;
+        var optScale = RemoteFlow.Core.MacStream.MacStreamProtocol.ResolveOptimalDisplayScalePercent(
+            w, h, w, h, (double)scale);
+        if (w < 640 || h < 480 || (w == _lastReqW && h == _lastReqH && optScale == _lastReqScale))
         {
             return;
         }
 
-        // 与 native 侧的 4 对齐保持一致，避免"请求 782、实到 780"被误判成没生效而反复重试。
-        w -= w % 4;
-        h -= h % 4;
-
         _lastReqW = w;
         _lastReqH = h;
+        _lastReqScale = optScale;
         _verifyAttempts = 0;
         ScheduleVerify();
         System.Console.Error.WriteLine(
-            $"[RDP] 请求远程桌面 {w}×{h}（视图 {Bounds.Width:0}×{Bounds.Height:0}pt @{scale}x，当前帧 {_fw}×{_fh}）");
+            $"[RDP] 请求远程桌面 {w}×{h} @{optScale}%（视图 {Bounds.Width:0}×{Bounds.Height:0}pt @{scale}x，当前帧 {_fw}×{_fh}）");
         try
         {
-            _session.Resize(w, h);
+            _session.Resize(w, h, optScale);
         }
         catch
         {
@@ -359,9 +350,7 @@ public sealed class RdpScreenView : NSView
                     ?? (_session.ErrorCode == RemoteFlow.Core.Models.ConnectionErrorCode.None
                         ? null
                         : RemoteFlow.Presentation.ConnectionErrorText.Title(_session.ErrorCode));
-                _overlay.StringValue = reason is null ? what : $"{what}：{reason}";
-                _overlay.Hidden = false;
-                _reconnect.Hidden = false;
+                _statusOverlay.ShowError(reason is null ? what : $"{what}：{reason}");
             }
         });
     }

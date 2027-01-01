@@ -1469,6 +1469,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             tab.StreamRefreshRatePersisted += OnStreamRefreshRatePersisted;
             tab.StreamSingleLayerPersisted += OnStreamSingleLayerPersisted;
             tab.StreamAdaptResolutionPersisted += OnStreamAdaptResolutionPersisted;
+            tab.StreamResolutionPresetPersisted += OnStreamResolutionPresetPersisted;
+            tab.StreamDisplayScalePersisted += OnStreamDisplayScalePersisted;
             tab.StreamDefaultQualityRequested += OnStreamDefaultQualityRequested;
 
             PlaceSessionTab(tab);
@@ -2488,6 +2490,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _settings.FastStreamDeviceRefreshRates ??= new(StringComparer.OrdinalIgnoreCase);
         _settings.FastStreamDeviceSingleLayerModes ??= new(StringComparer.OrdinalIgnoreCase);
         _settings.FastStreamDeviceAdaptResolutionModes ??= new(StringComparer.OrdinalIgnoreCase);
+        _settings.FastStreamDeviceResolutionPresets ??= new(StringComparer.OrdinalIgnoreCase);
+        _settings.FastStreamDeviceDisplayScales ??= new(StringComparer.OrdinalIgnoreCase);
 
         var isWin = kind is SessionKind.WinStream or SessionKind.WinStreamTunnel
             || (profile.Protocol == ProtocolType.Rdp && profile.Network.P2pTargetDeviceId is not null);
@@ -2508,6 +2512,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 profile.Rdp.WinStreamSingleLayerHighRefresh = savedSingle;
             if (_settings.FastStreamDeviceAdaptResolutionModes.TryGetValue(key, out var savedAdapt))
                 profile.Rdp.WinStreamAdaptResolution = savedAdapt;
+            if (_settings.FastStreamDeviceResolutionPresets.TryGetValue(key, out var savedPreset))
+                profile.Rdp.WinStreamResolutionPreset = savedPreset;
+            if (_settings.FastStreamDeviceDisplayScales.TryGetValue(key, out var savedScale))
+                profile.Rdp.WinStreamDisplayScalePercent = Core.MacStream.MacStreamProtocol.NormalizeDisplayScalePercent(savedScale);
             return;
         }
 
@@ -2530,6 +2538,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 profile.Vnc.MacStream.SingleLayerHighRefresh = savedSingle;
             if (_settings.FastStreamDeviceAdaptResolutionModes.TryGetValue(key, out var savedAdapt))
                 profile.Vnc.MacStream.AdaptResolution = savedAdapt;
+            if (_settings.FastStreamDeviceResolutionPresets.TryGetValue(key, out var savedPreset))
+                profile.Vnc.MacStream.ResolutionPreset = savedPreset;
+            if (_settings.FastStreamDeviceDisplayScales.TryGetValue(key, out var savedScale))
+                profile.Vnc.MacStream.DisplayScalePercent = Core.MacStream.MacStreamProtocol.NormalizeDisplayScalePercent(savedScale);
         }
     }
 
@@ -2567,6 +2579,26 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         _settings.FastStreamDeviceAdaptResolutionModes ??= new(StringComparer.OrdinalIgnoreCase);
         _settings.FastStreamDeviceAdaptResolutionModes[ResolveFastStreamDeviceKey(profile)] = enabled;
+        if (_settingsStore is not null)
+        {
+            _ = _settingsStore.SaveAsync(_settings);
+        }
+    }
+
+    private void OnStreamResolutionPresetPersisted(ConnectionProfile profile, string preset)
+    {
+        _settings.FastStreamDeviceResolutionPresets ??= new(StringComparer.OrdinalIgnoreCase);
+        _settings.FastStreamDeviceResolutionPresets[ResolveFastStreamDeviceKey(profile)] = preset ?? string.Empty;
+        if (_settingsStore is not null)
+        {
+            _ = _settingsStore.SaveAsync(_settings);
+        }
+    }
+
+    private void OnStreamDisplayScalePersisted(ConnectionProfile profile, int scalePercent)
+    {
+        _settings.FastStreamDeviceDisplayScales ??= new(StringComparer.OrdinalIgnoreCase);
+        _settings.FastStreamDeviceDisplayScales[ResolveFastStreamDeviceKey(profile)] = scalePercent;
         if (_settingsStore is not null)
         {
             _ = _settingsStore.SaveAsync(_settings);

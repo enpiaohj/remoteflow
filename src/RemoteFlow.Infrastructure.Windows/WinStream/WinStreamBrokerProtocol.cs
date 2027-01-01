@@ -42,6 +42,9 @@ public static class WinStreamBrokerProtocol
     public const byte MsgWriteClipboardText = 0x0F;
     public const byte MsgWriteClipboardImage = 0x10;
     public const byte MsgWriteClipboardFiles = 0x11;
+    public const byte MsgApplyDisplaySettings = 0x12;
+    public const byte MsgRestoreDisplaySettings = 0x13;
+    public const byte MsgQueryDisplaySettings = 0x14;
 
     // Worker -> Client 消息类型
     public const byte MsgFrameReady = 0x81;
@@ -50,6 +53,8 @@ public static class WinStreamBrokerProtocol
     public const byte MsgClipboardTextChanged = 0x84;
     public const byte MsgClipboardImageChanged = 0x85;
     public const byte MsgClipboardFilesChanged = 0x86;
+    public const byte MsgDisplaySettingsResult = 0x87;
+    public const byte MsgDisplaySettingsCapability = 0x88;
 
     /// <summary>创建仅限本机的命名管道安全描述符：显式拒绝 Network SID，允许 SYSTEM/管理员完全控制、本机已认证用户读写。</summary>
     public static PipeSecurity CreateLocalOnlyPipeSecurity()
@@ -332,6 +337,9 @@ public sealed class WinStreamBrokerClient : IDisposable
     private volatile int _activeDisplay;
     private volatile bool _connected = true;
     private volatile bool _captureEnabled;
+    private volatile bool _supportsDisplaySettings;
+    private volatile bool _displaySettingsCapabilityKnown;
+    private readonly long _connectedAtMs = Environment.TickCount64;
     private int _virtualDisplayReadySignal;
     private bool _disposed;
 
@@ -341,9 +349,16 @@ public sealed class WinStreamBrokerClient : IDisposable
         _shm = shm;
         _logger = logger;
         _readLoop = Task.Run(ReadLoopAsync);
+        // 探测特权服务工作进程是否支持新的显示设置协议（旧版服务会忽略未知消息类型，不会回复）。
+        SendFireAndForget(WinStreamBrokerProtocol.BuildMessage(WinStreamBrokerProtocol.MsgQueryDisplaySettings));
     }
 
     public bool IsConnected => _connected && !_disposed;
+    /// <summary>特权服务 Worker 是否支持 MsgApplyDisplaySettings / MsgRestoreDisplaySettings（旧版服务为 false）。</summary>
+    public bool SupportsDisplaySettings => _supportsDisplaySettings;
+    /// <summary>能力探测是否已收到明确回复（或已超过 600ms 判定为旧版服务）。</summary>
+    public bool IsDisplaySettingsCapabilityKnown => _displaySettingsCapabilityKnown || Environment.TickCount64 - _connectedAtMs >= 600;
+    public event Action<bool>? DisplaySettingsCapabilityChanged;
     public bool IsCaptureEnabled => _captureEnabled;
     public bool IsSecureDesktop => _isSecureDesktop;
     public int DisplayCount => _displayCount;
@@ -448,6 +463,7 @@ public sealed class WinStreamBrokerClient : IDisposable
     public event Action<string>? ClipboardTextReceived;
     public event Action<byte[]>? ClipboardImageReceived;
     public event Action<IReadOnlyList<string>>? ClipboardFilesReceived;
+    public event Action<bool, bool, string>? DisplaySettingsApplied;
 
     public void WriteClipboardFiles(IReadOnlyList<string> paths)
     {
@@ -520,6 +536,26 @@ public sealed class WinStreamBrokerClient : IDisposable
         BinaryPrimitives.WriteInt32LittleEndian(p.Slice(4, 4), height);
         BinaryPrimitives.WriteInt32LittleEndian(p.Slice(8, 4), Math.Max(60, refreshHz));
         SendFireAndForget(WinStreamBrokerProtocol.BuildMessage(WinStreamBrokerProtocol.MsgResizeVirtualDisplay, p));
+    }
+
+    /// <summary>请求 Console Session 1 特权工作进程应用目标分辨率、刷新率与系统 DPI 缩放（兼容 Session 0 服务托管与虚拟/物理屏）。</summary>
+    public void ApplyDisplaySettings(int width, int height, int refreshHz, int scalePercent, int displayIndex = 0)
+    {
+        if (!IsConnected) return;
+        Span<byte> p = stackalloc byte[20];
+        BinaryPrimitives.WriteInt32LittleEndian(p[..4], width);
+        BinaryPrimitives.WriteInt32LittleEndian(p.Slice(4, 4), height);
+        BinaryPrimitives.WriteInt32LittleEndian(p.Slice(8, 4), Math.Max(60, refreshHz));
+        BinaryPrimitives.WriteInt32LittleEndian(p.Slice(12, 4), Math.Max(0, scalePercent));
+        BinaryPrimitives.WriteInt32LittleEndian(p.Slice(16, 4), Math.Max(0, displayIndex));
+        SendFireAndForget(WinStreamBrokerProtocol.BuildMessage(WinStreamBrokerProtocol.MsgApplyDisplaySettings, p));
+    }
+
+    /// <summary>通知 Console Session 1 特权工作进程恢复会话前原始显示分辨率与系统缩放。</summary>
+    public void RestoreDisplaySettings()
+    {
+        if (!IsConnected) return;
+        SendFireAndForget(WinStreamBrokerProtocol.BuildMessage(WinStreamBrokerProtocol.MsgRestoreDisplaySettings));
     }
 
     /// <summary>消费一次“虚拟显示器已就绪”通知（供主循环立即重置 DXGI 采集并切入 60fps GPU 编码）。</summary>
@@ -607,6 +643,23 @@ public sealed class WinStreamBrokerClient : IDisposable
                     var joined = System.Text.Encoding.UTF8.GetString(msg, 1, msg.Length - 1);
                     var paths = joined.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
                     if (paths.Length > 0) ClipboardFilesReceived?.Invoke(paths);
+                }
+                else if (msg[0] == WinStreamBrokerProtocol.MsgDisplaySettingsCapability && msg.Length >= 2)
+                {
+                    _supportsDisplaySettings = msg[1] != 0;
+                    _displaySettingsCapabilityKnown = true;
+                    _logger?.LogInformation("WinStream 特权服务显示设置协议：{Supported}", _supportsDisplaySettings ? "新版" : "旧版");
+                    DisplaySettingsCapabilityChanged?.Invoke(_supportsDisplaySettings);
+                }
+                else if (msg[0] == WinStreamBrokerProtocol.MsgDisplaySettingsResult && msg.Length >= 3)
+                {
+                    var ok = msg[1] != 0;
+                    var changed = msg[2] != 0;
+                    var summary = msg.Length > 3
+                        ? System.Text.Encoding.UTF8.GetString(msg, 3, msg.Length - 3)
+                        : string.Empty;
+                    _logger?.LogInformation("WinStream 特权服务显示设置结果：ok={Ok} changed={Changed} msg={Msg}", ok, changed, summary);
+                    DisplaySettingsApplied?.Invoke(ok, changed, summary);
                 }
             }
         }

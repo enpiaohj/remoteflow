@@ -9,6 +9,54 @@ namespace RemoteFlow.IntegrationTests;
 public sealed class WinStreamWindowsTests(ITestOutputHelper output)
 {
     [Fact]
+    public void Nv12_scaled_bilinear_keeps_corners_and_interpolates_all_channels()
+    {
+        byte[] bgra = [0, 0, 0, 255, 0, 0, 255, 255, 0, 255, 0, 255, 255, 255, 255, 255];
+        var nv12 = new byte[8 * 8 * 3 / 2];
+        MediaFoundationH264Encoder.ConvertBgraToNv12(bgra, 2, 2, 8, nv12, 8, 8);
+        Assert.Equal(16, nv12[0]);
+        Assert.Equal(63, nv12[7]);
+        Assert.Equal(172, nv12[56]);
+        Assert.Equal(235, nv12[63]);
+        Assert.Equal(128, nv12[64]);
+        Assert.Equal(128, nv12[65]);
+        Assert.Equal(127, nv12[94]); // 现有 BT.709 整数 U 系数和为 -1，与原尺寸白色一致。
+        Assert.Equal(128, nv12[95]);
+        // (3,3) 对应原图 (0.375,0.375)，RGB 为 (96,96,36)。
+        Assert.Equal(95, nv12[27]);
+    }
+
+    [Fact]
+    public void Deferred_display_retries_use_uptime_even_in_a_new_session()
+    {
+        long uptime = 432_000_000;
+        var retry = new WinStreamHostSessionFactory.DisplayRetry(() => uptime);
+        Assert.True(retry.IsDue);
+        for (var i = 0; i < 3; i++)
+        {
+            retry.Defer();
+            uptime += 1999;
+            Assert.False(retry.IsDue);
+            uptime++;
+            Assert.True(retry.IsDue);
+        }
+        retry.Defer();
+        retry.Reset();
+        Assert.True(retry.IsDue);
+    }
+
+    [Theory]
+    [InlineData(2880, 1514, 2880, 1514)]
+    [InlineData(2881, 1515, 2880, 1514)]
+    [InlineData(1440, 900, 1440, 810)]
+    [InlineData(1080, 1920, 1080, 608)]
+    [InlineData(7680, 4320, 3840, 2160)]
+    public void Secure_video_fills_nearby_aspects_but_preserves_wide_differences(int w, int h, int ew, int eh)
+    {
+        Assert.Equal((ew, eh), WinStreamHostSessionFactory.SecureVideoSize(2560, 1440, w, h));
+    }
+
+    [Fact]
     public void DxgiOutputDesc_layout_matches_native_x64_and_has_no_managed_references()
     {
         // 回归（v2.0 审查）：函数指针调用不走封送，该结构必须 blittable 且与原生 96 字节一致，
@@ -615,7 +663,6 @@ public sealed class WinStreamWindowsTests(ITestOutputHelper output)
         Assert.Contains("<width>1920</width><height>1080</height>", xml);
         Assert.Contains("<width>2560</width><height>1600</height>", xml);
         Assert.Contains("<HardwareCursor>true</HardwareCursor>", xml);
-        Assert.Contains("<D3D12SwapChain>true</D3D12SwapChain>", xml);
 
         var xmlCustom = WinStreamVirtualDisplayManager.BuildVddSettingsXml(1920, 930);
         Assert.Contains("<width>1920</width><height>930</height>", xmlCustom);
@@ -643,6 +690,21 @@ public sealed class WinStreamWindowsTests(ITestOutputHelper output)
                 .GetManifestResourceStream(WinStreamVirtualDisplayManager.EmbeddedResourceName);
             Assert.NotNull(res);
             using var zip = new System.IO.Compression.ZipArchive(res!, System.IO.Compression.ZipArchiveMode.Read);
+            // 兼容版驱动从 options 读取设置。按随包模板验证，支持 iddcx 的驱动仍需启用 D3D12。
+            var templateEntry = zip.GetEntry("vdd_settings.xml");
+            Assert.NotNull(templateEntry);
+            using var templateStream = templateEntry.Open();
+            var template = System.Xml.Linq.XElement.Load(templateStream);
+            var generated = System.Xml.Linq.XElement.Parse(xml);
+            if (template.Element("iddcx") is not null)
+                Assert.Contains("<D3D12SwapChain>true</D3D12SwapChain>", xml);
+            else
+            {
+                var options = Assert.IsType<System.Xml.Linq.XElement>(template.Element("options"));
+                foreach (var option in options.Elements())
+                    Assert.Equal(option.Value, generated.Element("options")?.Element(option.Name)?.Value);
+            }
+
             var dllEntry = zip.GetEntry("MttVDD.dll");
             Assert.NotNull(dllEntry);
             var dllOut = Path.Combine(tmpDir, "MttVDD.dll");

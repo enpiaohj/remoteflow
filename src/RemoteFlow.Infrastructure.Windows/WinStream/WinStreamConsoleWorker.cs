@@ -37,6 +37,10 @@ public static class WinStreamConsoleWorker
     // 当前物理合盖状态：-1=未知/无合盖（台式机），0=合盖，1=开盖（由 GUID_LIDSWITCH_STATE_CHANGE 实时推送）。
     private static int _lidState = -1;
     private static int _activePipeClients;
+    // 由采集/输入线程的 ThreadDesktopTracker 持续维护的当前输入桌面安全状态。
+    // 线程池线程调用 OpenInputDesktop 判定桌面不可靠（无桌面关联时可能误判 Winlogon），故优先使用该缓存。
+    private static volatile bool _workerDesktopKnown;
+    private static volatile bool _workerInputSecure;
 
     public static int Run(Action<string>? log = null)
     {
@@ -539,6 +543,155 @@ public static class WinStreamConsoleWorker
                         break;
                     }
 
+                    case WinStreamBrokerProtocol.MsgApplyDisplaySettings when msg.Length >= 21:
+                    {
+                        var dw = BinaryPrimitives.ReadInt32LittleEndian(msg.AsSpan(1, 4));
+                        var dh = BinaryPrimitives.ReadInt32LittleEndian(msg.AsSpan(5, 4));
+                        var dhz = BinaryPrimitives.ReadInt32LittleEndian(msg.AsSpan(9, 4));
+                        var dscale = BinaryPrimitives.ReadInt32LittleEndian(msg.AsSpan(13, 4));
+                        var didx = BinaryPrimitives.ReadInt32LittleEndian(msg.AsSpan(17, 4));
+                        _ = Task.Run(() =>
+                        {
+                            void ReplyDisplayResult(bool ok, bool changed, string summary)
+                            {
+                                var textBytes = string.IsNullOrEmpty(summary)
+                                    ? Array.Empty<byte>()
+                                    : System.Text.Encoding.UTF8.GetBytes(summary);
+                                var payload = new byte[2 + textBytes.Length];
+                                payload[0] = ok ? (byte)1 : (byte)0;
+                                payload[1] = changed ? (byte)1 : (byte)0;
+                                if (textBytes.Length > 0) Buffer.BlockCopy(textBytes, 0, payload, 2, textBytes.Length);
+                                SendPacket(WinStreamBrokerProtocol.BuildMessage(WinStreamBrokerProtocol.MsgDisplaySettingsResult, payload));
+                            }
+
+                            if (IsCurrentInputDesktopWinlogon())
+                            {
+                                log("当前处于 Winlogon 安全桌面，暂缓应用显示设置");
+                                ReplyDisplayResult(false, false, "当前处于安全桌面，解锁后将自动应用显示设置");
+                                return;
+                            }
+
+                            // 仅调缩放（保持远程默认分辨率）：直接对当前活动显示器应用 Windows CCD DPI 缩放。
+                            if (dw < 800 || dh < 480)
+                            {
+                                if (dscale < 100)
+                                {
+                                    var restored = WinStreamVirtualDisplayManager.RestoreDisplayDpiScale(log);
+                                    ReplyDisplayResult(true, restored, restored ? "已恢复远程默认缩放" : string.Empty);
+                                    return;
+                                }
+
+                                bool dpiOk;
+                                bool dpiChanged = false;
+                                if (WinStreamVirtualDisplayManager.IsVirtualDisplayEnabled())
+                                {
+                                    dpiOk = WinStreamVirtualDisplayManager.TryApplyVirtualDisplayDpiScale(dscale, log);
+                                    dpiChanged = dpiOk;
+                                }
+                                else
+                                {
+                                    dpiOk = WinStreamVirtualDisplayManager.TryApplyDisplayDpiScale(didx, dscale, out dpiChanged, log);
+                                }
+                                ReplyDisplayResult(dpiOk, dpiChanged,
+                                    dpiOk ? $"远程缩放已设为 {dscale}%" : $"当前显示器暂不支持将缩放设为 {dscale}%");
+                                return;
+                            }
+
+                            if (WinStreamVirtualDisplayManager.IsVirtualDisplayEnabled())
+                            {
+                                var resized = WinStreamVirtualDisplayManager.TryResizeActiveVirtualDisplay(dw, dh, log, dhz);
+                                var dpiApplied = false;
+                                if (dscale >= 100)
+                                {
+                                    Thread.Sleep(250);
+                                    dpiApplied = WinStreamVirtualDisplayManager.TryApplyVirtualDisplayDpiScale(dscale, log);
+                                }
+                                var scaleSuffix = dpiApplied ? $"，缩放 {dscale}%" : string.Empty;
+                                ReplyDisplayResult(resized || dpiApplied, resized || dpiApplied,
+                                    resized
+                                        ? $"远程显示分辨率已设为 {dw} × {dh}{scaleSuffix}"
+                                        : (dpiApplied ? $"远程缩放已设为 {dscale}%" : $"无法将虚拟显示器切换为 {dw} × {dh}"));
+                            }
+                            else if (WinStreamVirtualDisplayManager.TryApplyPhysicalDisplayResolution(didx, dw, dh, dhz, out var physSummary, out var physChanged, log))
+                            {
+                                var dpiChanged = false;
+                                var dpiOk = false;
+                                if (dscale >= 100)
+                                {
+                                    Thread.Sleep(200);
+                                    dpiOk = WinStreamVirtualDisplayManager.TryApplyDisplayDpiScale(didx, dscale, out dpiChanged, log);
+                                }
+                                var msgText = !string.IsNullOrWhiteSpace(physSummary)
+                                    ? (dpiOk ? $"{physSummary}，缩放 {dscale}%" : physSummary)
+                                    : (dpiOk ? $"远程缩放已设为 {dscale}%" : string.Empty);
+                                ReplyDisplayResult(true, physChanged || dpiChanged, msgText);
+                            }
+                            else
+                            {
+                                var vddOk = WinStreamVirtualDisplayManager.ActivateForRemoteSession(dw, dh, log, dhz);
+                                if (vddOk)
+                                {
+                                    Volatile.Write(ref virtualDisplayActive, 1);
+                                    var dpiOk = false;
+                                    if (dscale >= 100)
+                                    {
+                                        Thread.Sleep(450);
+                                        dpiOk = WinStreamVirtualDisplayManager.TryApplyVirtualDisplayDpiScale(dscale, log);
+                                    }
+                                    SendPacket(WinStreamBrokerProtocol.BuildMessage(WinStreamBrokerProtocol.MsgVirtualDisplayResult, [1]));
+                                    var scaleSuffix = dpiOk ? $"，缩放 {dscale}%" : string.Empty;
+                                    ReplyDisplayResult(true, true, $"远程显示分辨率已设为 {dw} × {dh}{scaleSuffix}（虚拟显示器）");
+                                }
+                                else if (dscale >= 100 && WinStreamVirtualDisplayManager.TryApplyDisplayDpiScale(didx, dscale, out var fallbackDpiChanged, log))
+                                {
+                                    // 物理屏不支持自定义分辨率且未启用虚拟屏时，仍独立完成系统 DPI 缩放，不让缩放一起失效。
+                                    ReplyDisplayResult(true, fallbackDpiChanged, $"物理显示器不支持 {dw} × {dh}，已保留原生分辨率并将缩放设为 {dscale}%");
+                                }
+                                else
+                                {
+                                    ReplyDisplayResult(false, false, $"当前物理显示器不支持 {dw} × {dh}");
+                                }
+                            }
+                        });
+                        break;
+                    }
+
+                    case WinStreamBrokerProtocol.MsgQueryDisplaySettings:
+                        SendPacket(WinStreamBrokerProtocol.BuildMessage(WinStreamBrokerProtocol.MsgDisplaySettingsCapability, [1]));
+                        break;
+
+                    case WinStreamBrokerProtocol.MsgRestoreDisplaySettings:
+                        _ = Task.Run(() =>
+                        {
+                            if (IsCurrentInputDesktopWinlogon())
+                            {
+                                log("当前处于 Winlogon 安全桌面，暂缓恢复显示设置");
+                                var deferredBytes = System.Text.Encoding.UTF8.GetBytes("当前处于安全桌面，解锁后将自动应用显示设置");
+                                var deferredPayload = new byte[2 + deferredBytes.Length];
+                                deferredPayload[0] = 0;
+                                deferredPayload[1] = 0;
+                                Buffer.BlockCopy(deferredBytes, 0, deferredPayload, 2, deferredBytes.Length);
+                                SendPacket(WinStreamBrokerProtocol.BuildMessage(WinStreamBrokerProtocol.MsgDisplaySettingsResult, deferredPayload));
+                                return;
+                            }
+                            var r1 = WinStreamVirtualDisplayManager.RestoreDisplayDpiScale(log);
+                            var r2 = WinStreamVirtualDisplayManager.RestorePhysicalDisplayResolution(log);
+                            var r3 = false;
+                            if (Interlocked.Exchange(ref virtualDisplayActive, 0) != 0
+                                || WinStreamVirtualDisplayManager.IsVirtualDisplayEnabled())
+                            {
+                                // 适配本机分辨率期间按需启用的虚拟屏随「远程默认」一并回收（合盖/无头时内部会自动保留，防 LSM 死锁）。
+                                r3 = WinStreamVirtualDisplayManager.DeactivateAfterRemoteSession(Volatile.Read(ref _lidState), log);
+                            }
+                            var textBytes = System.Text.Encoding.UTF8.GetBytes("已恢复远程默认显示设置");
+                            var payload = new byte[2 + textBytes.Length];
+                            payload[0] = 1;
+                            payload[1] = (r1 || r2 || r3) ? (byte)1 : (byte)0;
+                            Buffer.BlockCopy(textBytes, 0, payload, 2, textBytes.Length);
+                            SendPacket(WinStreamBrokerProtocol.BuildMessage(WinStreamBrokerProtocol.MsgDisplaySettingsResult, payload));
+                        });
+                        break;
+
                     case WinStreamBrokerProtocol.MsgInjectRelativeMouse:
                     case WinStreamBrokerProtocol.MsgInjectAbsoluteMouse:
                     case WinStreamBrokerProtocol.MsgInjectHorizontalWheel:
@@ -562,6 +715,8 @@ public static class WinStreamConsoleWorker
             inputQueue.CompleteAdding();
             try { captureThread.Join(1500); } catch { }
             try { inputThread.Join(1500); } catch { }
+            WinStreamVirtualDisplayManager.RestoreDisplayDpiScale(log);
+            WinStreamVirtualDisplayManager.RestorePhysicalDisplayResolution(log);
             if (Interlocked.Exchange(ref virtualDisplayActive, 0) != 0
                 || WinStreamVirtualDisplayManager.IsVirtualDisplayEnabled())
             {
@@ -681,6 +836,9 @@ public static class WinStreamConsoleWorker
 
     private static bool IsCurrentInputDesktopWinlogon()
     {
+        // 优先使用采集/输入线程持续同步的桌面状态：本方法常在线程池线程执行，
+        // 其 OpenInputDesktop 结果不可靠（可能误判为 Winlogon 或失败）。
+        if (_workerDesktopKnown) return _workerInputSecure;
         var hDesk = OpenInputDesktop(0, false, DesktopAllAccess);
         if (hDesk == IntPtr.Zero) return true;
         try
@@ -829,6 +987,8 @@ public static class WinStreamConsoleWorker
             var name = GetDesktopName(hDesk);
             if (!string.IsNullOrEmpty(name) && string.Equals(name, _currentName, StringComparison.OrdinalIgnoreCase))
             {
+                _workerDesktopKnown = true;
+                _workerInputSecure = IsSecureDesktop;
                 CloseDesktop(hDesk);
                 return false;
             }
@@ -842,6 +1002,8 @@ public static class WinStreamConsoleWorker
             var prev = _currentDesktop;
             _currentDesktop = hDesk;
             _currentName = name;
+            _workerDesktopKnown = true;
+            _workerInputSecure = IsSecureDesktop;
             if (prev != IntPtr.Zero) CloseDesktop(prev);
             var prevGlobal = Interlocked.Exchange(ref _lastLoggedGlobalDesktop, name);
             if (!string.Equals(prevGlobal, name, StringComparison.OrdinalIgnoreCase))

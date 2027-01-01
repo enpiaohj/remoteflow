@@ -27,6 +27,9 @@ public interface IFastStreamSessionController
     string CurrentQualityBadgeLabel { get; }
     bool IsFitMode { get; }
     bool IsAdaptResolution { get; }
+    string ResolutionPreset { get; }
+    int DisplayScalePercent { get; }
+    int ResolvedAutoDisplayScalePercent { get; }
     bool HasMultipleDisplays { get; }
     bool SupportsCtrlAltDel { get; }
     string FallbackStandardLabel { get; }
@@ -38,6 +41,8 @@ public interface IFastStreamSessionController
     void SetFitMode(bool fit);
     void ToggleScaleMode();
     void ToggleAdaptResolution();
+    void SetResolutionMode(bool adaptResolution, string preset);
+    void SetDisplayScalePercent(int percent);
     void RefreshKeyFrame();
     void CycleDisplay();
     void SendCtrlAltDel();

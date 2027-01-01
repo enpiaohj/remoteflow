@@ -202,7 +202,7 @@
                         Margin="0,0,2,0"
                         Focusable="False"
                         Click="OnStreamScaleClick"
-                        ToolTip="选择画面缩放模式（等比适应 / 1:1 原始 / 拉伸铺满）"
+                        ToolTip="视图缩放模式（适应窗口 / 实际大小 / 填充窗口）"
                         AutomationProperties.Name="选择画面缩放模式"
                         FocusVisualStyle="{x:Null}">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">

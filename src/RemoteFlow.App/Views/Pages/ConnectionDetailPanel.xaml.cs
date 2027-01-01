@@ -173,7 +173,8 @@ public partial class ConnectionDetailPanel : UserControl
         {
             var vncItem = new MenuItem
             {
-                Header = "以标准 VNC 连接（兼容锁屏）",
+                Header = "标准 VNC",
+                ToolTip = "使用标准 VNC 协议连接（兼容远程锁屏与登录界面）",
                 Command = vm.OpenStandardVncForRowCommand,
                 CommandParameter = item,
             }.WithIcon("Ui.ProtocolVnc");

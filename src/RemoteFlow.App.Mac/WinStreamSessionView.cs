@@ -25,10 +25,7 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
     private readonly StreamWebViewHost _host = new();
     private readonly NSView _noticeBanner;
     private readonly NSTextField _noticeLabel;
-    private readonly NSView _overlayCard;
-    private readonly NSTextField _statusLabel;
-    private readonly NSButton _reconnectBtn;
-    private readonly NSButton _fallbackRdpOverlayBtn;
+    private readonly SessionStatusOverlay _statusOverlay;
     private readonly NSView _toastPill;
     private readonly NSTextField _toastLabel;
 
@@ -47,6 +44,10 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
     private bool _detached;
     private int _lastReportedW;
     private int _lastReportedH;
+    private int _lastReportedScalePct;
+    private string _resolutionPreset = string.Empty;
+    private int _displayScalePercent;
+    private int _resolvedAutoScalePercent;
     private int _decodedFps;
     private double _decodeMs;
     private string _rendererName = "WebGL2";
@@ -75,7 +76,7 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
     public string LinkBadgeText => _linkBadgeText;
     public string FullTelemetryText => _fullTelemetry;
     public int QualityIndex => (int)_session.CurrentQuality;
-    public string[] QualityLabels { get; } = ["流畅（低延迟）", "均衡（60Hz）", "超清原画（高刷）"];
+    public string[] QualityLabels { get; } = ["流畅优先", "高清均衡（推荐）", "超清原画"];
     public string CurrentQualityBadgeLabel
     {
         get
@@ -92,10 +93,13 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
     }
     public bool IsFitMode => _fitMode;
     public bool IsAdaptResolution => _session.AdaptResolution;
+    public string ResolutionPreset => _resolutionPreset;
+    public int DisplayScalePercent => _displayScalePercent;
+    public int ResolvedAutoDisplayScalePercent => _resolvedAutoScalePercent;
     public event Action<bool>? AdaptResolutionToggled;
     public bool HasMultipleDisplays => _session.DisplayCount > 1;
     public bool SupportsCtrlAltDel => true;
-    public string FallbackStandardLabel => "切换到标准 RDP";
+    public string FallbackStandardLabel => "标准 RDP";
 
     public FastStreamQualitySnapshot GetQualitySnapshot()
     {
@@ -160,7 +164,9 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
     {
         _session = session;
         _logger = logger;
-        _fitMode = !session.AdaptResolution;
+        _resolutionPreset = session.Profile.Rdp.WinStreamResolutionPreset ?? string.Empty;
+        _displayScalePercent = RemoteFlow.Core.MacStream.MacStreamProtocol.NormalizeDisplayScalePercent(session.Profile.Rdp.WinStreamDisplayScalePercent);
+        _fitMode = !(session.AdaptResolution && string.IsNullOrEmpty(_resolutionPreset));
         TranslatesAutoresizingMaskIntoConstraints = false;
         WantsLayer = true;
         Layer!.BackgroundColor = NSColor.FromRgb(12 / 255f, 13 / 255f, 16 / 255f).CGColor;
@@ -195,59 +201,18 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
             _noticeBanner.HeightAnchor.ConstraintEqualTo(36),
         });
 
-        // ── 连接中 / 断开浮层卡片 ──
-        _overlayCard = new NSView { TranslatesAutoresizingMaskIntoConstraints = false, WantsLayer = true };
-        _overlayCard.Layer!.CornerRadius = 10;
-        _overlayCard.Layer.BackgroundColor = NSColor.FromRgba(20 / 255f, 22 / 255f, 28 / 255f, 0.90f).CGColor;
-        _overlayCard.Layer.BorderWidth = 1;
-        _overlayCard.Layer.BorderColor = NSColor.White.ColorWithAlphaComponent(0.10f).CGColor;
-
-        _statusLabel = new NSTextField
-        {
-            StringValue = "正在建立 Windows 高速画面连接…",
-            Bordered = false, Editable = false, Selectable = false, DrawsBackground = false,
-            Alignment = NSTextAlignment.Center,
-            Font = NSFont.SystemFontOfSize(13.5f, NSFontWeight.Medium),
-            TextColor = NSColor.White,
-            LineBreakMode = NSLineBreakMode.ByWordWrapping,
-            MaximumNumberOfLines = 4,
-            PreferredMaxLayoutWidth = 420,
-            TranslatesAutoresizingMaskIntoConstraints = false,
-        };
-        _reconnectBtn = MakeBarButton("重新连接", () => ReconnectRequested?.Invoke(this, EventArgs.Empty));
-        _reconnectBtn.Hidden = true;
-        _fallbackRdpOverlayBtn = MakeBarButton("以标准 RDP 打开", () => FallbackStandardRdpRequested?.Invoke(this, EventArgs.Empty));
-        _fallbackRdpOverlayBtn.Hidden = true;
-
-        var overlayBtns = new NSStackView
-        {
-            Orientation = NSUserInterfaceLayoutOrientation.Horizontal,
-            Spacing = 8,
-            DetachesHiddenViews = true,
-            TranslatesAutoresizingMaskIntoConstraints = false,
-        };
-        overlayBtns.AddArrangedSubview(_reconnectBtn);
-        overlayBtns.AddArrangedSubview(_fallbackRdpOverlayBtn);
-
-        var overlayCol = new NSStackView
-        {
-            Orientation = NSUserInterfaceLayoutOrientation.Vertical,
-            Alignment = NSLayoutAttribute.CenterX,
-            Spacing = 12,
-            EdgeInsets = new NSEdgeInsets(18, 24, 18, 24),
-            DetachesHiddenViews = true,
-            TranslatesAutoresizingMaskIntoConstraints = false,
-        };
-        overlayCol.AddArrangedSubview(_statusLabel);
-        overlayCol.AddArrangedSubview(overlayBtns);
-        _overlayCard.AddSubview(overlayCol);
-        NSLayoutConstraint.ActivateConstraints(new[]
-        {
-            overlayCol.LeadingAnchor.ConstraintEqualTo(_overlayCard.LeadingAnchor),
-            overlayCol.TrailingAnchor.ConstraintEqualTo(_overlayCard.TrailingAnchor),
-            overlayCol.TopAnchor.ConstraintEqualTo(_overlayCard.TopAnchor),
-            overlayCol.BottomAnchor.ConstraintEqualTo(_overlayCard.BottomAnchor),
-        });
+        // ── 连接中 / 断开统一状态层（无硬黑框、不裁边，深浅色自适应）──
+        var targetAddr = session.Profile.Network.P2pTargetDeviceId is { } targetId && targetId != Guid.Empty
+            ? RemoteFlow.Core.P2p.HardwareDeviceIdentity.FormatDeviceCode(targetId)
+            : $"{session.Profile.Host}:{session.Profile.Port}";
+        _statusOverlay = new SessionStatusOverlay(
+            title: session.Profile.Name,
+            subtitle: targetAddr,
+            symbolName: "bolt.horizontal.fill",
+            onReconnect: () => ReconnectRequested?.Invoke(this, EventArgs.Empty),
+            fallbackLabel: "标准 RDP",
+            onFallback: () => FallbackStandardRdpRequested?.Invoke(this, EventArgs.Empty));
+        _statusOverlay.ShowConnecting("正在建立高速连接…");
 
         // ── 底部居中轻量 Toast 浮层（文件同步进度 / 粘贴就绪提示，3 秒自动消失）──
         _toastPill = new NSView { TranslatesAutoresizingMaskIntoConstraints = false, WantsLayer = true, Hidden = true };
@@ -276,7 +241,7 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
 
         AddSubview(_host);
         AddSubview(_noticeBanner);
-        AddSubview(_overlayCard);
+        AddSubview(_statusOverlay);
         AddSubview(_toastPill);
 
         NSLayoutConstraint.ActivateConstraints(new[]
@@ -290,8 +255,10 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
             _noticeBanner.TrailingAnchor.ConstraintEqualTo(TrailingAnchor),
             _noticeBanner.TopAnchor.ConstraintEqualTo(TopAnchor),
 
-            _overlayCard.CenterXAnchor.ConstraintEqualTo(_host.CenterXAnchor),
-            _overlayCard.CenterYAnchor.ConstraintEqualTo(_host.CenterYAnchor),
+            _statusOverlay.LeadingAnchor.ConstraintEqualTo(LeadingAnchor),
+            _statusOverlay.TrailingAnchor.ConstraintEqualTo(TrailingAnchor),
+            _statusOverlay.TopAnchor.ConstraintEqualTo(TopAnchor),
+            _statusOverlay.BottomAnchor.ConstraintEqualTo(BottomAnchor),
 
             _toastPill.CenterXAnchor.ConstraintEqualTo(_host.CenterXAnchor),
             _toastPill.BottomAnchor.ConstraintEqualTo(_host.BottomAnchor, -22),
@@ -384,14 +351,72 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
     public void ToggleScaleMode() => SetFitMode(!_fitMode);
 
     public void ToggleAdaptResolution()
+        => SetResolutionMode(!_session.AdaptResolution, string.Empty);
+
+    public void SetResolutionMode(bool adaptResolution, string preset)
     {
-        var next = !_session.AdaptResolution;
-        SetFitMode(!next);
-        var scale = Math.Min((double)(Window?.BackingScaleFactor ?? 1), 2.0);
-        var w = ((int)Math.Floor(_host.Bounds.Width * scale)) & ~1;
-        var h = ((int)Math.Floor(_host.Bounds.Height * scale)) & ~1;
-        _ = _session.SetAdaptResolutionAsync(next, w >= 640 ? w : 0, h >= 480 ? h : 0, scale);
-        AdaptResolutionToggled?.Invoke(next);
+        var normPreset = RemoteFlow.Core.MacStream.MacStreamProtocol.TryParseResolutionPreset(preset, out var pw, out var ph)
+            ? $"{pw}x{ph}"
+            : string.Empty;
+        if (!string.IsNullOrEmpty(normPreset))
+            adaptResolution = true;
+
+        _resolutionPreset = normPreset;
+        _session.Profile.Rdp.WinStreamAdaptResolution = adaptResolution;
+        _session.Profile.Rdp.WinStreamResolutionPreset = normPreset;
+        if (!adaptResolution)
+        {
+            _displayScalePercent = 0;
+            _session.Profile.Rdp.WinStreamDisplayScalePercent = 0;
+        }
+        SetFitMode(!(adaptResolution && string.IsNullOrEmpty(normPreset)));
+
+        if (!adaptResolution)
+        {
+            _ = _session.SetAdaptResolutionAsync(false, 0, 0, 1.0);
+            ShowToast("已切换为使用远程默认分辨率，正在恢复远程显示设置…");
+        }
+        else
+        {
+            ReportPhysicalViewport(forceAdaptCommand: true);
+            var scaleLabel = _displayScalePercent > 0
+                ? $"{_displayScalePercent}%"
+                : (_resolvedAutoScalePercent > 0 ? $"自动（{_resolvedAutoScalePercent}%）" : "自动");
+            ShowToast(!string.IsNullOrEmpty(normPreset)
+                ? $"正在将远程显示分辨率设为 {pw} × {ph}，缩放 {scaleLabel}…"
+                : $"正在匹配客户端窗口分辨率，缩放 {scaleLabel}…");
+        }
+        AdaptResolutionToggled?.Invoke(adaptResolution);
+        SessionChromeUpdated?.Invoke();
+    }
+
+    public void SetDisplayScalePercent(int percent)
+    {
+        var norm = RemoteFlow.Core.MacStream.MacStreamProtocol.NormalizeDisplayScalePercent(percent);
+        _displayScalePercent = norm;
+        _session.Profile.Rdp.WinStreamDisplayScalePercent = norm;
+        if (!_session.AdaptResolution)
+        {
+            // 保持「远程默认」分辨率不变，仅调整远程 Windows 系统缩放比例
+            var backingScale = Math.Min((double)(Window?.BackingScaleFactor ?? 1), 2.0);
+            var physW = ((int)Math.Floor(_host.Bounds.Width * backingScale)) & ~1;
+            var physH = ((int)Math.Floor(_host.Bounds.Height * backingScale)) & ~1;
+            var remoteW = _session.RemoteWidth > 0 ? _session.RemoteWidth : physW;
+            var remoteH = _session.RemoteHeight > 0 ? _session.RemoteHeight : physH;
+            var autoScalePct = RemoteFlow.Core.MacStream.MacStreamProtocol.ResolveOptimalDisplayScalePercent(
+                remoteW, remoteH, physW, physH, backingScale);
+            _resolvedAutoScalePercent = autoScalePct;
+            var effectivePct = norm > 0 ? norm : autoScalePct;
+            _ = _session.SetDisplayScaleOnlyAsync(effectivePct / 100.0);
+            ShowToast(norm > 0 ? $"正在将远程缩放设为 {norm}%…" : $"正在将远程缩放设为自动（{autoScalePct}%）…");
+            SessionChromeUpdated?.Invoke();
+            return;
+        }
+        ReportPhysicalViewport(forceAdaptCommand: true);
+        var scaleLabel = norm > 0
+            ? $"{norm}%"
+            : (_resolvedAutoScalePercent > 0 ? $"自动（{_resolvedAutoScalePercent}%）" : "自动");
+        ShowToast($"正在将远程缩放设为 {scaleLabel}…");
         SessionChromeUpdated?.Invoke();
     }
 
@@ -409,17 +434,31 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
     public void RequestReconnect() => ReconnectRequested?.Invoke(this, EventArgs.Empty);
     public void RequestFullScreen() => FullScreenRequested?.Invoke(this, EventArgs.Empty);
 
-    private void ReportPhysicalViewport()
+    private void ReportPhysicalViewport(bool forceAdaptCommand = false)
     {
         if (_detached || _session.State != ConnectionState.Connected) return;
-        var scale = Math.Min((double)(Window?.BackingScaleFactor ?? 1), 2.0);
-        var w = ((int)Math.Floor(_host.Bounds.Width * scale)) & ~1;
-        var h = ((int)Math.Floor(_host.Bounds.Height * scale)) & ~1;
-        if (w < 320 || h < 240) return;
-        if (Math.Abs(w - _lastReportedW) < 4 && Math.Abs(h - _lastReportedH) < 4) return;
-        _lastReportedW = w;
-        _lastReportedH = h;
-        _ = _session.SetClientViewportAsync(w, h, scale);
+        var backingScale = Math.Min((double)(Window?.BackingScaleFactor ?? 1), 2.0);
+        var physW = ((int)Math.Floor(_host.Bounds.Width * backingScale)) & ~1;
+        var physH = ((int)Math.Floor(_host.Bounds.Height * backingScale)) & ~1;
+        var (targetW, targetH) = RemoteFlow.Core.MacStream.MacStreamProtocol.TryParseResolutionPreset(_resolutionPreset, out var pw, out var ph)
+            ? (pw, ph)
+            : (physW, physH);
+        if (targetW < 320 || targetH < 240) return;
+
+        var autoScalePct = RemoteFlow.Core.MacStream.MacStreamProtocol.ResolveOptimalDisplayScalePercent(
+            targetW, targetH, physW, physH, backingScale);
+        _resolvedAutoScalePercent = autoScalePct;
+        var effectiveScalePct = _displayScalePercent > 0 ? _displayScalePercent : autoScalePct;
+
+        if (!forceAdaptCommand && Math.Abs(targetW - _lastReportedW) < 4 && Math.Abs(targetH - _lastReportedH) < 4 && effectiveScalePct == _lastReportedScalePct)
+            return;
+        _lastReportedW = targetW;
+        _lastReportedH = targetH;
+        _lastReportedScalePct = effectiveScalePct;
+        if (forceAdaptCommand)
+            _ = _session.SetAdaptResolutionAsync(true, targetW, targetH, effectiveScalePct / 100.0);
+        else
+            _ = _session.SetClientViewportAsync(targetW, targetH, effectiveScalePct / 100.0);
     }
 
     private void OnConnectNoticeChanged(object? sender, EventArgs e)
@@ -429,7 +468,7 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
         NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
         {
             if (_detached || _firstFrameSeen) return;
-            _statusLabel.StringValue = notice;
+            _statusOverlay.ShowConnecting(notice);
             _fullTelemetry = notice;
             SessionChromeUpdated?.Invoke();
         });
@@ -449,14 +488,11 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
                 case ConnectionState.Disconnected:
                     _firstFrameTimer?.Invalidate();
                     var msg = string.IsNullOrWhiteSpace(_session.ErrorMessage)
-                        ? "Windows 高速画面会话已断开"
+                        ? "会话已断开"
                         : _session.ErrorMessage;
-                    _statusLabel.StringValue = msg;
+                    _statusOverlay.ShowError(msg);
                     _linkBadgeText = "已断开";
                     _fullTelemetry = msg;
-                    _overlayCard.Hidden = false;
-                    _reconnectBtn.Hidden = false;
-                    _fallbackRdpOverlayBtn.Hidden = false;
                     SessionChromeUpdated?.Invoke();
                     break;
             }
@@ -466,12 +502,10 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
     private void OnConnectedUi()
     {
         _connectedSinceUtc ??= DateTime.UtcNow;
-        _reconnectBtn.Hidden = true;
-        _fallbackRdpOverlayBtn.Hidden = true;
         _linkBadgeText = _lastRttMs >= 0 ? $"{_session.TransportMode} {_lastRttMs}ms" : _session.TransportMode;
         if (!_firstFrameSeen)
         {
-            _statusLabel.StringValue = "已连接，正在等待 Windows 高速画面首帧…";
+            _statusOverlay.ShowConnecting("已连接，正在加载远程桌面…");
         }
         if (_supportsHevc)
         {
@@ -499,7 +533,7 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
         _logger?.LogInformation("WinStream (macOS) 启动播放器：expected={W}x{H} ws={Ws} hevc={Hevc}",
             _session.RemoteWidth, _session.RemoteHeight, _session.BridgeWebSocketUrl, _supportsHevc);
 
-        _host.PostJson(new { type = "placeholder", visible = true, text = "正在等待 Windows 高速画面首帧…" });
+        _host.PostJson(new { type = "placeholder", visible = false, text = string.Empty });
         _host.PostJson(new
         {
             type = "start",
@@ -520,7 +554,7 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
         {
             if (_detached || _firstFrameSeen || _session.State != ConnectionState.Connected) return;
             _logger?.LogWarning("WinStream (macOS) 8s 未收到首帧，补请求关键帧");
-            _statusLabel.StringValue = "已连接但首帧较慢，正在重新请求关键帧…";
+            _statusOverlay.ShowConnecting("首帧较慢，正在重新请求画面…");
             _ = _session.RequestKeyFrameAsync();
         });
         NSRunLoop.Main.AddTimer(_firstFrameTimer, NSRunLoopMode.Common);
@@ -542,6 +576,11 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
                 _playerReady = true;
                 _supportsHevc = msg.TryGetProperty("supportsHevc", out var hevcEl) && hevcEl.ValueKind == JsonValueKind.True;
                 var probe = msg.TryGetProperty("hevcProbe", out var pEl) ? pEl.GetString() : string.Empty;
+                if (_supportsHevc && System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture == System.Runtime.InteropServices.Architecture.X64)
+                {
+                    _supportsHevc = false;
+                    probe = $"{probe} [x64-force-h264]";
+                }
                 _logger?.LogInformation("WinStream (macOS) WebCodecs 播放器就绪：supportsHevc={Hevc} probe={Probe}", _supportsHevc, probe);
                 if (_supportsHevc)
                 {
@@ -550,10 +589,23 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
                 if (msg.TryGetProperty("viewportW", out var vw) && msg.TryGetProperty("viewportH", out var vh)
                     && vw.GetInt32() >= 320 && vh.GetInt32() >= 240)
                 {
-                    _lastReportedW = vw.GetInt32();
-                    _lastReportedH = vh.GetInt32();
-                    var readyScale = Math.Min((double)(Window?.BackingScaleFactor ?? 1), 2.0);
-                    _ = _session.SetClientViewportAsync(_lastReportedW, _lastReportedH, readyScale);
+                    var physW = vw.GetInt32();
+                    var physH = vh.GetInt32();
+                    var backingScale = Math.Min((double)(Window?.BackingScaleFactor ?? 1), 2.0);
+                    var hostPhysW = ((int)Math.Floor(_host.Bounds.Width * backingScale)) & ~1;
+                    var hostPhysH = ((int)Math.Floor(_host.Bounds.Height * backingScale)) & ~1;
+                    if (hostPhysW >= 320 && hostPhysH >= 240) { physW = hostPhysW; physH = hostPhysH; }
+                    var (targetW, targetH) = RemoteFlow.Core.MacStream.MacStreamProtocol.TryParseResolutionPreset(_resolutionPreset, out var presetW, out var presetH)
+                        ? (presetW, presetH)
+                        : (physW, physH);
+                    var autoScalePct = RemoteFlow.Core.MacStream.MacStreamProtocol.ResolveOptimalDisplayScalePercent(
+                        targetW, targetH, physW, physH, backingScale);
+                    _resolvedAutoScalePercent = autoScalePct;
+                    var effectiveScalePct = _displayScalePercent > 0 ? _displayScalePercent : autoScalePct;
+                    _lastReportedW = targetW;
+                    _lastReportedH = targetH;
+                    _lastReportedScalePct = effectiveScalePct;
+                    _ = _session.SetClientViewportAsync(targetW, targetH, effectiveScalePct / 100.0);
                 }
                 NSApplication.SharedApplication.BeginInvokeOnMainThread(TryStartPlayer);
                 break;
@@ -590,7 +642,7 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
                 NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
                 {
                     _firstFrameTimer?.Invalidate();
-                    _overlayCard.Hidden = true;
+                    _statusOverlay.HideOverlay();
                     _host.FocusWeb();
                 });
                 break;
@@ -614,10 +666,7 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
                 {
                     NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
                     {
-                        _statusLabel.StringValue = $"高速画面播放器异常：{err}";
-                        _overlayCard.Hidden = false;
-                        _reconnectBtn.Hidden = false;
-                        _fallbackRdpOverlayBtn.Hidden = false;
+                        _statusOverlay.ShowError($"画面播放器异常：{err}");
                     });
                 }
                 break;
@@ -631,14 +680,6 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
                         _fitMode = isFit;
                         SessionChromeUpdated?.Invoke();
                     });
-                }
-                break;
-
-            case "viewport":
-                if (msg.TryGetProperty("width", out var pw) && msg.TryGetProperty("height", out var ph))
-                {
-                    var vpScale = Math.Min((double)(Window?.BackingScaleFactor ?? 1), 2.0);
-                    _ = _session.SetClientViewportAsync(pw.GetInt32(), ph.GetInt32(), vpScale);
                 }
                 break;
         }

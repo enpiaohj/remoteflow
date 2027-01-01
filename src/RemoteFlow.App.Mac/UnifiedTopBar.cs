@@ -108,12 +108,12 @@ public sealed class UnifiedTopBar : NSView
         // 右侧：内嵌会话工具（1:1 对齐 Windows 顶栏：✓ ⚡ P2P UDP 27ms  [HD] 超清·60Hz ▾  ↔ 等比适应 ▾  ⋯  全屏）
         // + 全局命令搜索框（看会话时自动收成 26pt 放大镜图标让出空间）+ 设置齿轮。
         _telemetryChip = new TelemetryChipButton(ShowTelemetryPopover);
-        _qualityBtn = new TopPillMenuButton("rectangle.inset.filled", "超清 · 60Hz", "切换画质档位", ShowQualityMenu);
-        _scaleBtn = new TopPillMenuButton("arrow.left.and.right", "等比适应", "切换画面缩放模式", ShowScaleMenu);
-        _fileTransferBtn = new TopIconButton("folder", "独立文件传输（在新标签页打开）",
+        _qualityBtn = new TopPillMenuButton("rectangle.inset.filled", "超清 · 60Hz", "画质与显示设置", ShowQualityMenu);
+        _scaleBtn = new TopPillMenuButton("arrow.left.and.right", "适应窗口", "视图缩放", ShowScaleMenu);
+        _fileTransferBtn = new TopIconButton("folder", "文件传输",
             () => _activeFileTransferAction?.Invoke());
-        _moreBtn = new TopIconButton("ellipsis", "更多高速画面操作", ShowFastStreamMoreMenu);
-        _fullScreenBtn = new TopIconButton("arrow.up.left.and.arrow.down.right", "全屏显示（⌃⌘F）",
+        _moreBtn = new TopIconButton("ellipsis", "更多", ShowFastStreamMoreMenu);
+        _fullScreenBtn = new TopIconButton("arrow.up.left.and.arrow.down.right", "全屏（⌃⌘F）",
             () => { if (_activeFastStream is not null) _activeFastStream.RequestFullScreen(); else _activeFullScreenAction?.Invoke(); });
         _toolsDivider = new NSView { TranslatesAutoresizingMaskIntoConstraints = false, WantsLayer = true };
         _toolsDivider.WidthAnchor.ConstraintEqualTo(1).Active = true;
@@ -146,7 +146,7 @@ public sealed class UnifiedTopBar : NSView
 
         _cmdTrigger = new CommandTriggerButton(() => CommandPaletteRequested?.Invoke(this, EventArgs.Empty));
         _cmdTriggerWidth = _cmdTrigger.WidthAnchor.ConstraintEqualTo(224);
-        _settingsBtn = new TopIconButton("gearshape", "偏好设置（⌘,）",
+        _settingsBtn = new TopIconButton("gearshape", "设置（⌘,）",
             () => SettingsRequested?.Invoke(this, EventArgs.Empty));
 
         _bottomLine = new NSView { TranslatesAutoresizingMaskIntoConstraints = false, WantsLayer = true };
@@ -309,7 +309,7 @@ public sealed class UnifiedTopBar : NSView
         if (fs is null) return;
         _telemetryChip.Update(fs.LinkBadgeText, fs.FullTelemetryText, fs.IsConnected, fs.IsFailed);
         _qualityBtn.SetTitle(fs.CurrentQualityBadgeLabel);
-        _scaleBtn.SetTitle(fs.IsFitMode ? "等比适应" : "原始 1:1");
+        _scaleBtn.SetTitle(fs.IsFitMode ? "适应窗口" : "实际大小");
         _qualityPopover.RefreshIfShown();
     }
 
@@ -320,15 +320,63 @@ public sealed class UnifiedTopBar : NSView
         _qualityPopover.Toggle(_telemetryChip, fs);
     }
 
+    private static NSMenuItem BuildResolutionSubmenuItem(IFastStreamSessionController fs)
+    {
+        var resHeader = RemoteFlow.Core.MacStream.MacStreamProtocol.TryParseResolutionPreset(fs.ResolutionPreset, out var rw, out var rh)
+            ? $"显示分辨率：{rw} × {rh}"
+            : (fs.IsAdaptResolution ? "显示分辨率：自动" : "显示分辨率：远程默认");
+        var sub = new NSMenu();
+        sub.AddItem(WinStyle.MenuItem("自动（推荐）", () => fs.SetResolutionMode(true, string.Empty),
+            checkedState: fs.IsAdaptResolution && string.IsNullOrEmpty(fs.ResolutionPreset)));
+        sub.AddItem(WinStyle.MenuItem("远程默认", () => fs.SetResolutionMode(false, string.Empty),
+            checkedState: !fs.IsAdaptResolution));
+        sub.AddItem(NSMenuItem.SeparatorItem);
+
+        foreach (var (label, preset) in new[]
+        {
+            ("3840 × 2160", "3840x2160"),
+            ("2560 × 1600", "2560x1600"),
+            ("2560 × 1440", "2560x1440"),
+            ("1920 × 1200", "1920x1200"),
+            ("1920 × 1080", "1920x1080"),
+            ("1600 × 900", "1600x900"),
+            ("1440 × 900", "1440x900"),
+        })
+        {
+            var p = preset;
+            sub.AddItem(WinStyle.MenuItem(label, () => fs.SetResolutionMode(true, p),
+                checkedState: fs.IsAdaptResolution && string.Equals(fs.ResolutionPreset, p, StringComparison.OrdinalIgnoreCase)));
+        }
+
+        return WinStyle.SubmenuItem(resHeader, sub, "display");
+    }
+
+    private static NSMenuItem BuildDisplayScaleSubmenuItem(IFastStreamSessionController fs)
+    {
+        var scaleHeader = fs.DisplayScalePercent > 0
+            ? $"缩放：{fs.DisplayScalePercent}%"
+            : (fs.ResolvedAutoDisplayScalePercent > 0 ? $"缩放：自动（{fs.ResolvedAutoDisplayScalePercent}%）" : "缩放：自动");
+        var sub = new NSMenu();
+        sub.AddItem(WinStyle.MenuItem("自动（推荐）", () => fs.SetDisplayScalePercent(0),
+            checkedState: fs.DisplayScalePercent == 0));
+        sub.AddItem(NSMenuItem.SeparatorItem);
+        foreach (var pct in new[] { 100, 125, 150, 175, 200 })
+        {
+            var p = pct;
+            sub.AddItem(WinStyle.MenuItem($"{p}%", () => fs.SetDisplayScalePercent(p),
+                checkedState: fs.DisplayScalePercent == p));
+        }
+
+        return WinStyle.SubmenuItem(scaleHeader, sub, "textformat.size");
+    }
+
     private void ShowScaleMenu()
     {
         var fs = _activeFastStream;
         if (fs is null) return;
         var menu = new NSMenu();
-        menu.AddItem(WinStyle.MenuItem("等比适应窗口", () => fs.SetFitMode(true), "aspectratio", checkedState: fs.IsFitMode));
-        menu.AddItem(WinStyle.MenuItem("原始像素 1:1", () => fs.SetFitMode(false), "1.square", checkedState: !fs.IsFitMode));
-        menu.AddItem(NSMenuItem.SeparatorItem);
-        menu.AddItem(WinStyle.MenuItem("匹配本地显示分辨率", fs.ToggleAdaptResolution, "display", checkedState: fs.IsAdaptResolution));
+        menu.AddItem(WinStyle.MenuItem("实际大小", () => fs.SetFitMode(false), "1.square", checkedState: !fs.IsFitMode));
+        menu.AddItem(WinStyle.MenuItem("适应窗口", () => fs.SetFitMode(true), "aspectratio", checkedState: fs.IsFitMode));
         menu.PopUpMenu(null, new CGPoint(0, -4), _scaleBtn);
     }
 
@@ -345,7 +393,8 @@ public sealed class UnifiedTopBar : NSView
             menu.AddItem(WinStyle.MenuItem(labels[i], () => fs.SelectQuality(idx), "sparkles", checkedState: idx == cur));
         }
         menu.AddItem(NSMenuItem.SeparatorItem);
-        menu.AddItem(WinStyle.MenuItem("匹配本地显示分辨率", fs.ToggleAdaptResolution, "display", checkedState: fs.IsAdaptResolution));
+        menu.AddItem(BuildResolutionSubmenuItem(fs));
+        menu.AddItem(BuildDisplayScaleSubmenuItem(fs));
         menu.PopUpMenu(null, new CGPoint(0, -4), _qualityBtn);
     }
 
@@ -354,8 +403,8 @@ public sealed class UnifiedTopBar : NSView
         var fs = _activeFastStream;
         if (fs is null) return;
         var menu = new NSMenu();
-        menu.AddItem(WinStyle.MenuItem("刷新画面（请求关键帧）", fs.RefreshKeyFrame, "arrow.clockwise"));
-        menu.AddItem(WinStyle.MenuItem(fs.IsFitMode ? "切换为原始 1:1" : "切换为适应窗口", fs.ToggleScaleMode, "aspectratio"));
+        menu.AddItem(WinStyle.MenuItem("刷新画面", fs.RefreshKeyFrame, "arrow.clockwise"));
+        menu.AddItem(WinStyle.MenuItem(fs.IsFitMode ? "实际大小" : "适应窗口", fs.ToggleScaleMode, "aspectratio"));
         if (fs.HasMultipleDisplays)
         {
             menu.AddItem(WinStyle.MenuItem("切换显示器", fs.CycleDisplay, "display.2"));

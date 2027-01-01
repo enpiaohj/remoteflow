@@ -370,6 +370,12 @@ public sealed class AppSettings
     /// <summary>按设备记住的是否开启「适配本机分辨率」模式。</summary>
     public Dictionary<string, bool> FastStreamDeviceAdaptResolutionModes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>按设备记住的高速画面指定远程分辨率预设（空字符串表示跟随自动/原始模式）。</summary>
+    public Dictionary<string, string> FastStreamDeviceResolutionPresets { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>按设备记住的高速画面远程显示缩放比例（0 = 自动跟随本地显示器缩放，支持 100/125/150/175/200）。</summary>
+    public Dictionary<string, int> FastStreamDeviceDisplayScales { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>全屏胶囊条是否展开实时遥测参数（延迟 / FPS / 码率），默认展开，可一键收起。</summary>
     public bool FullScreenHudExpanded { get; set; } = true;
 
@@ -397,6 +403,8 @@ public sealed class AppSettings
         copy.FastStreamDeviceRefreshRates = new(FastStreamDeviceRefreshRates ?? new(), StringComparer.OrdinalIgnoreCase);
         copy.FastStreamDeviceSingleLayerModes = new(FastStreamDeviceSingleLayerModes ?? new(), StringComparer.OrdinalIgnoreCase);
         copy.FastStreamDeviceAdaptResolutionModes = new(FastStreamDeviceAdaptResolutionModes ?? new(), StringComparer.OrdinalIgnoreCase);
+        copy.FastStreamDeviceResolutionPresets = new(FastStreamDeviceResolutionPresets ?? new(), StringComparer.OrdinalIgnoreCase);
+        copy.FastStreamDeviceDisplayScales = new(FastStreamDeviceDisplayScales ?? new(), StringComparer.OrdinalIgnoreCase);
         copy.FileTransferLastLocalDirectories = new(FileTransferLastLocalDirectories ?? new(), StringComparer.OrdinalIgnoreCase);
         copy.FileTransferLastRemoteDirectories = new(FileTransferLastRemoteDirectories ?? new(), StringComparer.OrdinalIgnoreCase);
         copy.Acceleration = Acceleration.Clone();

@@ -50,6 +50,9 @@ internal static partial class NativeRdp
     internal static partial void rf_rdp_resize(nint handle, int width, int height);
 
     [LibraryImport(Lib)]
+    internal static partial void rf_rdp_set_scale(nint handle, int scalePercent);
+
+    [LibraryImport(Lib)]
     internal static partial void rf_rdp_disconnect(nint handle);
 
     [LibraryImport(Lib)]

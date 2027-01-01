@@ -90,7 +90,9 @@ public sealed partial class SessionTabViewModel
         StreamTargetFps = MacStreamProtocol.NormalizeRefreshRate(Session.Profile.Vnc.MacStream.TargetFps);
         StreamSingleLayerHighRefresh = Session.Profile.Vnc.MacStream.SingleLayerHighRefresh;
         StreamAdaptResolution = Session.Profile.Vnc.MacStream.AdaptResolution;
-        if (StreamAdaptResolution)
+        StreamResolutionPreset = Session.Profile.Vnc.MacStream.ResolutionPreset ?? string.Empty;
+        StreamDisplayScalePercent = MacStreamProtocol.NormalizeDisplayScalePercent(Session.Profile.Vnc.MacStream.DisplayScalePercent);
+        if (StreamAdaptResolution && string.IsNullOrEmpty(StreamResolutionPreset))
             VncScale = VncScaleMode.Original;
         MacTitleToolTip = $"{Title} · {TargetAddressDisplay}（单击查看连接质量与流遥测）";
     }

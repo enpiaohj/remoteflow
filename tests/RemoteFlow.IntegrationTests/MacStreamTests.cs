@@ -186,6 +186,24 @@ public sealed class MacStreamTests
     }
 
     [Fact]
+    public async Task MacStream_client_fps_cap_preserves_profile_and_auto_mode()
+    {
+        var profile = new ConnectionProfile { Name = "Mac", Host = "localhost", Protocol = ProtocolType.Vnc };
+        await using var session = new MacStreamSession(
+            new SessionRequest { Profile = profile, Kind = SessionKind.Default }, null, NullLoggerFactory.Instance);
+
+        Assert.Equal(0, session.RequestedFps);
+        session.ClientMaxFps = 60;
+        Assert.Equal(60, session.RequestedFps);
+        Assert.Equal(0, profile.Vnc.MacStream.TargetFps);
+        await session.SetRefreshRateAsync(120);
+        Assert.Equal(60, session.RequestedFps);
+        Assert.Equal(120, profile.Vnc.MacStream.TargetFps);
+        session.ClientMaxFps = 0;
+        Assert.Equal(120, session.RequestedFps);
+    }
+
+    [Fact]
     public async Task MacStreamLoopbackBridge_forwards_binary_frame_and_rejects_bad_nonce()
     {
         await using var bridge = new MacStreamLoopbackBridge();

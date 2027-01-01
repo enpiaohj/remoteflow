@@ -380,7 +380,7 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
         _viewModel.StreamMicEnabledChanged += OnStreamMicEnabledChanged;
         _viewModel.StreamRefreshRatePersisted += OnMacRefreshRateChangedToast;
         _viewModel.StreamSingleLayerPersisted += OnMacSingleLayerChangedToast;
-        _viewModel.StreamAdaptResolutionPersisted += OnMacAdaptResolutionChangedToast;
+        _viewModel.StreamDisplaySettingsChanged += OnMacDisplaySettingsChanged;
         _keyboardHook.HardwareKeySampled += OnHardwareKeySampled;
         _keyboardHook.ToolbarRevealRequested += OnHardwareToolbarRevealRequested;
         _keyboardHook.RemoteInputsReleaseRequested += OnHardwareRemoteInputsReleaseRequested;
@@ -1285,15 +1285,24 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
         _viewportResizeTimer.Start();
     }
 
-    private void ReportContainerPhysicalViewport()
+    private void ReportContainerPhysicalViewport(bool sendAdaptCommand = false)
     {
         if (_disposed || _webView.ActualWidth < 100 || _webView.ActualHeight < 100) return;
         var dpi = VisualTreeHelper.GetDpi(_webView);
         var physW = ((int)Math.Floor(_webView.ActualWidth * dpi.DpiScaleX)) & ~1;
         var physH = ((int)Math.Floor(_webView.ActualHeight * dpi.DpiScaleY)) & ~1;
-        if (physW >= 640 && physH >= 480)
+        var (targetW, targetH) = MacStreamProtocol.TryParseResolutionPreset(_viewModel.StreamResolutionPreset, out var presetW, out var presetH)
+            ? (presetW, presetH)
+            : (physW, physH);
+        var autoScalePct = MacStreamProtocol.ResolveOptimalDisplayScalePercent(targetW, targetH, physW, physH, dpi.DpiScaleX);
+        _viewModel.ResolvedAutoDisplayScalePercent = autoScalePct;
+        var effectiveScalePct = _viewModel.StreamDisplayScalePercent > 0 ? _viewModel.StreamDisplayScalePercent : autoScalePct;
+        if (targetW >= 640 && targetH >= 480)
         {
-            _ = _session.SetClientViewportAsync(physW, physH, dpi.DpiScaleX);
+            if (sendAdaptCommand && _viewModel.StreamAdaptResolution)
+                _ = _session.SetAdaptResolutionAsync(true, targetW, targetH, effectiveScalePct / 100.0);
+            else
+                _ = _session.SetClientViewportAsync(targetW, targetH, effectiveScalePct / 100.0);
         }
     }
 
@@ -1307,15 +1316,20 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
         }
     }
 
-    private void OnMacAdaptResolutionChangedToast(ConnectionProfile _, bool enabled)
+    private void OnMacDisplaySettingsChanged()
     {
-        if (!_disposed && IsVisible)
-        {
-            if (enabled) ReportContainerPhysicalViewport();
-            ShowToast(enabled
-                ? "已启用匹配本地显示分辨率，正在调整远程显示设置…"
-                : "已关闭匹配本地显示分辨率，正在恢复远程原始显示设置…");
-        }
+        if (_disposed || !IsVisible) return;
+        if (_viewModel.StreamAdaptResolution)
+            ReportContainerPhysicalViewport(sendAdaptCommand: true);
+        var scaleLabel = _viewModel.StreamDisplayScalePercent > 0
+            ? $"{_viewModel.StreamDisplayScalePercent}%"
+            : (_viewModel.ResolvedAutoDisplayScalePercent > 0 ? $"自动（{_viewModel.ResolvedAutoDisplayScalePercent}%）" : "自动");
+        if (!_viewModel.StreamAdaptResolution)
+            ShowToast("已切换为使用远程默认分辨率，正在恢复远程显示设置…");
+        else if (MacStreamProtocol.TryParseResolutionPreset(_viewModel.StreamResolutionPreset, out var pw, out var ph))
+            ShowToast($"正在将远程显示分辨率设为 {pw} × {ph}，缩放 {scaleLabel}…");
+        else
+            ShowToast($"正在匹配客户端窗口分辨率，缩放 {scaleLabel}…");
     }
 
     private void OnAudioPacketReceived(ReadOnlyMemory<byte> packet)
@@ -1447,7 +1461,7 @@ public sealed class MacStreamSessionView : ContentControl, IDisposable
         _viewModel.StreamMicEnabledChanged -= OnStreamMicEnabledChanged;
         _viewModel.StreamRefreshRatePersisted -= OnMacRefreshRateChangedToast;
         _viewModel.StreamSingleLayerPersisted -= OnMacSingleLayerChangedToast;
-        _viewModel.StreamAdaptResolutionPersisted -= OnMacAdaptResolutionChangedToast;
+        _viewModel.StreamDisplaySettingsChanged -= OnMacDisplaySettingsChanged;
         IsVisibleChanged -= OnIsVisibleChanged;
         PostToWeb(new { type = "stop" });
         try { _webView.Dispose(); } catch { }

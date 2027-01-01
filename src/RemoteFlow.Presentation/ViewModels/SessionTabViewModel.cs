@@ -575,9 +575,9 @@ public sealed partial class SessionTabViewModel : WorkspaceTabViewModel, IDispos
     /// <summary>VNC / 高速画面缩放按钮文案，随档位变化。</summary>
     public string VncScalingLabel => VncScale switch
     {
-        VncScaleMode.Fill => "拉伸铺满",
-        VncScaleMode.Original => "1:1 原始",
-        _ => "等比适应"
+        VncScaleMode.Fill => "填充窗口",
+        VncScaleMode.Original => "实际大小",
+        _ => "适应窗口",
     };
 
     /// <summary>全屏药丸与紧凑标题栏使用的简短缩放标签。</summary>

@@ -146,6 +146,11 @@ public sealed unsafe class MediaFoundationH264Encoder : IDisposable
     internal bool HasPendingGpuSurface => HasGpuFrame && _hasPendingGpuSurface;
     /// <summary>编码器本地已有已完成输出等待排空（含溢出槽或已到的 HaveOutput 额度），调用方应立即排空避免成对突发。</summary>
     internal bool HasBufferedOutput => _overflowEncoded is not null || (_isAsyncMft && _asyncHaveOutputCredits > 0);
+    // HaveOutput 事件只在轮询 MFT 时才可见。提交后短时间内主动排空，避免再等一轮显示器刷新。
+    // 限定窗口，以免驱动吞帧时静屏持续高频轮询。
+    internal bool AwaitingGpuOutput => SupportsGpuInput && _isAsyncMft && _inFlightCaptureMs.Count > 0
+        && System.Diagnostics.Stopwatch.GetElapsedTime(_clockStartTicks).TotalMilliseconds - _lastSampleTime100Ns / 10_000.0 < 16;
+
     internal bool UsesGpuDevice(IntPtr device) => SupportsGpuInput && device == _gpuDevicePtr;
 
     private long NextMonotonicSampleTime100Ns(out long captureMs)
@@ -1285,6 +1290,10 @@ public sealed unsafe class MediaFoundationH264Encoder : IDisposable
         var sameSize = srcW == dstW && srcH == dstH;
         var yPlaneBytes = dstW * dstH;
         var rowPairs = dstH >> 1;
+        // 同一列的采样位置对所有行相同。原尺寸零分配，缩放时按列计算一次。
+        var columns = sameSize ? Array.Empty<(int, int, int)>() : new (int, int, int)[dstW];
+        for (var x = 0; x < columns.Length; x++)
+            columns[x] = BilinearAxis(x, srcW, dstW);
 
         Parallel.For(0, rowPairs, pair =>
         {
@@ -1322,33 +1331,24 @@ public sealed unsafe class MediaFoundationH264Encoder : IDisposable
                 else
                 {
                     // 双线性缩放（此前为最近邻：缩小时文字/斜线严重锯齿发糊，对标 Mac 的 GPU 缩放观感）。
-                    var sy0f = (y0 + 0.5f) * srcH / dstH - 0.5f;
-                    var sy1f = (y1 + 0.5f) * srcH / dstH - 0.5f;
-                    var iy0 = ClampIndex((int)MathF.Floor(sy0f), srcH);
-                    var iy1 = ClampIndex((int)MathF.Floor(sy1f), srcH);
-                    var fy0 = Math.Clamp(sy0f - MathF.Floor(sy0f), 0f, 1f);
-                    var fy1 = Math.Clamp(sy1f - MathF.Floor(sy1f), 0f, 1f);
+                    var (iy0, iyNext0, fy0) = BilinearAxis(y0, srcH, dstH);
+                    var (iy1, iyNext1, fy1) = BilinearAxis(y1, srcH, dstH);
                     var srcTop0 = pSrc + (long)iy0 * srcStride;
-                    var srcBot0 = pSrc + (long)Math.Min(iy0 + 1, srcH - 1) * srcStride;
+                    var srcBot0 = pSrc + (long)iyNext0 * srcStride;
                     var srcTop1 = pSrc + (long)iy1 * srcStride;
-                    var srcBot1 = pSrc + (long)Math.Min(iy1 + 1, srcH - 1) * srcStride;
+                    var srcBot1 = pSrc + (long)iyNext1 * srcStride;
 
                     for (int x = 0; x < dstW; x += 2)
                     {
-                        var sx0f = (x + 0.5f) * srcW / dstW - 0.5f;
-                        var sx1f = (x + 1.5f) * srcW / dstW - 0.5f;
-                        var ix0 = ClampIndex((int)MathF.Floor(sx0f), srcW);
-                        var ix1 = ClampIndex((int)MathF.Floor(sx1f), srcW);
-                        var fx0 = Math.Clamp(sx0f - MathF.Floor(sx0f), 0f, 1f);
-                        var fx1 = Math.Clamp(sx1f - MathF.Floor(sx1f), 0f, 1f);
-
-                        SampleBgraBilinear(srcTop0, srcBot0, ix0, ClampIndex(ix0 + 1, srcW), fx0, fy0, out var r0, out var g0, out var b0);
-                        SampleBgraBilinear(srcTop0, srcBot0, ix1, ClampIndex(ix1 + 1, srcW), fx1, fy0, out var r1, out var g1, out var b1);
+                        var (ix0, right0, fx0) = columns[x];
+                        var (ix1, right1, fx1) = columns[x + 1];
+                        SampleBgraBilinear(srcTop0, srcBot0, ix0, right0, fx0, fy0, out var r0, out var g0, out var b0);
+                        SampleBgraBilinear(srcTop0, srcBot0, ix1, right1, fx1, fy0, out var r1, out var g1, out var b1);
                         yRow0[x] = ClampY(((47 * r0 + 157 * g0 + 16 * b0 + 128) >> 8) + 16);
                         yRow0[x + 1] = ClampY(((47 * r1 + 157 * g1 + 16 * b1 + 128) >> 8) + 16);
 
-                        SampleBgraBilinear(srcTop1, srcBot1, ix0, ClampIndex(ix0 + 1, srcW), fx0, fy1, out var r2, out var g2, out var b2);
-                        SampleBgraBilinear(srcTop1, srcBot1, ix1, ClampIndex(ix1 + 1, srcW), fx1, fy1, out var r3, out var g3, out var b3);
+                        SampleBgraBilinear(srcTop1, srcBot1, ix0, right0, fx0, fy1, out var r2, out var g2, out var b2);
+                        SampleBgraBilinear(srcTop1, srcBot1, ix1, right1, fx1, fy1, out var r3, out var g3, out var b3);
                         yRow1[x] = ClampY(((47 * r2 + 157 * g2 + 16 * b2 + 128) >> 8) + 16);
                         yRow1[x + 1] = ClampY(((47 * r3 + 157 * g3 + 16 * b3 + 128) >> 8) + 16);
                         WriteChroma420(uvRow + x, r0 + r1 + r2 + r3, g0 + g1 + g2 + g3, b0 + b1 + b2 + b3);
@@ -1364,22 +1364,26 @@ public sealed unsafe class MediaFoundationH264Encoder : IDisposable
         dst[1] = ClampUv(((112 * sumR - 102 * sumG - 10 * sumB + 512) >> 10) + 128);
     }
 
-    private static int ClampIndex(int v, int limit) => v < 0 ? 0 : (v >= limit ? limit - 1 : v);
-
-    /// <summary>双线性采样 BGRA 像素（top/bottom 为相邻两行起始指针，ix0/ix1 为左右像素列，fx/fy 为小数值权重）。</summary>
-    private static void SampleBgraBilinear(byte* rowTop, byte* rowBottom, int ix0, int ix1, float fx, float fy, out int r, out int g, out int b)
+    private static (int Left, int Right, int Weight) BilinearAxis(int dst, int srcSize, int dstSize)
     {
-        var p00 = rowTop + (ix0 << 2);
-        var p01 = rowTop + (ix1 << 2);
-        var p10 = rowBottom + (ix0 << 2);
-        var p11 = rowBottom + (ix1 << 2);
-        float b00 = p00[0], g00 = p00[1], r00 = p00[2];
-        float b01 = p01[0], g01 = p01[1], r01 = p01[2];
-        float b10 = p10[0], g10 = p10[1], r10 = p10[2];
-        float b11 = p11[0], g11 = p11[1], r11 = p11[2];
-        b = (int)MathF.Round((b00 + (b01 - b00) * fx) * (1f - fy) + (b10 + (b11 - b10) * fx) * fy);
-        g = (int)MathF.Round((g00 + (g01 - g00) * fx) * (1f - fy) + (g10 + (g11 - g10) * fx) * fy);
-        r = (int)MathF.Round((r00 + (r01 - r00) * fx) * (1f - fy) + (r10 + (r11 - r10) * fx) * fy);
+        // 先限制浮点位置，再取小数权重，避免放大时左边和上边错误混入相邻像素。
+        var pos = Math.Clamp((dst + 0.5f) * srcSize / dstSize - 0.5f, 0, srcSize - 1);
+        var left = (int)pos;
+        return (left, Math.Min(left + 1, srcSize - 1), (int)MathF.Round((pos - left) * 64));
+    }
+
+    // 每色占 21 位，双轴权重各 6 位。255 × 64 × 64 加舍入偏移仍小于 2^20，通道间不会进位。
+    private static long PackBgr(byte* p) => p[0] | ((long)p[1] << 21) | ((long)p[2] << 42);
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static void SampleBgraBilinear(byte* top, byte* bottom, int x0, int x1, int fx, int fy, out int r, out int g, out int b)
+    {
+        var a = PackBgr(top + x0 * 4) * (64 - fx) + PackBgr(top + x1 * 4) * fx;
+        var c = PackBgr(bottom + x0 * 4) * (64 - fx) + PackBgr(bottom + x1 * 4) * fx;
+        var rgb = a * (64 - fy) + c * fy + ((1L << 11) | (1L << 32) | (1L << 53));
+        b = (int)(rgb >> 12) & 255;
+        g = (int)(rgb >> 33) & 255;
+        r = (int)(rgb >> 54) & 255;
     }
 
     private static byte ClampY(int v) => (byte)(v < 16 ? 16 : (v > 235 ? 235 : v));

@@ -58,7 +58,48 @@ public sealed partial class SessionTabViewModel
     private bool _streamSingleLayerHighRefresh;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(StreamResolutionMenuHeader))]
     private bool _streamAdaptResolution = true;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(StreamResolutionMenuHeader))]
+    private string _streamResolutionPreset = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(StreamDisplayScaleMenuHeader))]
+    [NotifyPropertyChangedFor(nameof(StreamAutoScaleOptionToolTip))]
+    private int _streamDisplayScalePercent;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(StreamDisplayScaleMenuHeader))]
+    [NotifyPropertyChangedFor(nameof(StreamAutoScaleOptionToolTip))]
+    private int _resolvedAutoDisplayScalePercent;
+
+    public string StreamResolutionMenuHeader
+    {
+        get
+        {
+            if (MacStreamProtocol.TryParseResolutionPreset(StreamResolutionPreset, out var rw, out var rh))
+                return $"显示分辨率：{rw} × {rh}";
+            return StreamAdaptResolution ? "显示分辨率：自动" : "显示分辨率：远程默认";
+        }
+    }
+
+    public string StreamDisplayScaleMenuHeader
+    {
+        get
+        {
+            if (StreamDisplayScalePercent > 0) return $"缩放：{StreamDisplayScalePercent}%";
+            return ResolvedAutoDisplayScalePercent > 0
+                ? $"缩放：自动（{ResolvedAutoDisplayScalePercent}%）"
+                : "缩放：自动";
+        }
+    }
+
+    public string StreamAutoScaleOptionToolTip
+        => ResolvedAutoDisplayScalePercent > 0
+            ? $"根据客户端缩放与窗口分辨率自动匹配最佳比例（当前 {ResolvedAutoDisplayScalePercent}%）"
+            : "根据客户端缩放与窗口分辨率自动匹配最佳比例";
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(GameMouseLabel))]
@@ -185,6 +226,15 @@ public sealed partial class SessionTabViewModel
     /// <summary>用户切换「适配本机分辨率」时通知主视图模型按设备持久化记忆。</summary>
     public event Action<ConnectionProfile, bool>? StreamAdaptResolutionPersisted;
 
+    /// <summary>用户切换指定远程分辨率预设时通知主视图模型按设备持久化记忆。</summary>
+    public event Action<ConnectionProfile, string>? StreamResolutionPresetPersisted;
+
+    /// <summary>用户切换远程显示缩放比例时通知主视图模型按设备持久化记忆。</summary>
+    public event Action<ConnectionProfile, int>? StreamDisplayScalePersisted;
+
+    /// <summary>分辨率或显示缩放变更时通知当前视图立即上报最新物理视口与缩放倍率。</summary>
+    public event Action? StreamDisplaySettingsChanged;
+
     /// <summary>用户点击「设为所有高速设备默认画质」时通知主视图模型保存全局默认。</summary>
     public event Action<bool, string>? StreamDefaultQualityRequested;
 
@@ -196,7 +246,9 @@ public sealed partial class SessionTabViewModel
         StreamTargetFps = WinStreamProtocol.NormalizeRefreshRate(Session.Profile.Rdp.WinStreamTargetFps);
         StreamSingleLayerHighRefresh = Session.Profile.Rdp.WinStreamSingleLayerHighRefresh;
         StreamAdaptResolution = Session.Profile.Rdp.WinStreamAdaptResolution;
-        if (StreamAdaptResolution)
+        StreamResolutionPreset = Session.Profile.Rdp.WinStreamResolutionPreset ?? string.Empty;
+        StreamDisplayScalePercent = MacStreamProtocol.NormalizeDisplayScalePercent(Session.Profile.Rdp.WinStreamDisplayScalePercent);
+        if (StreamAdaptResolution && string.IsNullOrEmpty(StreamResolutionPreset))
             VncScale = VncScaleMode.Original;
         WinStreamPatchStatusText = StreamSingleLayerHighRefresh
             ? "单层高刷真彩"
@@ -374,23 +426,71 @@ public sealed partial class SessionTabViewModel
     }
 
     public void ToggleStreamAdaptResolution(int viewportWidth = 0, int viewportHeight = 0, double scaleFactor = 1.0)
+        => SetStreamResolutionMode(!StreamAdaptResolution, preset: string.Empty, viewportWidth, viewportHeight, scaleFactor);
+
+    public void SetStreamResolutionMode(bool adaptResolution, string preset = "", int viewportWidth = 0, int viewportHeight = 0, double scaleFactor = 1.0)
     {
-        var next = !StreamAdaptResolution;
-        StreamAdaptResolution = next;
-        // 匹配本地显示分辨率与原始像素 1:1 联动：开启自动切 1:1 实现零重采样点对点显示，关闭自动恢复等比适应窗口。
-        SetVncScale(next ? VncScaleMode.Original : VncScaleMode.FitToWindow);
+        var normPreset = MacStreamProtocol.TryParseResolutionPreset(preset, out var pw, out var ph)
+            ? $"{pw}x{ph}"
+            : string.Empty;
+        if (!string.IsNullOrEmpty(normPreset))
+            adaptResolution = true;
+
+        StreamAdaptResolution = adaptResolution;
+        StreamResolutionPreset = normPreset;
+        if (!adaptResolution)
+            StreamDisplayScalePercent = 0;
+
+        // 匹配客户端窗口自动切 1:1 零重采样；固定分辨率预设或使用远程默认分辨率时等比适应窗口（避免溢出滚动条）。
+        SetVncScale(adaptResolution && string.IsNullOrEmpty(normPreset) ? VncScaleMode.Original : VncScaleMode.FitToWindow);
+
         if (Session is IWinStreamSessionControl winCtrl)
         {
-            Session.Profile.Rdp.WinStreamAdaptResolution = next;
-            _ = winCtrl.SetAdaptResolutionAsync(next, viewportWidth, viewportHeight, scaleFactor);
-            StreamAdaptResolutionPersisted?.Invoke(Session.Profile, next);
+            Session.Profile.Rdp.WinStreamAdaptResolution = adaptResolution;
+            Session.Profile.Rdp.WinStreamResolutionPreset = normPreset;
+            if (!adaptResolution)
+                _ = winCtrl.SetAdaptResolutionAsync(false, 0, 0, 1.0);
+            else if (viewportWidth >= 640 && viewportHeight >= 480 && StreamDisplaySettingsChanged is null)
+                _ = winCtrl.SetAdaptResolutionAsync(true, !string.IsNullOrEmpty(normPreset) ? pw : viewportWidth, !string.IsNullOrEmpty(normPreset) ? ph : viewportHeight, StreamDisplayScalePercent > 0 ? StreamDisplayScalePercent / 100.0 : scaleFactor);
+            StreamAdaptResolutionPersisted?.Invoke(Session.Profile, adaptResolution);
+            StreamResolutionPresetPersisted?.Invoke(Session.Profile, normPreset);
         }
         else if (Session is IMacStreamSessionControl macCtrl)
         {
-            Session.Profile.Vnc.MacStream.AdaptResolution = next;
-            _ = macCtrl.SetAdaptResolutionAsync(next, viewportWidth, viewportHeight, scaleFactor);
-            StreamAdaptResolutionPersisted?.Invoke(Session.Profile, next);
+            Session.Profile.Vnc.MacStream.AdaptResolution = adaptResolution;
+            Session.Profile.Vnc.MacStream.ResolutionPreset = normPreset;
+            if (!adaptResolution)
+                _ = macCtrl.SetAdaptResolutionAsync(false, 0, 0, 1.0);
+            else if (viewportWidth >= 640 && viewportHeight >= 480 && StreamDisplaySettingsChanged is null)
+                _ = macCtrl.SetAdaptResolutionAsync(true, !string.IsNullOrEmpty(normPreset) ? pw : viewportWidth, !string.IsNullOrEmpty(normPreset) ? ph : viewportHeight, StreamDisplayScalePercent > 0 ? StreamDisplayScalePercent / 100.0 : scaleFactor);
+            StreamAdaptResolutionPersisted?.Invoke(Session.Profile, adaptResolution);
+            StreamResolutionPresetPersisted?.Invoke(Session.Profile, normPreset);
         }
+
+        // 启用适配或切换分辨率预设时，交由绑定视图读取真实物理视口与最佳缩放后一次性原子下发，
+        // 彻底避免先发默认 1.0x 再发实际缩放触发二次虚拟显示器重建与短暂闪断。
+        StreamDisplaySettingsChanged?.Invoke();
+    }
+
+    public void SetStreamDisplayScalePercent(int percent)
+    {
+        var norm = MacStreamProtocol.NormalizeDisplayScalePercent(percent);
+        StreamDisplayScalePercent = norm;
+        if (norm > 0 && !StreamAdaptResolution && Session is IMacStreamSessionControl)
+        {
+            // macOS 远端需经 HiDPI 虚拟屏才能调整缩放；Windows 远端支持在「远程默认」分辨率下独立调整系统 DPI 缩放
+            StreamAdaptResolution = true;
+            Session.Profile.Vnc.MacStream.AdaptResolution = true;
+            StreamAdaptResolutionPersisted?.Invoke(Session.Profile, true);
+        }
+
+        if (Session is IWinStreamSessionControl)
+            Session.Profile.Rdp.WinStreamDisplayScalePercent = norm;
+        else if (Session is IMacStreamSessionControl)
+            Session.Profile.Vnc.MacStream.DisplayScalePercent = norm;
+
+        StreamDisplayScalePersisted?.Invoke(Session.Profile, norm);
+        StreamDisplaySettingsChanged?.Invoke();
     }
 
     public void SaveCurrentQualityAsGlobalDefault()

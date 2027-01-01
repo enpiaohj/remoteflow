@@ -254,7 +254,7 @@ public sealed class WinStreamSessionView : ContentControl, IDisposable
         _viewModel.StreamQualityPersisted += OnStreamQualityChangedToast;
         _viewModel.StreamRefreshRatePersisted += OnStreamRefreshRateChangedToast;
         _viewModel.StreamSingleLayerPersisted += OnStreamSingleLayerChangedToast;
-        _viewModel.StreamAdaptResolutionPersisted += OnStreamAdaptResolutionChangedToast;
+        _viewModel.StreamDisplaySettingsChanged += OnStreamDisplaySettingsChanged;
         _viewModel.StreamDefaultQualityRequested += OnStreamDefaultQualityToast;
         _session.StatsUpdated += OnStatsUpdated;
         _session.VideoSizeChanged += OnVideoSizeChanged;
@@ -655,15 +655,30 @@ public sealed class WinStreamSessionView : ContentControl, IDisposable
         }
     }
 
-    private void OnStreamAdaptResolutionChangedToast(ConnectionProfile _, bool enabled)
+    private void OnStreamDisplaySettingsChanged()
     {
-        if (!_disposed && IsVisible)
+        if (_disposed || !IsVisible) return;
+        if (_viewModel.StreamAdaptResolution)
         {
-            if (enabled) ReportContainerPhysicalViewport();
-            ShowToast(enabled
-                ? "已启用匹配本地显示分辨率，正在调整远程显示设置…"
-                : "已关闭匹配本地显示分辨率，正在恢复远程原始显示设置…");
+            ReportContainerPhysicalViewport(sendAdaptCommand: true);
         }
+        else if (_viewModel.StreamDisplayScalePercent > 0)
+        {
+            _ = _session.SetDisplayScaleOnlyAsync(_viewModel.StreamDisplayScalePercent / 100.0);
+        }
+        var scaleLabel = _viewModel.StreamDisplayScalePercent > 0
+            ? $"{_viewModel.StreamDisplayScalePercent}%"
+            : (_viewModel.ResolvedAutoDisplayScalePercent > 0 ? $"自动（{_viewModel.ResolvedAutoDisplayScalePercent}%）" : "自动");
+        if (!_viewModel.StreamAdaptResolution)
+        {
+            ShowToast(_viewModel.StreamDisplayScalePercent > 0
+                ? $"保持远程默认分辨率，正在将缩放设为 {scaleLabel}…"
+                : "已切换为使用远程默认分辨率，正在恢复远程显示设置…");
+        }
+        else if (RemoteFlow.Core.MacStream.MacStreamProtocol.TryParseResolutionPreset(_viewModel.StreamResolutionPreset, out var pw, out var ph))
+            ShowToast($"正在将远程显示分辨率设为 {pw} × {ph}，缩放 {scaleLabel}…");
+        else
+            ShowToast($"正在匹配客户端窗口分辨率，缩放 {scaleLabel}…");
     }
 
     private void OnStreamDefaultQualityToast(bool isWin, string _)
@@ -745,15 +760,24 @@ public sealed class WinStreamSessionView : ContentControl, IDisposable
     /// 上报主控端 WebView 容器真实物理像素尺寸（如窗口 1920×930、全屏 1920×1080）供虚拟显示器 1:1 自适应；
     /// 刻意不用播放器按旧 16:10 画面等比裁出的 canvas 尺寸（1488×930），避免虚拟屏被越缩越小。
     /// </summary>
-    private void ReportContainerPhysicalViewport()
+    private void ReportContainerPhysicalViewport(bool sendAdaptCommand = false)
     {
         if (_disposed || _webView.ActualWidth < 100 || _webView.ActualHeight < 100) return;
         var dpi = VisualTreeHelper.GetDpi(_webView);
         var physW = ((int)Math.Floor(_webView.ActualWidth * dpi.DpiScaleX)) & ~1;
         var physH = ((int)Math.Floor(_webView.ActualHeight * dpi.DpiScaleY)) & ~1;
-        if (physW >= 640 && physH >= 480)
+        var (targetW, targetH) = RemoteFlow.Core.MacStream.MacStreamProtocol.TryParseResolutionPreset(_viewModel.StreamResolutionPreset, out var presetW, out var presetH)
+            ? (presetW, presetH)
+            : (physW, physH);
+        var autoScalePct = RemoteFlow.Core.MacStream.MacStreamProtocol.ResolveOptimalDisplayScalePercent(targetW, targetH, physW, physH, dpi.DpiScaleX);
+        _viewModel.ResolvedAutoDisplayScalePercent = autoScalePct;
+        var effectiveScalePct = _viewModel.StreamDisplayScalePercent > 0 ? _viewModel.StreamDisplayScalePercent : autoScalePct;
+        if (targetW >= 640 && targetH >= 480)
         {
-            _ = _session.SetClientViewportAsync(physW, physH, dpi.DpiScaleX);
+            if (sendAdaptCommand && _viewModel.StreamAdaptResolution)
+                _ = _session.SetAdaptResolutionAsync(true, targetW, targetH, effectiveScalePct / 100.0);
+            else
+                _ = _session.SetClientViewportAsync(targetW, targetH, effectiveScalePct / 100.0);
         }
     }
 
@@ -1501,7 +1525,7 @@ public sealed class WinStreamSessionView : ContentControl, IDisposable
         _viewModel.StreamQualityPersisted -= OnStreamQualityChangedToast;
         _viewModel.StreamRefreshRatePersisted -= OnStreamRefreshRateChangedToast;
         _viewModel.StreamSingleLayerPersisted -= OnStreamSingleLayerChangedToast;
-        _viewModel.StreamAdaptResolutionPersisted -= OnStreamAdaptResolutionChangedToast;
+        _viewModel.StreamDisplaySettingsChanged -= OnStreamDisplaySettingsChanged;
         _viewModel.StreamDefaultQualityRequested -= OnStreamDefaultQualityToast;
         _session.StatsUpdated -= OnStatsUpdated;
         _session.VideoSizeChanged -= OnVideoSizeChanged;

@@ -26,7 +26,7 @@
   </ItemGroup>
   <Target Name="VerifyHy2Payload" BeforeTargets="PrepareResources">
     <VerifyFileHash File="$(Hy2Payload)" Algorithm="SHA256" Hash="D36C7CB83934D8D88C3E96DFBE25CBBB0056053085AF1CD7B1F96358B171B2A3" />
-    <VerifyFileHash File="$(VddPayload)" Algorithm="SHA256" Hash="9238068C6288E05445381E7BFB111D71E1A554D44F5F9293D5156D181C83C066" />
+    <VerifyFileHash File="$(VddPayload)" Algorithm="SHA256" Hash="F93E7CE3D640C83C419B1B72D2C83B2D8E34D83E8B7BA11F3328A40D2DA82FA4" />
     <VerifyFileHash File="$(FakerInputPayload)" Algorithm="SHA256" Hash="5A2B97F13B334E069D34D13B21734851E208A47A1CA1DE1D707CA7C725A7588E" />
   </Target>
 

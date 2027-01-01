@@ -38,8 +38,8 @@ struct AgentConfig: Codable {
     var pkcs12Password: String
 }
 
-let kAgentVersion = "0.2.8"
-let kAgentBuild = "0.2.8"
+let kAgentVersion = "0.2.11"
+let kAgentBuild = "0.2.11"
 
 struct ClientHello: Codable {
     var token: String
@@ -1090,6 +1090,8 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
     private var preferHevc = false
     private var udpSessionId: UInt32 = 0
     private var udpKeyBase64: String?
+    private let displayBoundsLock = NSLock()
+    private var activeDisplayID: CGDirectDisplayID = 0
     private var displayBounds = CGRect(x: 0, y: 0, width: 1440, height: 900)
     private var displayScale: Double = 2.0
     private var captureWidth: Int = 1440
@@ -1107,6 +1109,7 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
     private var clientViewportH = 0
     private var clientScaleFactor: Double = 1.0
     private var preferredDisplayID: CGDirectDisplayID?
+    private var switchingDisplay = false
     private let adaptiveDisplayOwner = UUID()
     private var pendingViewportWork: DispatchWorkItem?
     private var baseBitrateKbps = 10000
@@ -1484,6 +1487,15 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
     private func computeCaptureDimensions(logicalW: Int, logicalH: Int, scale: Double) -> (Int, Int) {
         let nativeW = Int(Double(logicalW) * scale)
         let nativeH = Int(Double(logicalH) * scale)
+        if adaptResolution && clientViewportW >= 640 && clientViewportH >= 480 {
+            let reqW = min(3840, clientViewportW & ~1)
+            let reqH = min(2160, clientViewportH & ~1)
+            if currentQuality == "smooth" && reqW > 1440 {
+                let ratio = 1440.0 / Double(reqW)
+                return (1440, max(240, Int((Double(reqH) * ratio).rounded()) & ~1))
+            }
+            return (max(320, reqW), max(240, reqH))
+        }
         var targetW: Int
         var targetH: Int
         let qualityMaxW: Int
@@ -1534,6 +1546,7 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
         let work = DispatchWorkItem { [weak self] in
             guard let self = self, !self.closed, self.adaptResolution else { return }
             guard self.clientViewportW >= 640 && self.clientViewportH >= 480 else { return }
+            self.switchingDisplay = true
             let res = MacAdaptiveDisplayManager.shared.apply(
                 owner: self.adaptiveDisplayOwner,
                 targetWidth: self.clientViewportW,
@@ -1545,6 +1558,8 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
             if res.changed {
                 if let summary = res.summary { self.sendEvent(["t": "notice", "msg": summary]) }
                 self.restartCapture()
+            } else {
+                self.switchingDisplay = false
             }
         }
         pendingViewportWork = work
@@ -1601,11 +1616,15 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
             }
             self.activeDisplayIndex = idx
             let display = displays[idx]
-            self.displayBounds = CGDisplayBounds(display.displayID)
+            let liveBounds = CGDisplayBounds(display.displayID)
+            self.displayBoundsLock.lock()
+            self.activeDisplayID = display.displayID
+            self.displayBounds = liveBounds
+            self.displayBoundsLock.unlock()
             let mode = CGDisplayCopyDisplayMode(display.displayID)
-            let scale = (mode != nil && self.displayBounds.width > 0) ? Double(mode!.pixelWidth) / Double(self.displayBounds.width) : 2.0
+            let scale = (mode != nil && liveBounds.width > 0) ? Double(mode!.pixelWidth) / Double(liveBounds.width) : 2.0
             self.displayScale = max(1.0, scale)
-            let (capW, capH) = self.computeCaptureDimensions(logicalW: Int(self.displayBounds.width), logicalH: Int(self.displayBounds.height), scale: self.displayScale)
+            let (capW, capH) = self.computeCaptureDimensions(logicalW: Int(liveBounds.width), logicalH: Int(liveBounds.height), scale: self.displayScale)
             self.captureWidth = capW
             self.captureHeight = capH
             let displayHz = mode?.refreshRate ?? 60.0
@@ -1659,6 +1678,7 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
                 try? scStream.addStreamOutput(self, type: .audio, sampleHandlerQueue: self.audioQueue)
                 scStream.startCapture { [weak self] capErr in
                     guard let self = self, !self.closed else { return }
+                    self.queue.async { self.switchingDisplay = false }
                     if capErr != nil {
                         self.stream = nil
                     }
@@ -1839,7 +1859,10 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        sendEvent(["t": "notice", "msg": "画面采集已中断：\(error.localizedDescription)"])
+        queue.async { [weak self] in
+            guard let self = self, !self.closed, !self.switchingDisplay, self.stream === stream else { return }
+            self.sendEvent(["t": "notice", "msg": "画面采集已中断：\(error.localizedDescription)"])
+        }
     }
 
     private func sendVideoFrame(isKey: Bool, isHevc: Bool, tsUs: Int64, encUs: Int64, annexB: Data) {
@@ -2511,6 +2534,7 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
                 pendingViewportWork?.cancel(); pendingViewportWork = nil
                 if ar {
                     if clientViewportW >= 640 && clientViewportH >= 480 {
+                        switchingDisplay = true
                         let res = MacAdaptiveDisplayManager.shared.apply(
                             owner: adaptiveDisplayOwner,
                             targetWidth: clientViewportW,
@@ -2520,14 +2544,17 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
                         )
                         preferredDisplayID = res.targetDisplayID
                         if let summary = res.summary { sendEvent(["t": "notice", "msg": summary]) }
-                        if res.changed || toggled { needRestart = true }
+                        if res.changed || toggled { needRestart = true } else { switchingDisplay = false }
                     }
                 } else {
+                    switchingDisplay = true
                     let restored = MacAdaptiveDisplayManager.shared.restore(owner: adaptiveDisplayOwner)
                     preferredDisplayID = nil
                     if restored || toggled {
-                        sendEvent(["t": "notice", "msg": "已恢复远程 Mac 原始显示设置"])
+                        sendEvent(["t": "notice", "msg": "已恢复远程默认显示设置"])
                         needRestart = true
+                    } else {
+                        switchingDisplay = false
                     }
                 }
             }
@@ -2539,12 +2566,14 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
             if let vw = msg.w, let vh = msg.h, vw >= 640, vh >= 480 {
                 let prevW = clientViewportW
                 let prevH = clientViewportH
+                let prevScale = clientScaleFactor
                 clientViewportW = vw
                 clientViewportH = vh
                 if let sc = msg.scale, sc >= 0.5, sc <= 4.0 { clientScaleFactor = sc }
                 if let ar = msg.adaptRes { adaptResolution = ar }
-                if adaptResolution && (abs(vw - prevW) >= 16 || abs(vh - prevH) >= 16 || preferredDisplayID == nil) {
-                    scheduleAdaptiveDisplayResize(delay: (prevW == 0 || preferredDisplayID == nil) ? 0.08 : 0.45)
+                let scaleChanged = abs(clientScaleFactor - prevScale) >= 0.05
+                if adaptResolution && (abs(vw - prevW) >= 16 || abs(vh - prevH) >= 16 || scaleChanged || preferredDisplayID == nil) {
+                    scheduleAdaptiveDisplayResize(delay: (prevW == 0 || preferredDisplayID == nil || scaleChanged) ? 0.08 : 0.45)
                 }
             }
         case "restart":
@@ -2589,6 +2618,7 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     private func restartCapture() {
+        switchingDisplay = true
         inFlightLock.lock()
         patchResetAll = true
         let wasVisible = patchVisibleOnClient
@@ -2598,6 +2628,8 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
         if wasVisible || wipeForSingleLayer {
             sendEvent(["t": "patch_clear", "seq": patchEncoder.nextSeq(), "wipe": true])
         }
+        encoder?.invalidate()
+        encoder = nil
         if let s = stream {
             s.stopCapture { [weak self] _ in
                 self?.stream = nil
@@ -2609,11 +2641,21 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     private func mapPoint(nx: Double, ny: Double) -> CGPoint {
+        displayBoundsLock.lock()
+        let did = activeDisplayID
+        var b = displayBounds
+        displayBoundsLock.unlock()
+        if did != 0 {
+            let live = CGDisplayBounds(did)
+            if live.width >= 320 && live.height >= 240 {
+                b = live
+            }
+        }
         let cx = max(0.0, min(1.0, nx))
         let cy = max(0.0, min(1.0, ny))
         return CGPoint(
-            x: displayBounds.origin.x + cx * displayBounds.width,
-            y: displayBounds.origin.y + cy * displayBounds.height
+            x: b.origin.x + cx * b.width,
+            y: b.origin.y + cy * b.height
         )
     }
 

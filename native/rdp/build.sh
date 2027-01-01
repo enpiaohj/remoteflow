@@ -34,6 +34,8 @@ echo "==> 编译 $ARCH → $OUT_DIR/libremoteflow_rdp.dylib"
 #   "larger updated load commands do not fit"（CI arm64 就是栽在这）。CMake 建的
 # FreeRDP dylib 默认带这个 flag，手写 cc 链接得自己加。
 cc -O2 -fPIC -shared -arch "$ARCH" \
+  -mmacosx-version-min=13.0 \
+  -Werror=unguarded-availability-new \
   -Wl,-headerpad_max_install_names \
   -o "$OUT_DIR/libremoteflow_rdp.dylib" \
   -install_name @rpath/libremoteflow_rdp.dylib \

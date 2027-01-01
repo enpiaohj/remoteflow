@@ -947,7 +947,7 @@ public sealed class MainWindowController : NSWindowController
                 onFileTransfer = () => _ = OpenFileTransferForProfileAsync(sessionProfile);
                 fileTransferTip = ch switch
                 {
-                    FileTransferChannel.P2pFile => "独立文件传输（P2P 加密直传）· 在新标签页打开",
+                    FileTransferChannel.P2pFile => "文件传输（P2P）· 在新标签页打开",
                     FileTransferChannel.Sftp => "文件传输（SFTP）· 在新标签页打开",
                     FileTransferChannel.Smb => "文件传输（SMB）· 在新标签页打开",
                     _ => "文件传输",
@@ -1590,7 +1590,11 @@ public sealed class MainWindowController : NSWindowController
                     w = 2560;
                 }
 
-                rdpSession.PreferredSize = ((int)Math.Round(w / 2) * 2, (int)Math.Round(h / 2) * 2);
+                var pw = (int)Math.Round(w / 2) * 2;
+                var ph = (int)Math.Round(h / 2) * 2;
+                rdpSession.PreferredSize = (pw, ph);
+                rdpSession.PreferredScalePercent = RemoteFlow.Core.MacStream.MacStreamProtocol.ResolveOptimalDisplayScalePercent(
+                    pw, ph, pw, ph, (double)scale);
             }
 
             // 不套人为总超时：各协议自带连接超时（SSH ConnectionInfo.Timeout / RDP 线程），

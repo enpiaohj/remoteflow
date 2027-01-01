@@ -142,13 +142,8 @@ internal sealed class StreamClipboardSyncTracker
         catch { }
     }
 
-    /// <summary>检查本机剪贴板是否有新内容（文件优先，其次文本与 PNG 图片）。</summary>
-    public (string? Text, byte[]? ImagePng, IReadOnlyList<string>? FilePaths) TryTakeLocalUpdate(bool force = false, bool? isForegroundActive = null)
+    internal bool ShouldRead(nint curCount, bool force, bool foreground)
     {
-        var pb = NSPasteboard.GeneralPasteboard;
-        var curCount = pb.ChangeCount;
-        var foreground = isForegroundActive ?? NSApplication.SharedApplication.Active;
-
         bool isFromAnyRemote;
         bool isFromSelfRemote;
         string? sharedDigest;
@@ -166,7 +161,7 @@ internal sealed class StreamClipboardSyncTracker
             _hasObservedCount = true;
             _hasPendingLargeLocalFiles = false;
             if (!string.IsNullOrEmpty(sharedDigest)) _lastSyncedDigest = sharedDigest;
-            return (null, null, null);
+            return false;
         }
 
         // 非主动粘贴时，若剪贴板来自另一远端高速会话，绝不在后台轮询里自动广播。
@@ -175,19 +170,33 @@ internal sealed class StreamClipboardSyncTracker
             _lastObservedCount = curCount;
             _hasObservedCount = true;
             _hasPendingLargeLocalFiles = false;
-            return (null, null, null);
+            return false;
         }
 
         if (!force && _hasObservedCount && curCount == _lastObservedCount)
         {
             if (!(_hasPendingLargeLocalFiles && foreground))
-                return (null, null, null);
+                return false;
         }
+        return true;
+    }
+
+    internal sealed record Payload(string? Text, byte[]? Png, List<string> Files);
+
+    /// <summary>检查本机剪贴板是否有新内容（文件优先，其次文本与 PNG 图片）。</summary>
+    public (string? Text, byte[]? ImagePng, IReadOnlyList<string>? FilePaths) TryTakeLocalUpdate(
+        bool force = false, bool? isForegroundActive = null, Payload? snapshot = null, nint? expectedCount = null)
+    {
+        var pb = NSPasteboard.GeneralPasteboard;
+        var curCount = pb.ChangeCount;
+        var foreground = isForegroundActive ?? NSApplication.SharedApplication.Active;
+        if ((expectedCount.HasValue && expectedCount.Value != curCount) || !ShouldRead(curCount, force, foreground))
+            return default;
 
         try
         {
             // 1. 优先提取文件 URL 列表（Finder Cmd+C 复制文件时同时会带文件名纯文本，必须优先于纯文本判定！）
-            var rawPaths = ExtractFilePaths(pb);
+            var rawPaths = snapshot is null ? ExtractFilePaths(pb) : snapshot.Files;
             if (rawPaths.Count > 0)
             {
                 var regularFiles = ClipboardFileSender.FilterRegularFiles(rawPaths);
@@ -233,7 +242,7 @@ internal sealed class StreamClipboardSyncTracker
             _hasPendingLargeLocalFiles = false;
 
             // 2. 纯文本（≤256KB）
-            var text = pb.GetStringForType(PasteboardTypeString);
+            var text = snapshot is null ? pb.GetStringForType(PasteboardTypeString) : snapshot.Text;
             if (!string.IsNullOrEmpty(text))
             {
                 _lastObservedCount = curCount;
@@ -251,7 +260,7 @@ internal sealed class StreamClipboardSyncTracker
             }
 
             // 3. 图片（PNG 或 TIFF 转无损 PNG，≤2MB）
-            var png = ExtractPng(pb);
+            var png = snapshot is null ? ExtractPng(pb) : snapshot.Png;
             if (png is { Length: > 32 and <= MaxImageBytes })
             {
                 _lastObservedCount = curCount;

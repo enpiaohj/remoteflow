@@ -112,4 +112,13 @@
     <PackageReference Include="CommunityToolkit.Mvvm" />
   </ItemGroup>
 
+  <!-- 剪贴板延迟数据读取与 AppKit 主窗口分进程。两种架构共用，兼容 universal 合包。 -->
+  <Target Name="BuildClipboardReader" BeforeTargets="_CodesignAppBundle" Condition="'$(DesignTimeBuild)' != 'true'">
+    <PropertyGroup>
+      <_ClipboardHelperDir>$(OutputPath)RemoteFlow.app/Contents/Helpers</_ClipboardHelperDir>
+    </PropertyGroup>
+    <MakeDir Directories="$(_ClipboardHelperDir)" />
+    <Exec Command="xcrun clang -fobjc-arc -O2 -arch arm64 -arch x86_64 -mmacosx-version-min=13.0 -framework AppKit &quot;$(MSBuildProjectDirectory)/ClipboardReader.m&quot; -o &quot;$(_ClipboardHelperDir)/RemoteFlowClipboard&quot;" />
+    <Exec Command="codesign --force --sign - &quot;$(_ClipboardHelperDir)/RemoteFlowClipboard&quot;" />
+  </Target>
 </Project>

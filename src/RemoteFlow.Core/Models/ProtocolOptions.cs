@@ -82,6 +82,12 @@ public sealed class RdpOptions
     /// <summary>Windows 高速画面自动匹配本地显示分辨率（默认开启；关闭或断开连接后自动恢复远程原始显示设置）。</summary>
     public bool WinStreamAdaptResolution { get; set; } = true;
 
+    /// <summary>Windows 高速画面指定远程分辨率预设（空字符串 = 遵循 <see cref="WinStreamAdaptResolution"/>；如 <c>"1920x1080"</c>、<c>"2560x1440"</c>）。</summary>
+    public string WinStreamResolutionPreset { get; set; } = string.Empty;
+
+    /// <summary>Windows 高速画面远程显示缩放百分比（0 = 自动跟随本地显示器缩放，支持 100 / 125 / 150 / 175 / 200）。</summary>
+    public int WinStreamDisplayScalePercent { get; set; }
+
     /// <summary>本次连接是否经 RD 网关。</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public bool UsesGateway => GatewayUsage != RdGatewayUsage.None && !string.IsNullOrWhiteSpace(GatewayHost);

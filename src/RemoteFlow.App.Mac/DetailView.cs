@@ -370,10 +370,9 @@ public sealed class DetailView : NSView
             }
             if (c.SupportsFileTransfer)
             {
-                var label = c.Profile.FileTransfer.ResolveChannel(c.Profile) == FileTransferChannel.P2pFile
-                    ? "打开独立文件传输 (P2P)"
-                    : "打开文件传输";
-                menu.AddItem(WinStyle.MenuItem(label, () => FileTransferRequested?.Invoke(this, c), "folder"));
+                var item = WinStyle.MenuItem("文件传输", () => FileTransferRequested?.Invoke(this, c), "folder");
+                item.ToolTip = c.FileTransferHint;
+                menu.AddItem(item);
             }
             menu.AddItem(NSMenuItem.SeparatorItem);
             menu.AddItem(WinStyle.MenuItem("删除连接…", () => vm.DeleteCommand.Execute(c), "trash", danger: true));
@@ -421,7 +420,7 @@ public sealed class DetailView : NSView
         {
             col.AddArrangedSubview(Gap(8));
             var p2pTransferBtn = new WinStyle.Button(
-                "独立文件传输（P2P 加密直传）",
+                "文件传输",
                 () => FileTransferRequested?.Invoke(this, c),
                 WinStyle.ButtonKind.Secondary,
                 "folder",

@@ -635,7 +635,8 @@
       // 仅当远端画面真正超出容器 > 2px 逻辑像素时才允许出现滚动条；
       // 彻底免疫 125%/150% DPI 亚像素小数（如 2560/1.5=1706.67 vs 1706）或 1~2px 偶像素对齐差误触 17px 滚动条！
       isRealOverflow = (cssW > sw + 2) || (cssH > sh + 2);
-      stage.style.overflow = isRealOverflow ? 'auto' : 'hidden';
+      // 首帧到达前一律 hidden：避免默认占位画布尺寸与舞台不符时出现滚动条，污染视口上报。
+      stage.style.overflow = (isRealOverflow && hasFirstFrame) ? 'auto' : 'hidden';
       stage.style.alignItems = isRealOverflow ? 'flex-start' : 'center';
       stage.style.justifyContent = isRealOverflow ? 'flex-start' : 'center';
     } else {
@@ -1026,7 +1027,7 @@
     }
   }
 
-  function startWorker(wsUrl, expectedWidth, expectedHeight) {
+  function startWorker(wsUrl, expectedWidth, expectedHeight, intelMac) {
     if (expectedWidth > 0 && expectedHeight > 0) {
       videoW = expectedWidth;
       videoH = expectedHeight;
@@ -1107,7 +1108,7 @@
         }
       };
       const offscreen = canvas.transferControlToOffscreen();
-      worker.postMessage({ type: 'init', canvas: offscreen, wsUrl, expectedWidth, expectedHeight, decoderMode: currentDecoderMode }, [offscreen]);
+      worker.postMessage({ type: 'init', canvas: offscreen, wsUrl, expectedWidth, expectedHeight, intelMac, decoderMode: currentDecoderMode }, [offscreen]);
       layoutCanvas();
     } else if (wsUrl) {
       wsReady = false;
@@ -1178,7 +1179,7 @@
           if (typeof msg.decoderMode === 'string') currentDecoderMode = msg.decoderMode;
           updateCursorVisibility();
           applyScaleMode(msg.scaleMode);
-          startWorker(msg.wsUrl, msg.expectedWidth || 0, msg.expectedHeight || 0);
+          startWorker(msg.wsUrl, msg.expectedWidth || 0, msg.expectedHeight || 0, msg.intelMac === true);
         } else if (msg.type === 'decoderMode' && typeof msg.mode === 'string') {
           currentDecoderMode = msg.mode;
           if (worker) worker.postMessage({ type: 'decoderMode', mode: currentDecoderMode });
@@ -1267,8 +1268,12 @@
       }
     } catch {}
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const initPhysW = Math.max(0, Math.round(stage.clientWidth * dpr));
-    const initPhysH = Math.max(0, Math.round(stage.clientHeight * dpr));
+    // 必须取舞台外框尺寸（getBoundingClientRect），不能用 clientWidth/clientHeight：
+    // 首帧前默认 1440×900 画布会让舞台出现 15px 滚动条，clientWidth 被缩小 15px（实测 2850×1484 而非真实 2880×1514），
+    // 导致首次上报与窗口真实尺寸不一致，被控端连续两次重建显示器与编码器（HEVC 切换分辨率瞬间 Decoder failure 回退 H.264）。
+    const initRect = stage.getBoundingClientRect();
+    const initPhysW = Math.max(0, Math.round((initRect.width || stage.clientWidth) * dpr));
+    const initPhysH = Math.max(0, Math.round((initRect.height || stage.clientHeight) * dpr));
     postHost({ type: 'ready', supportsHevc, hevcProbe: hevcProbe.join(', '), viewportW: initPhysW, viewportH: initPhysH });
   })();
 })();

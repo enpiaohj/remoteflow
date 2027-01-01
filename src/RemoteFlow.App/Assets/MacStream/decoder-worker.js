@@ -28,11 +28,22 @@ let glContextLost = false;
 let glEventsBound = false;
 let initializing = false;
 let pendingKeyframe = null;
+let intelMac = false;
+let intelSpsAdjusted = null;
+let lastIntelFrameUs = 0;
+let lastIntelReceiveMs = 0;
+let lastIntelGapLogMs = -Infinity;
+let intelPeakQueue = 0;
+let presentTimer = 0;
+let keyRetryTimer = 0;
+const startupDeltas = [];
 // 网易 UU 远程同款零队列最新帧优先渲染（Zero-Queue Latest-Frame-Wins on VSync）：
 // 仅保留 1 帧待呈槽位，若 VSync 前到达更新的解码帧则立刻丢弃旧未呈现帧直接画最新帧；
 // 彻底杜绝多帧 FIFO 缓冲与人工推迟 VSync 带来的操作粘滞、跟手延迟与节奏抖动。
 let pendingFrame = null;
 let rafPending = false;
+let rafWatchdogTimer = 0;
+let rafStallCount = 0;
 let hevcFallbackSent = false;
 let rejectHevc = false;
 let expectedW = 0;
@@ -45,11 +56,22 @@ let lastVideoW = 0;
 let lastVideoH = 0;
 let hasUploadedTexture = false;
 let lastPresentMs = 0;
+let lastDecodeOutputMs = 0;
+let framesFedSinceOutput = 0;
+let stallLogSent = false;
 const frameArrivalMs = new Map();
 let decodeMsSum = 0;
 let decodeMsCount = 0;
 
 function clearPendingFrame() {
+  if (presentTimer) {
+    clearTimeout(presentTimer);
+    presentTimer = 0;
+  }
+  if (rafWatchdogTimer) {
+    clearTimeout(rafWatchdogTimer);
+    rafWatchdogTimer = 0;
+  }
   if (pendingFrame) {
     try { pendingFrame.close(); } catch {}
     pendingFrame = null;
@@ -254,6 +276,10 @@ function redrawLastTexture() {
 }
 
 function presentPendingFrame() {
+  if (rafWatchdogTimer) {
+    clearTimeout(rafWatchdogTimer);
+    rafWatchdogTimer = 0;
+  }
   rafPending = false;
   const frame = pendingFrame;
   pendingFrame = null;
@@ -282,8 +308,9 @@ function renderOneFrame(frame) {
     if (lastPresentMs > 0 && (presentNow - lastPresentMs) >= 220) {
       self.postMessage({ type: 'frameWake' });
     }
-    lastPresentMs = presentNow;
     const arrival = frameArrivalMs.get(frame.timestamp);
+    if (intelMac && arrival !== undefined) traceIntelFrameGap(frame.timestamp, arrival, presentNow);
+    lastPresentMs = presentNow;
     if (arrival !== undefined) {
       frameArrivalMs.delete(frame.timestamp);
       const elapsed = presentNow - arrival;
@@ -331,12 +358,126 @@ function renderOneFrame(frame) {
 
 function enqueueRenderFrame(frame) {
   if (pendingFrame) {
+    if (intelMac) frameArrivalMs.delete(pendingFrame.timestamp);
     try { pendingFrame.close(); } catch {}
   }
   pendingFrame = frame;
+  // Intel Mac 上连续上传 Retina 纹理会堵塞 WebKit 的 GPU 队列。
+  // 完整解码参考帧链，每次仅上传最新帧。静屏后的首帧立即画，尾帧无需等待下一次输入。
+  if (intelMac) {
+    if (!presentTimer) {
+      const delay = lastPresentMs ? Math.max(0, 1000 / 30 - (performance.now() - lastPresentMs)) : 0;
+      presentTimer = setTimeout(() => {
+        presentTimer = 0;
+        presentPendingFrame();
+      }, delay);
+    }
+    return;
+  }
+  // WebKit (WKWebView) 下 OffscreenCanvas Worker 的 requestAnimationFrame 偶发停止触发导致画面永久冻帧：
+  // 1) 若 rAF 超时 50ms 仍未回调，由 watchdog 立即强制呈帧；
+  // 2) 连续触发 2 次超时后直接同步渲染（零等待），彻底免疫 rAF 挂起。
+  if (rafStallCount >= 2 || typeof self.requestAnimationFrame !== 'function') {
+    presentPendingFrame();
+    return;
+  }
   if (!rafPending) {
     rafPending = true;
-    self.requestAnimationFrame(presentPendingFrame);
+    self.requestAnimationFrame(() => {
+      rafStallCount = 0;
+      presentPendingFrame();
+    });
+    if (rafWatchdogTimer) clearTimeout(rafWatchdogTimer);
+    rafWatchdogTimer = setTimeout(() => {
+      rafWatchdogTimer = 0;
+      if (rafPending) {
+        rafStallCount++;
+        if (rafStallCount <= 2) {
+          self.postMessage({ type: 'decoderLog', message: `Worker rAF 停滞 (${rafStallCount})，启用兜底呈帧` });
+        }
+        presentPendingFrame();
+      }
+    }, 50);
+  }
+}
+
+// Mac 轻代理明确禁用了帧重排，但 VideoToolbox 可能省略 SPS 中的 bitstream_restriction。
+// Intel WebKit 此时按级别缓存多帧，桌面停止变化后，最后的菜单等画面会一直留在解码器里。
+// 仅为该来源的单参考帧 H.264 补充 VUI，保留原色彩与时序；未知格式直接透传。
+function withIntelMacLowDelaySps(bytes) {
+  const startCode = i => bytes[i] === 0 && bytes[i + 1] === 0
+    ? (bytes[i + 2] === 1 ? 3 : bytes[i + 2] === 0 && bytes[i + 3] === 1 ? 4 : 0) : 0;
+  let start = 0;
+  for (let i = 0; i < Math.min(256, bytes.length - 4); i++) {
+    const n = startCode(i);
+    if (n && (bytes[i + n] & 31) === 7) { start = i + n + 1; break; }
+  }
+  if (!start) return bytes;
+  let end = start;
+  while (end < bytes.length && end - start < 256 && !startCode(end)) end++;
+  if (end >= bytes.length || end - start >= 256) return bytes;
+  let bits = '';
+  for (let i = start; i < end; i++) {
+    if (i >= start + 2 && bytes[i] === 3 && bytes[i - 1] === 0 && bytes[i - 2] === 0) continue;
+    bits += bytes[i].toString(2).padStart(8, '0');
+  }
+  let pos = 0;
+  function read(count = 1) {
+    if (pos + count > bits.length) throw new RangeError();
+    const value = parseInt(bits.slice(pos, pos + count), 2);
+    pos += count;
+    return value;
+  }
+  function ue() {
+    const zeros = bits.indexOf('1', pos) - pos;
+    if (zeros < 0 || zeros > 16) throw new RangeError();
+    pos += zeros;
+    return read(zeros + 1) - 1;
+  }
+  try {
+    const profile = read(8);
+    read(16); ue(); // constraint flags, level_idc, seq_parameter_set_id
+    if (profile === 100) {
+      if (ue() !== 1 || ue() || ue() || read(2)) return bytes; // 8-bit 4:2:0，无 scaling matrix
+    } else if (profile !== 77 && profile !== 66) return bytes;
+    ue();
+    const poc = ue();
+    if (poc === 0) ue();
+    else if (poc !== 2) return bytes;
+    if (ue() !== 1) return bytes; // max_num_ref_frames
+    read(); ue(); ue();
+    if (!read()) return bytes; // 仅逐行
+    read();
+    if (read()) { ue(); ue(); ue(); ue(); }
+    const vui = read();
+    if (vui) {
+      if (read() && read(8) === 255) read(32);
+      if (read()) read();
+      if (read()) { read(4); if (read()) read(24); }
+      if (read()) { ue(); ue(); }
+      if (read()) { read(32); read(32); read(); }
+      if (read() || read()) return bytes; // HRD
+      read(); // pic_struct_present_flag
+      if (read()) return bytes; // 已声明重排限制
+    }
+    if (!/^10{0,7}$/.test(bits.slice(pos))) return bytes;
+    const prefix = bits.slice(0, pos - 1) + (vui ? '' : '100000000');
+    const code = n => (n + 1).toString(2).padStart(2 * Math.floor(Math.log2(n + 1)) + 1, '0');
+    // motion_vectors_over_pic_boundaries=1, max_num_reorder_frames=0, max_dec_frame_buffering=1
+    bits = prefix + '11' + [2, 1, 16, 16, 0, 1].map(code).join('') + '1';
+    const escaped = [];
+    for (let i = 0; i < bits.length; i += 8) {
+      const b = parseInt(bits.slice(i, i + 8).padEnd(8, '0'), 2);
+      if (b <= 3 && escaped.at(-1) === 0 && escaped.at(-2) === 0) escaped.push(3);
+      escaped.push(b);
+    }
+    const out = new Uint8Array(start + escaped.length + bytes.length - end);
+    out.set(bytes.subarray(0, start));
+    out.set(escaped, start);
+    out.set(bytes.subarray(end), start + escaped.length);
+    return out;
+  } catch {
+    return bytes;
   }
 }
 
@@ -571,6 +712,9 @@ async function initDecoder(isHevc, codecStr, codedW, codedH, preferHardware) {
     decoder = new VideoDecoder({
       output: (frame) => {
         hwErrorCount = 0;
+        lastDecodeOutputMs = performance.now();
+        framesFedSinceOutput = 0;
+        stallLogSent = false;
         enqueueRenderFrame(frame);
       },
       error: (err) => {
@@ -596,6 +740,9 @@ async function initDecoder(isHevc, codecStr, codedW, codedH, preferHardware) {
 
     decoder.configure(chosen);
     waitingForKey = true;
+    lastDecodeOutputMs = performance.now();
+    framesFedSinceOutput = 0;
+    stallLogSent = false;
     self.postMessage({
       type: 'decoderInfo',
       hw: usingHardware,
@@ -611,6 +758,12 @@ async function initDecoder(isHevc, codecStr, codedW, codedH, preferHardware) {
       const k = pendingKeyframe;
       pendingKeyframe = null;
       feedFrame(true, k.tsUs, k.payload);
+      if (intelMac) {
+        for (const delta of startupDeltas) feedFrame(false, delta.tsUs, delta.payload);
+        startupDeltas.length = 0;
+      }
+    } else if (intelMac && decoder?.state === 'configured' && ws?.readyState === WebSocket.OPEN) {
+      waitForIntelKeyframe();
     }
   }
 }
@@ -624,20 +777,97 @@ function requestIdrDebounced() {
   self.postMessage({ type: 'requestIdr' });
 }
 
+function waitForIntelKeyframe(retry = false) {
+  waitingForKey = true;
+  requestIdrDebounced();
+  // 静止画面没有后续 P 帧来触发检测，补发请求也要能独立恢复。
+  if (!keyRetryTimer) {
+    keyRetryTimer = setTimeout(() => {
+      keyRetryTimer = 0;
+      if (waitingForKey && ws?.readyState === WebSocket.OPEN) waitForIntelKeyframe(true);
+    }, retry ? 500 : 220);
+  }
+}
+
+// 比较相邻已绘制帧在采集、接收和呈现三处的间隔，不把静屏或时钟回绕算成卡顿。
+function traceIntelFrameGap(tsUs, arrival, now) {
+  const source = (tsUs - lastIntelFrameUs) / 1000;
+  const received = arrival - lastIntelReceiveMs;
+  const shown = now - lastPresentMs;
+  if (lastIntelFrameUs && source >= 0 && shown > 160 && shown - source > 100 && now - lastIntelGapLogMs > 1000) {
+    lastIntelGapLogMs = now;
+    self.postMessage({ type: 'decoderLog',
+      message: `Intel Mac 帧间隔：源=${Math.round(source)}ms 收=${Math.round(received)}ms 画=${Math.round(shown)}ms 峰值队列=${intelPeakQueue}` });
+  }
+  lastIntelFrameUs = tsUs;
+  lastIntelReceiveMs = arrival;
+  intelPeakQueue = 0;
+}
+
 function feedFrame(isKey, tsUs, payload) {
   if (!decoder || decoder.state !== 'configured') return;
-  if (waitingForKey && !isKey) return;
-  if (isKey) waitingForKey = false;
 
-  // 严控硬解排队上限（≤4 帧），避免解码队列积压导致输入延迟。
-  if (!isKey && decoder.decodeQueueSize > 4) {
-    waitingForKey = true;
-    requestIdrDebounced();
+  // 静默解码卡死自动检测（必须放在 waitingForKey 早退之前）：
+  // • 若 waitKey=true 且 q=0（仅仅是在等关键帧，并非解码器卡死）：绝不盲目销毁重建解码器，而是立即补发 IDR；
+  // • 若 q>0 或 waitKey=false 仍长时间无输出：说明解码器真的卡死，才切换 H.264 / 软解兜底。
+  const nowFed = performance.now();
+  if (intelMac) intelPeakQueue = Math.max(intelPeakQueue, decoder.decodeQueueSize);
+  if (!(intelMac && isKey) && decodedFrames >= 1 && framesFedSinceOutput >= 10 && lastDecodeOutputMs > 0 && (nowFed - lastDecodeOutputMs) >= 1200) {
+    if (waitingForKey && decoder.decodeQueueSize === 0) {
+      requestIdrDebounced();
+      lastDecodeOutputMs = nowFed;
+      framesFedSinceOutput = 0;
+      return;
+    }
+    if (!stallLogSent) {
+      stallLogSent = true;
+      self.postMessage({
+        type: 'decoderLog',
+        message: `检测到解码器静默卡死：${Math.round(nowFed - lastDecodeOutputMs)}ms 无输出（已收 ${framesFedSinceOutput} 帧, waitKey=${waitingForKey}, q=${decoder.decodeQueueSize}, codec=${currentCodec}）`
+      });
+    }
+    if (currentIsHevc && !hevcFallbackSent) {
+      triggerHevcFallback(`HEVC 解码器静默卡死（${currentCodec} 无输出）`);
+      return;
+    }
+    if (usingHardware) {
+      hwErrorCount++;
+      initDecoder(false, currentCodec || 'avc1.4d0033', activeTargetW, activeTargetH, hwErrorCount < 2);
+      return;
+    }
+  }
+
+  if (waitingForKey && !isKey) {
+    framesFedSinceOutput++;
+    return;
+  }
+  if (isKey) {
+    if (intelMac && waitingForKey) {
+      // 新参考链从此刻开始计时，不能用等待期间丢弃的 P 帧判定下一帧卡死。
+      framesFedSinceOutput = 0;
+      lastDecodeOutputMs = nowFed;
+    }
+    waitingForKey = false;
+    if (keyRetryTimer) {
+      clearTimeout(keyRetryTimer);
+      keyRetryTimer = 0;
+    }
+  }
+
+  // 适当放宽硬解排队上限（≤12 帧），避免首帧大 IDR 短暂耗时（300~500ms）误触 waitingForKey 丢光后续 P 帧导致冻帧。
+  if (!isKey && decoder.decodeQueueSize > 12) {
+    framesFedSinceOutput++;
+    // P 帧已经丢失，不能把依赖它的后续 P 帧继续送给 Intel 硬解器。
+    if (intelMac) {
+      self.postMessage({ type: 'decoderLog', message: `Intel Mac 解码队列过载：q=${decoder.decodeQueueSize}，请求关键帧` });
+      waitForIntelKeyframe();
+    } else requestIdrDebounced();
     return;
   }
 
+  framesFedSinceOutput++;
   if (frameArrivalMs.size > 32) frameArrivalMs.clear();
-  frameArrivalMs.set(tsUs, performance.now());
+  frameArrivalMs.set(tsUs, nowFed);
 
   try {
     decoder.decode(new EncodedVideoChunk({
@@ -650,6 +880,8 @@ function feedFrame(isKey, tsUs, payload) {
     clearPendingFrame();
     if (currentIsHevc && !hevcFallbackSent) {
       triggerHevcFallback('HEVC decode 异常：' + (err?.message || err));
+    } else if (intelMac) {
+      waitForIntelKeyframe();
     } else {
       requestIdrDebounced();
     }
@@ -657,6 +889,8 @@ function feedFrame(isKey, tsUs, payload) {
 }
 
 function connectWs(url) {
+  lastIntelFrameUs = 0;
+  intelPeakQueue = 0;
   if (ws) {
     try { ws.close(); } catch {}
     ws = null;
@@ -675,11 +909,21 @@ function connectWs(url) {
     const isKey = (flags & 1) !== 0;
     const isHevc = (flags & 2) !== 0;
     const tsUs = Number(view.getBigInt64(1, false));
-    const payload = new Uint8Array(ev.data, 9);
+    let payload = new Uint8Array(ev.data, 9);
 
     if (rejectHevc && isHevc) return;
+    if (intelMac && isKey) startupDeltas.length = 0;
 
     if (isKey) {
+      if (intelMac && !isHevc) {
+        const adjusted = withIntelMacLowDelaySps(payload);
+        if (intelSpsAdjusted !== (adjusted !== payload)) {
+          intelSpsAdjusted = adjusted !== payload;
+          self.postMessage({ type: 'decoderLog', message: intelSpsAdjusted
+            ? 'Intel Mac H.264：已补充零重排声明' : 'Intel Mac H.264：沿用原始 SPS' });
+        }
+        payload = adjusted;
+      }
       let codecStr = 'avc1.4d0033';
       let codedW = expectedW;
       let codedH = expectedH;
@@ -707,6 +951,15 @@ function connectWs(url) {
 
     if (initializing) {
       if (isKey) pendingKeyframe = { tsUs, payload };
+      // 异步探测期间也要保留首个 IDR 后的连续参考帧。积压过多时改等新 IDR。
+      else if (intelMac && pendingKeyframe) {
+        if (startupDeltas.length < 12) startupDeltas.push({ tsUs, payload });
+        else {
+          pendingKeyframe = null;
+          startupDeltas.length = 0;
+          waitForIntelKeyframe();
+        }
+      }
       return;
     }
 
@@ -765,6 +1018,7 @@ self.onmessage = async (ev) => {
     return;
   }
   if (msg.type === 'init') {
+    intelMac = msg.intelMac === true;
     forceSoftwareMode = msg.decoderMode === 'software';
     if (msg.expectedWidth > 0 && msg.expectedHeight > 0) {
       expectedW = msg.expectedWidth | 0;
@@ -783,6 +1037,13 @@ self.onmessage = async (ev) => {
     connectWs(msg.wsUrl);
   } else if (msg.type === 'stop') {
     clearPendingFrame();
+    if (intelMac) {
+      clearTimeout(keyRetryTimer);
+      keyRetryTimer = 0;
+      pendingKeyframe = null;
+      startupDeltas.length = 0;
+      frameArrivalMs.clear();
+    }
     hasUploadedTexture = false;
     lastPresentMs = 0;
     rafPending = false;

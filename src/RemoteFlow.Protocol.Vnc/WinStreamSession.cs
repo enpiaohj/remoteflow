@@ -580,8 +580,25 @@ public sealed class WinStreamSession : IRemoteSession, IWinStreamSessionControl,
         {
             t = "adapt_res",
             on = enabled,
-            w = ClientViewportWidth,
-            h = ClientViewportHeight,
+            w = enabled ? ClientViewportWidth : 0,
+            h = enabled ? ClientViewportHeight : 0,
+            scale = Math.Round(ClientScaleFactor, 2),
+        }, ct);
+    }
+
+    /// <summary>在保持远程默认分辨率不变的前提下，仅调整远程 Windows 系统 DPI 缩放比例。</summary>
+    public Task SetDisplayScaleOnlyAsync(double scaleFactor, CancellationToken ct = default)
+    {
+        if (scaleFactor >= 0.5 && scaleFactor <= 4.0)
+            ClientScaleFactor = scaleFactor;
+        if (State != ConnectionState.Connected) return Task.CompletedTask;
+        return SendControlJsonAsync(new
+        {
+            t = "adapt_res",
+            on = true,
+            scaleOnly = true,
+            w = 0,
+            h = 0,
             scale = Math.Round(ClientScaleFactor, 2),
         }, ct);
     }

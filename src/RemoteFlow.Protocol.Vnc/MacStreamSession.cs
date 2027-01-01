@@ -113,6 +113,10 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl,
     public int ActiveDisplay { get; private set; }
     public MacStreamQuality CurrentQuality { get; private set; } = MacStreamQuality.Balanced;
     public int TargetFps { get; private set; }
+    /// <summary>仅限制本次会话协商的采集帧率，保留连接配置中的自动档或用户选择。</summary>
+    public int ClientMaxFps { get; set; }
+    internal int RequestedFps => ClientMaxFps > 0 && (TargetFps == 0 || TargetFps > ClientMaxFps)
+        ? ClientMaxFps : TargetFps;
     /// <summary>远端 Mac 轻代理实际协商的采集帧率上限（受物理屏幕刷新率夹紧，如 60Hz 屏返回 60）。</summary>
     public int NegotiatedMaxFps { get; private set; }
     public bool SingleLayerHighRefresh { get; private set; }
@@ -280,7 +284,7 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl,
                 displayIndex = ActiveDisplay,
                 codec = PreferHevc ? "hevc" : "h264",
                 lanUdp = lanIpv4 is not null,
-                fps = TargetFps,
+                fps = RequestedFps,
                 singleLayer = SingleLayerHighRefresh,
                 adaptRes = AdaptResolution,
                 vpW = ClientViewportWidth > 0 ? ClientViewportWidth : (int?)null,
@@ -644,7 +648,7 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl,
         TargetFps = MacStreamProtocol.NormalizeRefreshRate(targetFps);
         Profile.Vnc.MacStream.TargetFps = TargetFps;
         if (State != ConnectionState.Connected) return Task.CompletedTask;
-        var json = JsonSerializer.Serialize(new { t = "cfg", fps = TargetFps });
+        var json = JsonSerializer.Serialize(new { t = "cfg", fps = RequestedFps });
         if (_p2pCtlStream is not null) return WriteP2pControlLineSafeAsync(json);
         return WritePacketSafeAsync(TypeClientControl, NowMicros(), Encoding.UTF8.GetBytes(json));
     }
@@ -874,7 +878,7 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl,
             quality = ToQualityWireName(CurrentQuality),
             displayIndex = ActiveDisplay,
             codec = PreferHevc ? "hevc" : "h264",
-            fps = TargetFps,
+            fps = RequestedFps,
             singleLayer = SingleLayerHighRefresh,
             adaptRes = AdaptResolution,
             vpW = ClientViewportWidth > 0 ? ClientViewportWidth : (int?)null,
@@ -1558,6 +1562,13 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl,
     internal static bool IsAgentBuildAtLeast(string? agentBuild, int minRevision)
     {
         if (string.IsNullOrWhiteSpace(agentBuild)) return false;
+        var coreVer = MacStreamProtocol.ParseCoreVersion(agentBuild);
+        if (coreVer is not null)
+        {
+            // 0.2.1+ 正式语义版本全部内建 _s 幂等双发去重（原 0.2.0-r26 引入）
+            if (coreVer.Major > 0 || coreVer.Minor > 2 || (coreVer.Major == 0 && coreVer.Minor == 2 && coreVer.Build >= 1))
+                return true;
+        }
         var idx = agentBuild.LastIndexOf("-r", StringComparison.OrdinalIgnoreCase);
         if (idx < 0 || idx + 2 >= agentBuild.Length) return false;
         return int.TryParse(agentBuild.AsSpan(idx + 2), out var rev) && rev >= minRevision;

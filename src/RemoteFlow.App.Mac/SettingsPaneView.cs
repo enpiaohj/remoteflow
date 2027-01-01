@@ -941,7 +941,7 @@ public sealed class SettingsPaneView : NSView
         var svcRow2 = HStack(18,
             Check("远程桌面 RDP（3389）", _vm.P2pAllowRdp, v => _vm.P2pAllowRdp = v),
             Check("Windows 高速画面", _vm.P2pAllowWinStream, v => _vm.P2pAllowWinStream = v),
-            Check("独立文件传输（P2P 加密直传）", _vm.P2pAllowFileTransfer, v => _vm.P2pAllowFileTransfer = v));
+            Check("文件传输（P2P）", _vm.P2pAllowFileTransfer, v => _vm.P2pAllowFileTransfer = v));
 
         var hostCard = Card(
             SettingRow("允许通过 P2P 远程连接本机",

@@ -42,11 +42,19 @@ public sealed class RdpSession : RemoteSessionBase
     /// <summary>「适应窗口」模式下请求的桌面像素尺寸。UI 层在 <see cref="ConnectAsync"/> 前按显示区设。</summary>
     public (int Width, int Height)? PreferredSize { get; set; }
 
-    /// <summary>连接后视图尺寸变化时调用（FreeRDP DynamicResolutionUpdate）。</summary>
-    public void Resize(int width, int height)
+    /// <summary>RDP 逻辑缩放百分比（100 / 125 / 150 / 175 / 200），Retina 显示器自动同步防止字号过小。</summary>
+    public int PreferredScalePercent { get; set; } = 100;
+
+    /// <summary>连接后视图尺寸或缩放变化时调用（FreeRDP DynamicResolutionUpdate）。</summary>
+    public void Resize(int width, int height, int scalePercent = 0)
     {
         if (_handle != nint.Zero && width > 0 && height > 0)
         {
+            if (scalePercent >= 100)
+            {
+                PreferredScalePercent = scalePercent;
+                NativeRdp.rf_rdp_set_scale(_handle, scalePercent);
+            }
             NativeRdp.rf_rdp_resize(_handle, width, height);
         }
     }
@@ -121,6 +129,10 @@ public sealed class RdpSession : RemoteSessionBase
 
             var rawDomain = string.IsNullOrEmpty(_credential?.Domain) ? p.Rdp.Domain : _credential!.Domain;
             var (username, domain) = SplitUsernameAndDomain(_credential?.Username, rawDomain);
+            if (PreferredScalePercent >= 100)
+            {
+                NativeRdp.rf_rdp_set_scale(_handle, PreferredScalePercent);
+            }
             var rc = NativeRdp.rf_rdp_connect(
                 _handle, host, port,
                 username, domain, _credential?.Password,

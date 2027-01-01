@@ -57,8 +57,11 @@ public sealed class MacScanCodeMapperTests
         Assert.True(MacStreamProtocol.IsAgentBuildOutdated("0.2.5"));
         Assert.True(MacStreamProtocol.IsAgentBuildOutdated("0.2.6"));
         Assert.True(MacStreamProtocol.IsAgentBuildOutdated("0.2.7"));
+        Assert.True(MacStreamProtocol.IsAgentBuildOutdated("0.2.8"));
+        Assert.True(MacStreamProtocol.IsAgentBuildOutdated("0.2.9"));
+        Assert.True(MacStreamProtocol.IsAgentBuildOutdated("0.2.10"));
         Assert.False(MacStreamProtocol.IsAgentBuildOutdated(MacStreamProtocol.CurrentAgentBuild));
-        Assert.False(MacStreamProtocol.IsAgentBuildOutdated("0.2.8"));
+        Assert.False(MacStreamProtocol.IsAgentBuildOutdated("0.2.11"));
         Assert.False(MacStreamProtocol.IsAgentBuildOutdated("0.3.0"));
         Assert.False(MacStreamProtocol.IsAgentBuildOutdated(""));
     }
@@ -82,5 +85,49 @@ public sealed class MacScanCodeMapperTests
             RemoteFlow.Core.WinStream.WinStreamQuality.Ultra, requestedFps: 120, displayRefreshHz: 60, singleLayerHighRefresh: true);
         Assert.Equal(120, slFps);
         Assert.True(slKbps > autoKbps || slKbps >= 100_000);
+    }
+
+    [Fact]
+    public void DisplayScaleAndResolutionPreset_NormalizeAndParseAccurately()
+    {
+        Assert.Equal(0, MacStreamProtocol.NormalizeDisplayScalePercent(0));
+        Assert.Equal(100, MacStreamProtocol.NormalizeDisplayScalePercent(100));
+        Assert.Equal(125, MacStreamProtocol.NormalizeDisplayScalePercent(125));
+        Assert.Equal(150, MacStreamProtocol.NormalizeDisplayScalePercent(150));
+        Assert.Equal(175, MacStreamProtocol.NormalizeDisplayScalePercent(175));
+        Assert.Equal(200, MacStreamProtocol.NormalizeDisplayScalePercent(200));
+        Assert.Equal(200, MacStreamProtocol.NormalizeDisplayScalePercent(250));
+
+        Assert.True(MacStreamProtocol.TryParseResolutionPreset("1920x1080", out var w1, out var h1));
+        Assert.Equal((1920, 1080), (w1, h1));
+        Assert.True(MacStreamProtocol.TryParseResolutionPreset("2560×1440", out var w2, out var h2));
+        Assert.Equal((2560, 1440), (w2, h2));
+        Assert.False(MacStreamProtocol.TryParseResolutionPreset("", out _, out _));
+        Assert.False(MacStreamProtocol.TryParseResolutionPreset("320x240", out _, out _));
+        Assert.False(MacStreamProtocol.TryParseResolutionPreset("invalid", out _, out _));
+        Assert.Equal("2560 × 1440", MacStreamProtocol.FormatResolutionPresetLabel("2560x1440"));
+    }
+
+    [Theory]
+    [InlineData(2880, 1344, 2880, 1344, 2.00, 150)] // 2.8K 200% 窗口：避免 1440×672 过挤，自动落至 150%（1920×896）
+    [InlineData(2880, 1584, 2880, 1584, 2.00, 175)] // 2.8K 200% 全屏：1646×905
+    [InlineData(2560, 1380, 2560, 1380, 1.50, 150)] // 2.5K 150% 笔记本窗口：1706×920
+    [InlineData(2558, 1288, 2558, 1288, 1.25, 125)] // 27" 2K 125% 窗口：2046×1030
+    [InlineData(2560, 1288, 2560, 1288, 1.00, 100)] // 27" 2K 100% 窗口
+    [InlineData(3840, 1980, 3840, 1980, 1.50, 150)] // 27" 4K 150% 窗口：2560×1320
+    [InlineData(3840, 1980, 3840, 1980, 2.00, 200)] // 27" 4K 200% 窗口：1920×990
+    [InlineData(3840, 2160, 3840, 2160, 1.00, 150)] // 未缩放 4K 保护：自动升至 150%（2560×1440）避免字号过小
+    [InlineData(3440, 1300, 3440, 1300, 1.00, 100)] // 34" 带鱼屏 100%：不误触发 4K 上浮
+    [InlineData(1920, 960, 1920, 960, 1.25, 100)]   // 1080p 125% 窗口：回落 100% 保持完整工作区
+    [InlineData(1920, 1080, 2880, 1344, 2.00, 125)] // 2.8K@200% 下选 1080p 预设：1536×864 而非 960×540
+    [InlineData(2560, 1440, 2880, 1344, 2.00, 150)] // 2.8K@200% 下选 2K 预设：1706×960 而非 1280×720
+    [InlineData(3840, 2160, 2880, 1344, 2.00, 200)] // 2.8K@200% 下选 4K 预设：1920×1080 2x Retina
+    [InlineData(3840, 2160, 1920, 960, 1.00, 200)]  // 1080p@100% 下选 4K 预设：光学补偿 200% 维持可读字号
+    [InlineData(1440, 900, 2880, 1344, 2.00, 100)]  // 2.8K@200% 下选 1440×900 预设：保持 100% 不缩成 720×450
+    public void ResolveOptimalDisplayScalePercent_ComputesErgonomicScale(
+        int targetW, int targetH, int canvasW, int canvasH, double localDpi, int expectedPercent)
+    {
+        var actual = MacStreamProtocol.ResolveOptimalDisplayScalePercent(targetW, targetH, canvasW, canvasH, localDpi);
+        Assert.Equal(expectedPercent, actual);
     }
 }
