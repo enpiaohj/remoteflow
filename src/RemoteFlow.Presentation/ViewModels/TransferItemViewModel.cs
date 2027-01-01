@@ -32,7 +32,9 @@ public sealed partial class TransferItemViewModel : ObservableObject, IDisposabl
 
     public bool IsUpload => _job.Direction == TransferDirection.Upload;
 
-    public bool IsFinished => _job.IsFinished;
+    // 界面完成标志与文案在同一次刷新中发布，避免后台任务先结束、界面仍显示旧进度。
+    private volatile bool _isFinished;
+    public bool IsFinished => _isFinished;
 
     public string LocalRevealPath => IsUpload
         ? _job.SourcePath
@@ -121,7 +123,8 @@ public sealed partial class TransferItemViewModel : ObservableObject, IDisposabl
         ProgressPercent = percent;
         IsIndeterminate = status is TransferStatus.Queued or TransferStatus.Scanning
                           || (status == TransferStatus.Running && total <= 0 && _job.FilesTotal == 0);
-        CanCancel = !_job.IsFinished;
+        var finished = status is TransferStatus.Completed or TransferStatus.Failed or TransferStatus.Cancelled;
+        CanCancel = !finished;
         CanRetry = _job.CanRetry;
         MessageText = _job.Message;
 
@@ -137,11 +140,12 @@ public sealed partial class TransferItemViewModel : ObservableObject, IDisposabl
         };
 
         DetailText = BuildDetail(status, done, total);
+        _isFinished = finished;
         OnPropertyChanged(nameof(IsFinished));
         OnPropertyChanged(nameof(CanOpenLocalFolder));
         ProgressChanged?.Invoke(this, EventArgs.Empty);
 
-        if (_job.IsFinished && !_finishedRaised)
+        if (finished && !_finishedRaised)
         {
             _finishedRaised = true;
             Finished?.Invoke(this, EventArgs.Empty);

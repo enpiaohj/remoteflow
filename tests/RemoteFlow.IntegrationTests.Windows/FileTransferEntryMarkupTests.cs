@@ -31,10 +31,14 @@ public sealed class FileTransferEntryMarkupTests
     {
         var markup = ReadApp("Views/MainWindow.xaml");
 
-        // 标签头、标题栏工具条占位、内容区各一份模板；内容区直接铺面板。
-        var templates = markup.Split("DataType=\"{x:Type vm:FileTransferTabViewModel}\"").Length - 1;
-        Assert.Equal(3, templates);
-        Assert.Contains("<sessions:FileTransferPanel DataContext=\"{Binding FileTransfer}\"", markup, StringComparison.Ordinal);
+        // 标签头、标题栏工具条占位、内容区各一份模板；内容区通过双栏视图绑定当前传输任务。
+        var templates = markup.Split("DataType=\"{x:Type vm:FileTransferTabViewModel}\"");
+        Assert.Equal(3, templates.Length - 1);
+        var content = templates[^1].Split("</DataTemplate>")[0];
+        Assert.Contains("<sessions:DualPaneFileTransferView", content, StringComparison.Ordinal);
+        var panel = ReadApp("Views/Sessions/DualPaneFileTransferView.xaml");
+        Assert.Contains("{Binding FileTransfer.Title}", panel, StringComparison.Ordinal);
+        Assert.Contains("{Binding FileTransfer.CanUpload}", panel, StringComparison.Ordinal);
         // 背景随主题（由面板自身的 Bg.Layer 提供），不再套会话深色舞台与外框。
         Assert.DoesNotContain("Bg.Session}\" Padding=\"12\"", markup, StringComparison.Ordinal);
     }
