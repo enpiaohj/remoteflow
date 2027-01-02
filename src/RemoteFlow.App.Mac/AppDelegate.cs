@@ -89,9 +89,21 @@ public sealed class AppDelegate : NSApplicationDelegate
             }
 
             SeedTagsInBackground(_services);
-            _services.GetRequiredService<CloudSyncAutoRunner>().Start(TimeSpan.FromMinutes(3));
-            _services.GetRequiredService<UpdateViewModel>()
-                .StartAutomaticChecks(_services.GetRequiredService<IUiTimerFactory>());
+            // 延后到首帧消息循环之后再解析云同步与更新服务，避免阻塞主窗口首次绘制。
+            var sp = _services;
+            NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+            {
+                try
+                {
+                    sp.GetRequiredService<CloudSyncAutoRunner>().Start(TimeSpan.FromMinutes(3));
+                    sp.GetRequiredService<UpdateViewModel>()
+                        .StartAutomaticChecks(sp.GetRequiredService<IUiTimerFactory>());
+                }
+                catch (Exception ex)
+                {
+                    _logger?.LogWarning(ex, "延后启动后台同步/更新服务失败");
+                }
+            });
         }
         catch (Exception ex)
         {
