@@ -1092,8 +1092,14 @@ public sealed class P2pCoordinatorService(
         {
             if (_disposed || _hostCts is null) return;
             _hostCts.Cancel();
-            if (_heartbeatTask is not null) { try { await _heartbeatTask.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false); } catch { } }
-            if (_sseTask is not null) { try { await _sseTask.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false); } catch { } }
+            var pending = new List<Task>(2);
+            if (_heartbeatTask is not null) pending.Add(_heartbeatTask);
+            if (_sseTask is not null) pending.Add(_sseTask);
+            if (pending.Count > 0)
+            {
+                try { await Task.WhenAll(pending).WaitAsync(TimeSpan.FromMilliseconds(800)).ConfigureAwait(false); }
+                catch { }
+            }
             _hostCts.Dispose();
             _hostCts = null;
             _heartbeatTask = null;

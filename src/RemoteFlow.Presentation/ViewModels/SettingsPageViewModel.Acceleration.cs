@@ -342,9 +342,9 @@ public sealed partial class SettingsPageViewModel
                 else RefreshOnline();
             };
             RefreshAccelerationStatus();
-            RestartOnlinePollLoop(initialDelayMs: 1500);
+            // 推迟后台管理员在线人数轮询至冷启动首帧与云同步完成后，避免启动瞬间并发拉起多条 SSH 连接争抢 CPU 与线程池。
+            RestartOnlinePollLoop(initialDelayMs: 6000);
         }
-        _ = RefreshAccelerationListsCoreAsync(probeRemote: false);
     }
 
     private void LoadAccelerationFromSettings()
@@ -538,9 +538,9 @@ public sealed partial class SettingsPageViewModel
 
         RefreshAccelerationStatus();
 
-        // 若该 SSH 服务器已保存凭据且本机尚未记录节点，静默执行一次只读探测，
-        // 帮助新机器自动发现远端已有服务并切换主按钮为“接入已有服务”，避免误重复安装。
-        if (_acceleration is not null && value.Profile.CredentialId is not null)
+        // 若该 SSH 服务器已保存凭据且本机尚未记录节点，仅当用户正在浏览「网络代理」设置页时静默探测，
+        // 避免冷启动或其他标签页刷新时无故发起后台 SSH 连接。
+        if (ActiveTab == SettingsTab.Proxy && _acceleration is not null && value.Profile.CredentialId is not null)
         {
             var cts = new CancellationTokenSource();
             _autoProbeCts = cts;
@@ -1217,6 +1217,10 @@ public sealed partial class SettingsPageViewModel
     private async Task RefreshAllRemoteStatesAsync(bool includeNonAdminPresenceCheck, CancellationToken ct)
     {
         if (_acceleration is null || _connectionRepository is null) return;
+        // 未配置任何关联 SSH 的代理节点时直接跳过，避免定时轮询空查 SQLite。
+        var hasLinkedNode = _settings.Acceleration.Nodes.Any(n =>
+            n.LinkedSshProfileId is not null && (includeNonAdminPresenceCheck || n.IsAdmin != false));
+        if (!hasLinkedNode) return;
         try
         {
             var all = await _connectionRepository.GetAllAsync(ct);

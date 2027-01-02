@@ -12,6 +12,17 @@
   const cssCursorCache = new Map();
   let cssCursorApplySeq = 0;
 
+  let cursorScratchCanvas = null;
+  let cursorScratchCtx = null;
+
+  function cacheCssCursor(key, val) {
+    if (cssCursorCache.size >= 32) {
+      const oldest = cssCursorCache.keys().next().value;
+      if (oldest !== undefined) cssCursorCache.delete(oldest);
+    }
+    cssCursorCache.set(key, val);
+  }
+
   // 统一桌面 CSS 光标渲染：
   // 1) 兼容 MacStream 与 WinStream 非游戏桌面模式，悬停输入框/链接/窗口边框实时呈现远端真实指针；
   // 2) Chromium / WebView2 要求 CSS cursor 位图 <= 32x32 且热点 0<=hx<w, 0<=hy<h，
@@ -34,8 +45,7 @@
       const chx = Math.min(w - 1, hx0);
       const chy = Math.min(h - 1, hy0);
       const val = `url("data:image/png;base64,${b64}") ${chx} ${chy}, default`;
-      if (cssCursorCache.size > 32) cssCursorCache.clear();
-      cssCursorCache.set(cacheKey, val);
+      cacheCssCursor(cacheKey, val);
       canvas.style.cursor = val;
       return;
     }
@@ -55,11 +65,16 @@
         const scale = Math.min(1, 32 / Math.max(iw, ih));
         const dw = Math.max(8, Math.min(32, Math.round(iw * scale)));
         const dh = Math.max(8, Math.min(32, Math.round(ih * scale)));
-        const c = document.createElement('canvas');
+        if (!cursorScratchCanvas) {
+          cursorScratchCanvas = document.createElement('canvas');
+          cursorScratchCtx = cursorScratchCanvas.getContext('2d');
+        }
+        const c = cursorScratchCanvas;
+        const cctx = cursorScratchCtx;
+        if (!c || !cctx) return;
         c.width = dw;
         c.height = dh;
-        const cctx = c.getContext('2d');
-        if (!cctx) return;
+        cctx.clearRect(0, 0, dw, dh);
         cctx.imageSmoothingEnabled = true;
         cctx.imageSmoothingQuality = 'high';
         cctx.drawImage(img, 0, 0, dw, dh);
@@ -67,11 +82,32 @@
         const chy = Math.max(0, Math.min(dh - 1, Math.round(hy0 * dh / ih)));
         val = `url("${c.toDataURL('image/png')}") ${chx} ${chy}, default`;
       }
-      if (cssCursorCache.size > 32) cssCursorCache.clear();
-      cssCursorCache.set(cacheKey, val);
+      cacheCssCursor(cacheKey, val);
       canvas.style.cursor = val;
     };
     img.src = `data:image/png;base64,${b64}`;
+  }
+
+  let cachedViewportCssW = 1;
+  let cachedViewportCssH = 1;
+  let cachedCanvasLeft = 0;
+  let cachedCanvasTop = 0;
+  let cachedCanvasInvW = 0;
+  let cachedCanvasInvH = 0;
+
+  function refreshCanvasBoundsCache() {
+    const r = canvas.getBoundingClientRect();
+    cachedCanvasLeft = r.left;
+    cachedCanvasTop = r.top;
+    cachedCanvasInvW = r.width > 0 ? 1 / r.width : 0;
+    cachedCanvasInvH = r.height > 0 ? 1 / r.height : 0;
+    if (viewportBox) {
+      cachedViewportCssW = viewportBox.clientWidth || r.width || 1;
+      cachedViewportCssH = viewportBox.clientHeight || r.height || 1;
+    } else {
+      cachedViewportCssW = r.width || 1;
+      cachedViewportCssH = r.height || 1;
+    }
   }
 
   function renderRemoteCursor() {
@@ -83,8 +119,8 @@
     if (!remoteCursorState.hasShape && remoteCursorEl.src !== FALLBACK_GAME_CURSOR_SRC) {
       remoteCursorEl.src = FALLBACK_GAME_CURSOR_SRC;
     }
-    const bw = viewportBox.clientWidth || 1;
-    const bh = viewportBox.clientHeight || 1;
+    const bw = cachedViewportCssW || viewportBox.clientWidth || 1;
+    const bh = cachedViewportCssH || viewportBox.clientHeight || 1;
     const scaleX = videoW > 0 ? bw / videoW : 1;
     const scaleY = videoH > 0 ? bh / videoH : 1;
     const drawW = Math.max(12, Math.round(remoteCursorState.w * scaleX));
@@ -473,9 +509,14 @@
     const batchHasMore = !!msg.m;
     if (fw <= 0 || fh <= 0 || w <= 0 || h <= 0) return;
 
-    const binStr = atob(msg.d);
-    const bytes = new Uint8Array(binStr.length);
-    for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+    let bytes;
+    if (typeof Uint8Array.fromBase64 === 'function') {
+      bytes = Uint8Array.fromBase64(msg.d);
+    } else {
+      const binStr = atob(msg.d);
+      bytes = new Uint8Array(binStr.length);
+      for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+    }
     const blob = new Blob([bytes], { type: 'image/png' });
     const decodeBmp = () => createImageBitmap(blob, { colorSpaceConversion: 'none' }).catch(() => createImageBitmap(blob));
     decodeBmp().then((bmp) => {
@@ -494,7 +535,7 @@
         patchFullUploadNeeded = true;
       }
       patchSourceCtx.drawImage(bmp, x, y, w, h);
-      if (patchGl && !patchFullUploadNeeded && patchTexW === fw && patchTexH === fh && patchDirtyTiles.length < 32) {
+      if (patchGl && !patchFullUploadNeeded && patchTexW === fw && patchTexH === fh && patchDirtyTiles.length < 96) {
         patchDirtyTiles.push({ x, y, bmp });
       } else {
         bmp.close();
@@ -668,6 +709,7 @@
       canvas.style.width = `${cssW}px`;
       canvas.style.height = `${cssH}px`;
     }
+    refreshCanvasBoundsCache();
 
     // 注意：canvas 已通过 transferControlToOffscreen() 转移给 decoder-worker，
     // 物理尺寸（canvas.width/height）只能在 worker 内的 OffscreenCanvas 上设置；
@@ -682,10 +724,12 @@
       const dpr = physicalOriginal ? window.devicePixelRatio || 1 : Math.min(window.devicePixelRatio || 1, 2);
       const physW = Math.max(1, Math.round(cssW * dpr));
       const physH = Math.max(1, Math.round(cssH * dpr));
-      lastPhysW = physW;
-      lastPhysH = physH;
-      if (patchVisible) schedulePatchRender();
-      worker.postMessage({ type: 'viewport', width: physW, height: physH });
+      if (physW !== lastPhysW || physH !== lastPhysH) {
+        lastPhysW = physW;
+        lastPhysH = physH;
+        if (patchVisible) schedulePatchRender();
+        worker.postMessage({ type: 'viewport', width: physW, height: physH });
+      }
 
       // 将物理视口上限回报给宿主与 Mac 轻代理（1:1 原始尺寸模式传 0 表示不限制）。
       const limW = scaleMode === 'original' ? 0 : physW;
@@ -706,15 +750,27 @@
   }
 
   function mapClientToNorm(clientX, clientY) {
-    const r = canvas.getBoundingClientRect();
-    const nx = Math.max(0, Math.min(1, (clientX - r.left) / Math.max(1, r.width)));
-    const ny = Math.max(0, Math.min(1, (clientY - r.top) / Math.max(1, r.height)));
+    if (cachedCanvasInvW <= 0 || cachedCanvasInvH <= 0) refreshCanvasBoundsCache();
+    const nx = Math.max(0, Math.min(1, (clientX - cachedCanvasLeft) * cachedCanvasInvW));
+    const ny = Math.max(0, Math.min(1, (clientY - cachedCanvasTop) * cachedCanvasInvH));
     return { nx, ny };
   }
 
-  window.addEventListener('resize', layoutCanvas);
+  let layoutRafPending = false;
+  function scheduleLayoutCanvas() {
+    if (layoutRafPending) return;
+    layoutRafPending = true;
+    requestAnimationFrame(() => {
+      layoutRafPending = false;
+      layoutCanvas();
+    });
+  }
+
+  stage.addEventListener('scroll', refreshCanvasBoundsCache, { passive: true });
   if (typeof ResizeObserver !== 'undefined') {
-    new ResizeObserver(layoutCanvas).observe(stage);
+    new ResizeObserver(scheduleLayoutCanvas).observe(stage);
+  } else {
+    window.addEventListener('resize', scheduleLayoutCanvas);
   }
 
   function getModifiers(e) {
@@ -739,27 +795,48 @@
     return code;
   }
 
+  let hasPendingMove = false;
+  let pendingMoveClientX = 0;
+  let pendingMoveClientY = 0;
+  let lastSentNormXStr = '';
+  let lastSentNormYStr = '';
+
+  function sendMouseMoveFromClient(clientX, clientY) {
+    if (cachedCanvasInvW <= 0 || cachedCanvasInvH <= 0) refreshCanvasBoundsCache();
+    const nx = Math.max(0, Math.min(1, (clientX - cachedCanvasLeft) * cachedCanvasInvW));
+    const ny = Math.max(0, Math.min(1, (clientY - cachedCanvasTop) * cachedCanvasInvH));
+    const xs = nx.toFixed(5);
+    const ys = ny.toFixed(5);
+    if (xs === lastSentNormXStr && ys === lastSentNormYStr) return;
+    lastSentNormXStr = xs;
+    lastSentNormYStr = ys;
+    if (worker && wsReady) {
+      worker.postMessage({ type: 'ctrl', json: `{"t":"mouse","a":"move","x":${xs},"y":${ys}}` });
+    } else {
+      postHost({ type: 'ctrl', data: { t: 'mouse', a: 'move', x: +xs, y: +ys } });
+    }
+  }
+
   function flushPendingMove() {
     moveTimer = 0;
-    if (!pendingMove) return;
-    const m = pendingMove;
-    pendingMove = null;
+    if (!hasPendingMove) return;
+    hasPendingMove = false;
     lastMoveSentMs = performance.now();
-    sendControl({ t: 'mouse', a: 'move', x: m.nx, y: m.ny });
+    sendMouseMoveFromClient(pendingMoveClientX, pendingMoveClientY);
   }
 
   canvas.addEventListener('pointermove', (e) => {
     if (viewOnly || gameMouseMode) return;
-    const pos = mapClientToNorm(e.clientX, e.clientY);
     const now = performance.now();
-    if (now - lastMoveSentMs >= 4) {
+    if (now - lastMoveSentMs >= 4 && !moveTimer) {
       lastMoveSentMs = now;
-      pendingMove = null;
-      if (moveTimer) { clearTimeout(moveTimer); moveTimer = 0; }
-      sendControl({ t: 'mouse', a: 'move', x: pos.nx, y: pos.ny });
+      hasPendingMove = false;
+      sendMouseMoveFromClient(e.clientX, e.clientY);
     } else {
-      pendingMove = pos;
-      if (!moveTimer) moveTimer = setTimeout(flushPendingMove, 4 - (now - lastMoveSentMs));
+      pendingMoveClientX = e.clientX;
+      pendingMoveClientY = e.clientY;
+      hasPendingMove = true;
+      if (!moveTimer) moveTimer = setTimeout(flushPendingMove, Math.max(1, 4 - (now - lastMoveSentMs)));
     }
   });
 

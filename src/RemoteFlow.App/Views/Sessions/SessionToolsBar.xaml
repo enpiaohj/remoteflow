@@ -7,6 +7,7 @@
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
              mc:Ignorable="d"
+             TextElement.Foreground="{DynamicResource Text.Primary}"
              d:DataContext="{d:DesignInstance Type=vm:SessionTabViewModel}"
              shell:WindowChrome.IsHitTestVisibleInChrome="True">
 
@@ -256,7 +257,7 @@
                                   HorizontalAlignment="Center"
                                   VerticalAlignment="Center" />
                             <Ellipse Width="5" Height="5"
-                                     Fill="{DynamicResource Status.Error}"
+                                     Fill="{DynamicResource Status.Danger}"
                                      HorizontalAlignment="Right"
                                      VerticalAlignment="Top"
                                      Margin="0,-1,-1,0"

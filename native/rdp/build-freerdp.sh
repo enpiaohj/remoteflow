@@ -132,7 +132,7 @@ else
 fi
 
 echo "==> 校验：禁止出现高于 macOS 13.0 的弱链接系统符号（如 macOS 26+ 新增的 _pipe2）"
-WEAK_SYMS="$(nm -m "$DIST"/lib/*.dylib 2>/dev/null | grep -i "weak external" || true)"
+WEAK_SYMS="$(nm -m "$DIST"/lib/*.dylib 2>/dev/null | grep -Ei "\(undefined\).*weak external" || true)"
 if [ -n "$WEAK_SYMS" ]; then
   echo "    !! 检测到弱链接外部符号，在旧版 macOS 上调用会引发空指针 SIGSEGV：" >&2
   echo "$WEAK_SYMS" >&2

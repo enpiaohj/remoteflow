@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
 
 namespace RemoteFlow.Infrastructure.Windows.WinStream;
@@ -247,6 +248,15 @@ public sealed unsafe class WinStreamSharedMemory : IDisposable
         }
     }
 
+    /// <summary>直接从非托管像素缓冲（如 GDI DIB bits）拷贝到共享内存，省去 33MB 中间托管数组分配与二次拷贝。</summary>
+    public void WriteFrameBytes(IntPtr srcPtr, int byteCount)
+    {
+        if (_disposed || !IsWritable || _viewPtr is null || srcPtr == IntPtr.Zero || byteCount <= 0) return;
+        var max = Capacity - WinStreamBrokerProtocol.SharedMemoryHeaderBytes;
+        var len = Math.Min(byteCount, max);
+        Buffer.MemoryCopy((void*)srcPtr, _viewPtr + WinStreamBrokerProtocol.SharedMemoryHeaderBytes, max, len);
+    }
+
     public void ReadFrameBytes(byte[] dst, int length)
     {
         if (_disposed || _viewPtr is null || length <= 0) return;
@@ -337,6 +347,8 @@ public sealed class WinStreamBrokerClient : IDisposable
     private volatile int _activeDisplay;
     private volatile bool _connected = true;
     private volatile bool _captureEnabled;
+    private readonly Channel<byte[]> _sendChannel = Channel.CreateUnbounded<byte[]>(new UnboundedChannelOptions { SingleReader = true });
+    private readonly Task _writeLoop;
     private volatile bool _supportsDisplaySettings;
     private volatile bool _displaySettingsCapabilityKnown;
     private readonly long _connectedAtMs = Environment.TickCount64;
@@ -348,6 +360,7 @@ public sealed class WinStreamBrokerClient : IDisposable
         _pipe = pipe;
         _shm = shm;
         _logger = logger;
+        _writeLoop = Task.Run(WriteLoopAsync);
         _readLoop = Task.Run(ReadLoopAsync);
         // 探测特权服务工作进程是否支持新的显示设置协议（旧版服务会忽略未知消息类型，不会回复）。
         SendFireAndForget(WinStreamBrokerProtocol.BuildMessage(WinStreamBrokerProtocol.MsgQueryDisplaySettings));
@@ -675,38 +688,40 @@ public sealed class WinStreamBrokerClient : IDisposable
         }
     }
 
+    private async Task WriteLoopAsync()
+    {
+        try
+        {
+            await foreach (var packet in _sendChannel.Reader.ReadAllAsync(_cts.Token).ConfigureAwait(false))
+            {
+                await _pipe.WriteAsync(packet, _cts.Token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch
+        {
+            _connected = false;
+        }
+    }
+
     private void SendFireAndForget(byte[] packet)
     {
         if (!_connected || _disposed) return;
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                await _writeLock.WaitAsync(_cts.Token).ConfigureAwait(false);
-                try
-                {
-                    await _pipe.WriteAsync(packet, _cts.Token).ConfigureAwait(false);
-                }
-                finally
-                {
-                    _writeLock.Release();
-                }
-            }
-            catch
-            {
-                _connected = false;
-            }
-        });
+        _sendChannel.Writer.TryWrite(packet);
     }
 
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
+        _sendChannel.Writer.TryComplete();
+        // 给单写循环 150ms 排空关闭前排队的 StopCapture / DeactivateVirtualDisplay / ReleaseAllInputs，避免断开丢指令。
+        try { _writeLoop.Wait(150); } catch { }
         _connected = false;
         _cts.Cancel();
         try { _pipe.Dispose(); } catch { }
         try { _readLoop.Wait(500); } catch { }
+        try { _writeLoop.Wait(200); } catch { }
         _shm.Dispose();
         _writeLock.Dispose();
         _cts.Dispose();

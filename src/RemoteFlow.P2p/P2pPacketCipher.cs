@@ -105,12 +105,15 @@ public sealed class P2pPacketCipher : IDisposable
     }
 
     /// <summary>
-    /// 校验 SessionId、方向前缀、AES-GCM 认证标签与防重放窗口，成功时输出明文。
+    /// 校验 SessionId、方向前缀、AES-GCM 认证标签与防重放窗口，零堆分配解密写入目标缓冲区。
     /// </summary>
-    public bool TryDecrypt(ReadOnlySpan<byte> datagram, out byte[] plaintext)
+    public bool TryDecryptInto(ReadOnlySpan<byte> datagram, Span<byte> destination, out int bytesWritten)
     {
-        plaintext = [];
+        bytesWritten = 0;
         if (_disposed || datagram.Length < OverheadBytes) return false;
+
+        var plainLen = datagram.Length - OverheadBytes;
+        if (destination.Length < plainLen) return false;
 
         var aad = datagram[..4];
         if (BinaryPrimitives.ReadUInt32BigEndian(aad) != _sessionId) return false;
@@ -124,14 +127,12 @@ public sealed class P2pPacketCipher : IDisposable
         // 先做快速防重放预检（不推进状态），通过 GCM 认证后再提交窗口，避免伪造包污染窗口。
         if (!IsReplayAcceptable(seq)) return false;
 
-        var plainLen = datagram.Length - OverheadBytes;
-        var buffer = new byte[plainLen];
         var ciphertext = datagram.Slice(HeaderBytes, plainLen);
         var tag = datagram.Slice(HeaderBytes + plainLen, TagBytes);
 
         try
         {
-            _aes.Decrypt(nonce, ciphertext, tag, buffer, aad);
+            _aes.Decrypt(nonce, ciphertext, tag, destination[..plainLen], aad);
         }
         catch (CryptographicException)
         {
@@ -140,6 +141,21 @@ public sealed class P2pPacketCipher : IDisposable
 
         if (!CommitReplayWindow(seq)) return false;
 
+        bytesWritten = plainLen;
+        return true;
+    }
+
+    /// <summary>
+    /// 校验 SessionId、方向前缀、AES-GCM 认证标签与防重放窗口，成功时输出明文。
+    /// </summary>
+    public bool TryDecrypt(ReadOnlySpan<byte> datagram, out byte[] plaintext)
+    {
+        plaintext = [];
+        if (_disposed || datagram.Length < OverheadBytes) return false;
+
+        var plainLen = datagram.Length - OverheadBytes;
+        var buffer = new byte[plainLen];
+        if (!TryDecryptInto(datagram, buffer, out _)) return false;
         plaintext = buffer;
         return true;
     }

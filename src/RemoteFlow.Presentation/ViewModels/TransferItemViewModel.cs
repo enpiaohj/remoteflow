@@ -23,7 +23,11 @@ public sealed partial class TransferItemViewModel : ObservableObject, IDisposabl
         _service = service;
         _ui = ui;
         _job.Changed += OnJobChanged;
-        Refresh();
+        Refresh(suppressFinishedEvent: true);
+        if (_isFinished)
+        {
+            _ui.Post(RaiseFinishedIfNeeded);
+        }
     }
 
     public TransferJob Job => _job;
@@ -34,6 +38,7 @@ public sealed partial class TransferItemViewModel : ObservableObject, IDisposabl
 
     // 界面完成标志与文案在同一次刷新中发布，避免后台任务先结束、界面仍显示旧进度。
     private volatile bool _isFinished;
+    private volatile bool _isCompleted;
     public bool IsFinished => _isFinished;
 
     public string LocalRevealPath => IsUpload
@@ -43,7 +48,22 @@ public sealed partial class TransferItemViewModel : ObservableObject, IDisposabl
     public string DirectionBadgeText => IsUpload ? "上传" : "下载";
 
     public bool CanOpenLocalFolder => !string.IsNullOrWhiteSpace(_job.TargetDirectory)
-        && (IsUpload ? !string.IsNullOrWhiteSpace(_job.SourcePath) : _job.Status == TransferStatus.Completed);
+        && (IsUpload ? !string.IsNullOrWhiteSpace(_job.SourcePath) : _isCompleted);
+
+    /// <summary>供宿主在订阅 <see cref="Finished"/> 后立刻补发构造期间已完成任务的终态通知（保证最多触发一次）。</summary>
+    internal void RaiseFinishedIfNeeded()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
+        if (_isFinished && !_finishedRaised)
+        {
+            _finishedRaised = true;
+            Finished?.Invoke(this, EventArgs.Empty);
+        }
+    }
 
     /// <summary>该项结束（完成 / 失败 / 取消）时触发，且只触发一次；在界面线程上。</summary>
     public event EventHandler? Finished;
@@ -105,10 +125,10 @@ public sealed partial class TransferItemViewModel : ObservableObject, IDisposabl
             return;
         }
 
-        _ui.Post(Refresh);
+        _ui.Post(() => Refresh());
     }
 
-    private void Refresh()
+    private void Refresh(bool suppressFinishedEvent = false)
     {
         if (Volatile.Read(ref _disposed) != 0)
         {
@@ -118,14 +138,17 @@ public sealed partial class TransferItemViewModel : ObservableObject, IDisposabl
         var status = _job.Status;
         var total = _job.BytesTotal;
         var done = _job.BytesDone;
-        var percent = _job.Progress * 100d;
+        var filesTotal = _job.FilesTotal;
+        var percent = status == TransferStatus.Completed
+            ? 100d
+            : (total > 0 ? Math.Clamp((double)done / total * 100d, 0d, 100d) : 0d);
 
         ProgressPercent = percent;
         IsIndeterminate = status is TransferStatus.Queued or TransferStatus.Scanning
-                          || (status == TransferStatus.Running && total <= 0 && _job.FilesTotal == 0);
+                          || (status == TransferStatus.Running && total <= 0 && filesTotal == 0);
         var finished = status is TransferStatus.Completed or TransferStatus.Failed or TransferStatus.Cancelled;
         CanCancel = !finished;
-        CanRetry = _job.CanRetry;
+        CanRetry = status is TransferStatus.Failed or TransferStatus.Cancelled && _job.CanRetry;
         MessageText = _job.Message;
 
         (StatusText, StatusIconKey, StatusBrushKey) = status switch
@@ -140,15 +163,15 @@ public sealed partial class TransferItemViewModel : ObservableObject, IDisposabl
         };
 
         DetailText = BuildDetail(status, done, total);
+        _isCompleted = status == TransferStatus.Completed;
         _isFinished = finished;
         OnPropertyChanged(nameof(IsFinished));
         OnPropertyChanged(nameof(CanOpenLocalFolder));
         ProgressChanged?.Invoke(this, EventArgs.Empty);
 
-        if (finished && !_finishedRaised)
+        if (!suppressFinishedEvent)
         {
-            _finishedRaised = true;
-            Finished?.Invoke(this, EventArgs.Empty);
+            RaiseFinishedIfNeeded();
         }
     }
 

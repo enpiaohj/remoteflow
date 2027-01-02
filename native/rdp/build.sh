@@ -54,6 +54,14 @@ if [ "$FREERDP_IS_VENDORED" = 1 ]; then
   cp -f "$FP"/lib/libfreerdp*.dylib "$FP"/lib/libwinpr*.dylib "$OUT_DIR/" 2>/dev/null || true
 fi
 
+echo "==> 校验：禁止 shim 引入高于 macOS 13.0 的弱链接外部符号"
+WEAK_SYMS="$(nm -m "$OUT_DIR/libremoteflow_rdp.dylib" 2>/dev/null | grep -Ei "\(undefined\).*weak external" || true)"
+if [ -n "$WEAK_SYMS" ]; then
+  echo "    !! 检测到弱链接外部符号：" >&2
+  echo "$WEAK_SYMS" >&2
+  exit 1
+fi
+
 echo "==> 依赖："
 otool -L "$OUT_DIR/libremoteflow_rdp.dylib" | sed -n '2,6p'
 echo "完成（${RID}）。发布：scripts/build-macos-release.sh 会调 bundle-freerdp.sh 把 FreeRDP 收进 .app/Contents/Frameworks。"

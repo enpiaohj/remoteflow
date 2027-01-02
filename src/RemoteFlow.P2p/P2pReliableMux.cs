@@ -140,33 +140,57 @@ public sealed class P2pReliableMux : IAsyncDisposable
 
     internal async ValueTask SendDataFrameAsync(uint streamId, uint seq, ReadOnlyMemory<byte> payload, CancellationToken ct)
     {
-        var pkt = new byte[1 + 4 + 4 + payload.Length];
-        pkt[0] = (byte)P2pPacketType.StreamData;
-        BinaryPrimitives.WriteUInt32BigEndian(pkt.AsSpan(1, 4), streamId);
-        BinaryPrimitives.WriteUInt32BigEndian(pkt.AsSpan(5, 4), seq);
-        payload.Span.CopyTo(pkt.AsSpan(9));
-        await SendEncryptedTrackedAsync(pkt, ct).ConfigureAwait(false);
+        var total = 9 + payload.Length;
+        var rented = System.Buffers.ArrayPool<byte>.Shared.Rent(total);
+        try
+        {
+            rented[0] = (byte)P2pPacketType.StreamData;
+            BinaryPrimitives.WriteUInt32BigEndian(rented.AsSpan(1, 4), streamId);
+            BinaryPrimitives.WriteUInt32BigEndian(rented.AsSpan(5, 4), seq);
+            payload.Span.CopyTo(rented.AsSpan(9));
+            await SendEncryptedTrackedAsync(rented.AsMemory(0, total), ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(rented);
+        }
     }
 
     internal async ValueTask SendAckFrameAsync(uint streamId, uint nextExpectedSeq, ulong sackMask)
     {
         if (_disposed) return;
-        var pkt = new byte[1 + 4 + 4 + 8];
-        pkt[0] = (byte)P2pPacketType.StreamAck;
-        BinaryPrimitives.WriteUInt32BigEndian(pkt.AsSpan(1, 4), streamId);
-        BinaryPrimitives.WriteUInt32BigEndian(pkt.AsSpan(5, 4), nextExpectedSeq);
-        BinaryPrimitives.WriteUInt64BigEndian(pkt.AsSpan(9, 8), sackMask);
-        try { await SendEncryptedTrackedAsync(pkt, _cts.Token).ConfigureAwait(false); } catch { }
+        var rented = System.Buffers.ArrayPool<byte>.Shared.Rent(17);
+        try
+        {
+            rented[0] = (byte)P2pPacketType.StreamAck;
+            BinaryPrimitives.WriteUInt32BigEndian(rented.AsSpan(1, 4), streamId);
+            BinaryPrimitives.WriteUInt32BigEndian(rented.AsSpan(5, 4), nextExpectedSeq);
+            BinaryPrimitives.WriteUInt64BigEndian(rented.AsSpan(9, 8), sackMask);
+            await SendEncryptedTrackedAsync(rented.AsMemory(0, 17), _cts.Token).ConfigureAwait(false);
+        }
+        catch { }
+        finally
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(rented);
+        }
     }
 
     internal async ValueTask SendCloseFrameAsync(uint streamId, uint finalSeq)
     {
         if (_disposed) return;
-        var pkt = new byte[1 + 4 + 4];
-        pkt[0] = (byte)P2pPacketType.StreamClose;
-        BinaryPrimitives.WriteUInt32BigEndian(pkt.AsSpan(1, 4), streamId);
-        BinaryPrimitives.WriteUInt32BigEndian(pkt.AsSpan(5, 4), finalSeq);
-        try { await SendEncryptedTrackedAsync(pkt, _cts.Token).ConfigureAwait(false); } catch { }
+        var rented = System.Buffers.ArrayPool<byte>.Shared.Rent(9);
+        try
+        {
+            rented[0] = (byte)P2pPacketType.StreamClose;
+            BinaryPrimitives.WriteUInt32BigEndian(rented.AsSpan(1, 4), streamId);
+            BinaryPrimitives.WriteUInt32BigEndian(rented.AsSpan(5, 4), finalSeq);
+            await SendEncryptedTrackedAsync(rented.AsMemory(0, 9), _cts.Token).ConfigureAwait(false);
+        }
+        catch { }
+        finally
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(rented);
+        }
     }
 
     internal void RemoveStream(uint streamId) => _streams.TryRemove(streamId, out _);
@@ -188,6 +212,7 @@ public sealed class P2pReliableMux : IAsyncDisposable
     private async Task ReceiveLoopAsync()
     {
         var buf = new byte[4096];
+        var plainBuf = new byte[4096];
         var any = _link.Socket.AddressFamily == AddressFamily.InterNetworkV6
             ? new IPEndPoint(IPAddress.IPv6Any, 0)
             : new IPEndPoint(IPAddress.Any, 0);
@@ -203,11 +228,12 @@ public sealed class P2pReliableMux : IAsyncDisposable
             catch (ObjectDisposedException) { break; }
             catch (SocketException) { continue; }
 
-            if (!_link.TryDecodeIncoming(buf.AsSpan(0, res.ReceivedBytes), out var plain) || plain.Length == 0)
+            if (!_link.TryDecodeIncoming(buf.AsSpan(0, res.ReceivedBytes), plainBuf, out var plainLen) || plainLen == 0)
                 continue;
 
+            var plainSpan = plainBuf.AsSpan(0, plainLen);
             Volatile.Write(ref _lastPeerRecvTicks, Stopwatch.GetTimestamp());
-            var type = (P2pPacketType)plain[0];
+            var type = (P2pPacketType)plainSpan[0];
 
             // 通过完整 AES-256-GCM 认证与防重放校验后，仅在收到正式会话/媒体报文（排除生日打洞阶段遗留在途的
             // PunchProbe/PunchAck 迟到探测包）时自动漫游回包地址，避免被已关闭的临时探测端口短暂拉偏。
@@ -229,10 +255,10 @@ public sealed class P2pReliableMux : IAsyncDisposable
                     AbortAllStreamsAndCancel();
                     return;
 
-                case P2pPacketType.StreamOpen when plain.Length >= 5 && plain.Length <= 5 + MaxServiceNameBytes:
+                case P2pPacketType.StreamOpen when plainLen >= 5 && plainLen <= 5 + MaxServiceNameBytes:
                 {
-                    var sid = BinaryPrimitives.ReadUInt32BigEndian(plain.AsSpan(1, 4));
-                    var service = plain.Length > 5 ? Encoding.UTF8.GetString(plain, 5, plain.Length - 5) : string.Empty;
+                    var sid = BinaryPrimitives.ReadUInt32BigEndian(plainSpan.Slice(1, 4));
+                    var service = plainLen > 5 ? Encoding.UTF8.GetString(plainSpan.Slice(5, plainLen - 5)) : string.Empty;
                     if (_streams.TryGetValue(sid, out _))
                     {
                         // 重复 StreamOpen（上一次 ACK 丢包）：幂等补发 ACK(1)，不重复创建流。
@@ -257,23 +283,23 @@ public sealed class P2pReliableMux : IAsyncDisposable
                     break;
                 }
 
-                case P2pPacketType.StreamData when plain.Length >= 9:
+                case P2pPacketType.StreamData when plainLen >= 9:
                 {
-                    var sid = BinaryPrimitives.ReadUInt32BigEndian(plain.AsSpan(1, 4));
-                    var seq = BinaryPrimitives.ReadUInt32BigEndian(plain.AsSpan(5, 4));
+                    var sid = BinaryPrimitives.ReadUInt32BigEndian(plainSpan.Slice(1, 4));
+                    var seq = BinaryPrimitives.ReadUInt32BigEndian(plainSpan.Slice(5, 4));
                     if (_streams.TryGetValue(sid, out var stream))
                     {
-                        var data = plain.Length > 9 ? plain[9..] : [];
+                        var data = plainLen > 9 ? plainSpan[9..].ToArray() : [];
                         stream.OnIncomingData(seq, data);
                     }
                     break;
                 }
 
-                case P2pPacketType.StreamAck when plain.Length >= 17:
+                case P2pPacketType.StreamAck when plainLen >= 17:
                 {
-                    var sid = BinaryPrimitives.ReadUInt32BigEndian(plain.AsSpan(1, 4));
-                    var nextExpected = BinaryPrimitives.ReadUInt32BigEndian(plain.AsSpan(5, 4));
-                    var sack = BinaryPrimitives.ReadUInt64BigEndian(plain.AsSpan(9, 8));
+                    var sid = BinaryPrimitives.ReadUInt32BigEndian(plainSpan.Slice(1, 4));
+                    var nextExpected = BinaryPrimitives.ReadUInt32BigEndian(plainSpan.Slice(5, 4));
+                    var sack = BinaryPrimitives.ReadUInt64BigEndian(plainSpan.Slice(9, 8));
                     if (_streams.TryGetValue(sid, out var stream))
                     {
                         stream.OnIncomingAck(nextExpected, sack);
@@ -281,10 +307,10 @@ public sealed class P2pReliableMux : IAsyncDisposable
                     break;
                 }
 
-                case P2pPacketType.StreamClose when plain.Length >= 9:
+                case P2pPacketType.StreamClose when plainLen >= 9:
                 {
-                    var sid = BinaryPrimitives.ReadUInt32BigEndian(plain.AsSpan(1, 4));
-                    var finalSeq = BinaryPrimitives.ReadUInt32BigEndian(plain.AsSpan(5, 4));
+                    var sid = BinaryPrimitives.ReadUInt32BigEndian(plainSpan.Slice(1, 4));
+                    var finalSeq = BinaryPrimitives.ReadUInt32BigEndian(plainSpan.Slice(5, 4));
                     if (_streams.TryGetValue(sid, out var stream))
                     {
                         stream.OnIncomingClose(finalSeq);
@@ -298,7 +324,7 @@ public sealed class P2pReliableMux : IAsyncDisposable
                 case P2pPacketType.MediaControl:
                 case P2pPacketType.MediaMicAudioChunk:
                 {
-                    try { RawDatagramReceived?.Invoke(plain[0], plain); }
+                    try { RawDatagramReceived?.Invoke(plainSpan[0], plainBuf.AsMemory(0, plainLen)); }
                     catch (Exception ex) { _logger?.LogDebug(ex, "P2P 原始媒体数据报回调异常"); }
                     break;
                 }
@@ -483,7 +509,6 @@ public sealed class P2pReliableMux : IAsyncDisposable
         {
             uint ackNext;
             ulong sack = 0;
-            List<byte[]>? deliverable = null;
             bool completeNow = false;
 
             lock (_recvLock)
@@ -504,8 +529,6 @@ public sealed class P2pReliableMux : IAsyncDisposable
                     if (!_readyChunks.Writer.TryWrite(next))
                         break;
                     _reorder.Remove(_nextRecvSeq);
-                    deliverable ??= [];
-                    deliverable.Add(next);
                     _nextRecvSeq++;
                 }
 
@@ -585,6 +608,7 @@ public sealed class P2pReliableMux : IAsyncDisposable
             var exceeded = false;
             lock (_sendLock)
             {
+                if (_inFlight.Count == 0) return;
                 foreach (var seg in _inFlight.Values.OrderBy(s => s.Seq))
                 {
                     var rtoMs = Math.Min(MaxRtoMs, BaseRtoMs << Math.Min(seg.Retries, 4));

@@ -1510,6 +1510,8 @@ public sealed class MainWindowController : NSWindowController
                     wsv.HudTextUpdated += hud => { if (_activeSessionId == session.SessionId) _pill.SetHudText(hud); };
                     wsv.SessionChromeUpdated += () => { if (_activeSessionId == session.SessionId) _topBar.RefreshSessionTools(); };
                     wsv.AdaptResolutionToggled += enabled => _ = SaveFastStreamAdaptResolutionAsync(profile, enabled);
+                    wsv.ResolutionPresetChanged += preset => _ = SaveFastStreamResolutionPresetAsync(profile, preset);
+                    wsv.DisplayScalePercentChanged += pct => _ = SaveFastStreamDisplayScaleAsync(profile, pct);
                     break;
                 case MacStreamSessionView msv:
                     msv.ReconnectRequested += (_, _) => _ = ReconnectSessionTabAsync(session.SessionId);
@@ -1519,6 +1521,8 @@ public sealed class MainWindowController : NSWindowController
                     msv.HudTextUpdated += hud => { if (_activeSessionId == session.SessionId) _pill.SetHudText(hud); };
                     msv.SessionChromeUpdated += () => { if (_activeSessionId == session.SessionId) _topBar.RefreshSessionTools(); };
                     msv.AdaptResolutionToggled += enabled => _ = SaveFastStreamAdaptResolutionAsync(profile, enabled);
+                    msv.ResolutionPresetChanged += preset => _ = SaveFastStreamResolutionPresetAsync(profile, preset);
+                    msv.DisplayScalePercentChanged += pct => _ = SaveFastStreamDisplayScaleAsync(profile, pct);
                     break;
                 case VncScreenView vv:
                     vv.ReconnectRequested += (_, _) => _ = ReconnectSessionTabAsync(session.SessionId);
@@ -1580,21 +1584,23 @@ public sealed class MainWindowController : NSWindowController
                 else
                 {
                     var screen = (Window.Screen ?? NSScreen.MainScreen)?.Frame.Size ?? new CGSize(1680, 1050);
-                    w = (double)screen.Width;
-                    h = (double)screen.Height;
+                    w = (double)screen.Width * scale;
+                    h = (double)screen.Height * scale;
                 }
 
+                var physW = (int)Math.Round(w);
+                var physH = (int)Math.Round(h);
                 if (w > 2560)
                 {
                     h = h * 2560 / w;
                     w = 2560;
                 }
 
-                var pw = (int)Math.Round(w / 2) * 2;
-                var ph = (int)Math.Round(h / 2) * 2;
+                var pw = Math.Max(640, ((int)Math.Round(w) / 4) * 4);
+                var ph = Math.Max(480, ((int)Math.Round(h) / 4) * 4);
                 rdpSession.PreferredSize = (pw, ph);
                 rdpSession.PreferredScalePercent = RemoteFlow.Core.MacStream.MacStreamProtocol.ResolveOptimalDisplayScalePercent(
-                    pw, ph, pw, ph, (double)scale);
+                    pw, ph, physW, physH, (double)scale);
             }
 
             // 不套人为总超时：各协议自带连接超时（SSH ConnectionInfo.Timeout / RDP 线程），
@@ -1716,12 +1722,25 @@ public sealed class MainWindowController : NSWindowController
             var store = _services.GetService<RemoteFlow.Infrastructure.Settings.JsonSettingsStore>();
             if (store is null) return Task.CompletedTask;
             var settings = store.Load();
-            if (settings.FastStreamDeviceAdaptResolutionModes is null) return Task.CompletedTask;
             var key = ResolveFastStreamDeviceKey(profile);
-            if (settings.FastStreamDeviceAdaptResolutionModes.TryGetValue(key, out var adapt))
+            if (settings.FastStreamDeviceAdaptResolutionModes is not null
+                && settings.FastStreamDeviceAdaptResolutionModes.TryGetValue(key, out var adapt))
             {
                 profile.Rdp.WinStreamAdaptResolution = adapt;
                 profile.Vnc.MacStream.AdaptResolution = adapt;
+            }
+            if (settings.FastStreamDeviceResolutionPresets is not null
+                && settings.FastStreamDeviceResolutionPresets.TryGetValue(key, out var preset))
+            {
+                profile.Rdp.WinStreamResolutionPreset = preset ?? string.Empty;
+                profile.Vnc.MacStream.ResolutionPreset = preset ?? string.Empty;
+            }
+            if (settings.FastStreamDeviceDisplayScales is not null
+                && settings.FastStreamDeviceDisplayScales.TryGetValue(key, out var scalePct))
+            {
+                var norm = RemoteFlow.Core.MacStream.MacStreamProtocol.NormalizeDisplayScalePercent(scalePct);
+                profile.Rdp.WinStreamDisplayScalePercent = norm;
+                profile.Vnc.MacStream.DisplayScalePercent = norm;
             }
         }
         catch { }
@@ -1737,6 +1756,43 @@ public sealed class MainWindowController : NSWindowController
             var settings = store.Load();
             settings.FastStreamDeviceAdaptResolutionModes ??= new(StringComparer.OrdinalIgnoreCase);
             settings.FastStreamDeviceAdaptResolutionModes[ResolveFastStreamDeviceKey(profile)] = enabled;
+            await store.SaveAsync(settings);
+        }
+        catch { }
+    }
+
+    private async Task SaveFastStreamResolutionPresetAsync(ConnectionProfile profile, string preset)
+    {
+        try
+        {
+            var store = _services.GetService<RemoteFlow.Infrastructure.Settings.JsonSettingsStore>();
+            if (store is null) return;
+            var settings = store.Load();
+            settings.FastStreamDeviceResolutionPresets ??= new(StringComparer.OrdinalIgnoreCase);
+            var key = ResolveFastStreamDeviceKey(profile);
+            if (string.IsNullOrEmpty(preset))
+                settings.FastStreamDeviceResolutionPresets.Remove(key);
+            else
+                settings.FastStreamDeviceResolutionPresets[key] = preset;
+            await store.SaveAsync(settings);
+        }
+        catch { }
+    }
+
+    private async Task SaveFastStreamDisplayScaleAsync(ConnectionProfile profile, int percent)
+    {
+        try
+        {
+            var store = _services.GetService<RemoteFlow.Infrastructure.Settings.JsonSettingsStore>();
+            if (store is null) return;
+            var settings = store.Load();
+            settings.FastStreamDeviceDisplayScales ??= new(StringComparer.OrdinalIgnoreCase);
+            var key = ResolveFastStreamDeviceKey(profile);
+            var norm = RemoteFlow.Core.MacStream.MacStreamProtocol.NormalizeDisplayScalePercent(percent);
+            if (norm <= 0)
+                settings.FastStreamDeviceDisplayScales.Remove(key);
+            else
+                settings.FastStreamDeviceDisplayScales[key] = norm;
             await store.SaveAsync(settings);
         }
         catch { }

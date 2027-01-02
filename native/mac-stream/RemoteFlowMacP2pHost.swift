@@ -302,6 +302,8 @@ final class MacLosslessPatchEncoder {
 
         var dirty: [(idx: Int, x: Int, y: Int, w: Int, h: Int, hash: UInt64)] = []
         dirty.reserveCapacity(resetAll ? total : 8)
+        // 缓存第一遍已计算的全屏指纹：若触发大面积切换升级 resetAll=true，直接复用无需重扫 33MB 像素。
+        var pass1Hashes = [UInt64](repeating: 0, count: total)
         var changedExistingCount = 0
         var hasUncommittedZero = false
 
@@ -313,6 +315,7 @@ final class MacLosslessPatchEncoder {
                 let tw = min(Self.tileWidth, width - x0)
                 let idx = ty * cols + tx
                 let h = computeTileHash(rawBytes, stride: stride, x0: x0, y0: y0, tw: tw, th: th)
+                pass1Hashes[idx] = h
                 if !resetAll {
                     let prev = prevHashes[idx]
                     if prev == 0 {
@@ -340,8 +343,7 @@ final class MacLosslessPatchEncoder {
                     let x0 = tx * Self.tileWidth
                     let tw = min(Self.tileWidth, width - x0)
                     let idx = ty * cols + tx
-                    let h = computeTileHash(rawBytes, stride: stride, x0: x0, y0: y0, tw: tw, th: th)
-                    dirty.append((idx, x0, y0, tw, th, h))
+                    dirty.append((idx, x0, y0, tw, th, pass1Hashes[idx]))
                 }
             }
         }
@@ -359,7 +361,8 @@ final class MacLosslessPatchEncoder {
             )
         }
 
-        var candidates: [(idx: Int, hash: UInt64, tile: MacLosslessTile)] = []
+        // 延迟 Base64 编码至预算筛选之后：避免 70%~85% 超预算被丢弃的瓦片白做 Base64 与堆字符串分配。
+        var candidates: [(idx: Int, hash: UInt64, x: Int, y: Int, w: Int, h: Int, png: Data)] = []
         candidates.reserveCapacity(dirty.count)
         var erases: [[Int]] = []
         var committed: [(Int, UInt64)] = []
@@ -395,8 +398,7 @@ final class MacLosslessPatchEncoder {
             }
             if let png = encodeTilePng(rawBytes, stride: stride, x0: d.x, y0: d.y, tw: d.w, th: d.h),
                png.count > 0 && png.count <= effectivePngCap {
-                let tile = MacLosslessTile(x: d.x, y: d.y, w: d.w, h: d.h, pngBase64: png.base64EncodedString(), pngBytes: png.count)
-                candidates.append((d.idx, d.hash, tile))
+                candidates.append((d.idx, d.hash, d.x, d.y, d.w, d.h, png))
             } else {
                 committed.append((d.idx, d.hash))
                 if !resetAll { erases.append([d.x, d.y, d.w, d.h]) }
@@ -405,21 +407,21 @@ final class MacLosslessPatchEncoder {
 
         // 阶段二：小瓦片优先排序（文字/菜单/IDE 仅数 KB，首波毫秒级锐化），对齐 Windows LosslessPatchEncoder。
         if candidates.count > 1 {
-            candidates.sort { $0.tile.pngBytes < $1.tile.pngBytes }
+            candidates.sort { $0.png.count < $1.png.count }
         }
 
         var tiles: [MacLosslessTile] = []
         tiles.reserveCapacity(candidates.count)
         var waveBytes = 0
         for c in candidates {
-            if !tiles.isEmpty && waveBytes + c.tile.pngBytes > maxWaveTotalBytes {
+            if !tiles.isEmpty && waveBytes + c.png.count > maxWaveTotalBytes {
                 // 超出单波预算：不提交指纹，留待下一波渐进补完。
                 hasMore = true
                 continue
             }
             committed.append((c.idx, c.hash))
-            tiles.append(c.tile)
-            waveBytes += c.tile.pngBytes
+            tiles.append(MacLosslessTile(x: c.x, y: c.y, w: c.w, h: c.h, pngBase64: c.png.base64EncodedString(), pngBytes: c.png.count))
+            waveBytes += c.png.count
         }
         return MacLosslessBatch(
             tiles: tiles,
@@ -696,6 +698,7 @@ enum MacP2pPacketType: UInt8 {
 final class MacP2pPacketCipher {
     let sessionId: UInt32
     private let key: SymmetricKey
+    private let aadData: Data
     private let sendPrefix: [UInt8] = [0x50, 0x32, 0x50, 0x53] // "P2PS" (Host)
     private let expectedRecvPrefix: [UInt8] = [0x50, 0x32, 0x50, 0x43] // "P2PC" (Controller)
     private let lock = NSLock()
@@ -708,6 +711,8 @@ final class MacP2pPacketCipher {
         guard sessionKey.count == 32 else { return nil }
         self.sessionId = sessionId
         self.key = SymmetricKey(data: sessionKey)
+        var sidBE = sessionId.bigEndian
+        self.aadData = withUnsafeBytes(of: &sidBE) { Data($0) }
     }
 
     func encrypt(_ plaintext: Data) -> Data? {
@@ -716,20 +721,16 @@ final class MacP2pPacketCipher {
         let seq = sendSeq
         lock.unlock()
 
-        var aad = Data(capacity: 4)
-        var sidBE = sessionId.bigEndian
-        withUnsafeBytes(of: &sidBE) { aad.append(contentsOf: $0) }
-
         var nonceBytes = Data(capacity: 12)
         nonceBytes.append(contentsOf: sendPrefix)
         var seqBE = seq.bigEndian
         withUnsafeBytes(of: &seqBE) { nonceBytes.append(contentsOf: $0) }
 
         guard let nonce = try? AES.GCM.Nonce(data: nonceBytes),
-              let sealed = try? AES.GCM.seal(plaintext, using: key, nonce: nonce, authenticating: aad) else { return nil }
+              let sealed = try? AES.GCM.seal(plaintext, using: key, nonce: nonce, authenticating: aadData) else { return nil }
 
         var out = Data(capacity: 16 + sealed.ciphertext.count + 16)
-        out.append(aad)
+        out.append(aadData)
         out.append(nonceBytes)
         out.append(sealed.ciphertext)
         out.append(sealed.tag)
@@ -738,23 +739,26 @@ final class MacP2pPacketCipher {
 
     func decrypt(_ datagram: Data) -> Data? {
         guard datagram.count >= 32 else { return nil }
+        let s = datagram.startIndex
+        let e = datagram.endIndex
         var sidBE: UInt32 = 0
-        _ = withUnsafeMutableBytes(of: &sidBE) { datagram.copyBytes(to: $0, from: 0..<4) }
+        _ = withUnsafeMutableBytes(of: &sidBE) { datagram.copyBytes(to: $0, from: s..<(s + 4)) }
         guard UInt32(bigEndian: sidBE) == sessionId else { return nil }
-        guard datagram[4] == expectedRecvPrefix[0],
-              datagram[5] == expectedRecvPrefix[1],
-              datagram[6] == expectedRecvPrefix[2],
-              datagram[7] == expectedRecvPrefix[3] else { return nil }
+        guard datagram[s + 4] == expectedRecvPrefix[0],
+              datagram[s + 5] == expectedRecvPrefix[1],
+              datagram[s + 6] == expectedRecvPrefix[2],
+              datagram[s + 7] == expectedRecvPrefix[3] else { return nil }
 
         var seqBE: UInt64 = 0
-        _ = withUnsafeMutableBytes(of: &seqBE) { datagram.copyBytes(to: $0, from: 8..<16) }
+        _ = withUnsafeMutableBytes(of: &seqBE) { datagram.copyBytes(to: $0, from: (s + 8)..<(s + 16)) }
         let seq = UInt64(bigEndian: seqBE)
         guard seq != 0, isReplayAcceptable(seq) else { return nil }
 
-        let aad = datagram.subdata(in: 0..<4)
-        let nonceData = datagram.subdata(in: 4..<16)
-        let ct = datagram.subdata(in: 16..<(datagram.count - 16))
-        let tag = datagram.subdata(in: (datagram.count - 16)..<datagram.count)
+        // 使用零拷贝 Data 切片，消除每包 4 次 .subdata() 堆分配与拷贝。
+        let aad = datagram[s..<(s + 4)]
+        let nonceData = datagram[(s + 4)..<(s + 16)]
+        let ct = datagram[(s + 16)..<(e - 16)]
+        let tag = datagram[(e - 16)..<e]
         guard let nonce = try? AES.GCM.Nonce(data: nonceData),
               let box = try? AES.GCM.SealedBox(nonce: nonce, ciphertext: ct, tag: tag),
               let plain = try? AES.GCM.open(box, using: key, authenticating: aad) else { return nil }
@@ -842,11 +846,12 @@ final class MacP2pPacketCipher {
 
     static func unwrapRelay(_ packet: Data, expectedSessionId: UInt32) -> Data? {
         guard packet.count >= 24 + 32 else { return nil }
-        guard packet[0] == 0x52, packet[1] == 0x46, packet[2] == 0x52, packet[3] == 0x31 else { return nil }
+        let s = packet.startIndex
+        guard packet[s] == 0x52, packet[s + 1] == 0x46, packet[s + 2] == 0x52, packet[s + 3] == 0x31 else { return nil }
         var sidBE: UInt32 = 0
-        _ = withUnsafeMutableBytes(of: &sidBE) { packet.copyBytes(to: $0, from: 4..<8) }
+        _ = withUnsafeMutableBytes(of: &sidBE) { packet.copyBytes(to: $0, from: (s + 4)..<(s + 8)) }
         guard UInt32(bigEndian: sidBE) == expectedSessionId else { return nil }
-        return packet.subdata(in: 24..<packet.count)
+        return packet[(s + 24)..<packet.endIndex]
     }
 }
 
@@ -892,8 +897,23 @@ enum MacWinStreamWireCodec {
 
                 if parityCount > 0 {
                     let g = i % parityCount
-                    for b in 0..<len {
-                        xorBufs[g][b] ^= base[offset + b]
+                    let srcPtr = base.advanced(by: offset)
+                    xorBufs[g].withUnsafeMutableBytes { dstRaw in
+                        guard let dstPtr = dstRaw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+                        var b = 0
+                        while b + 8 <= len {
+                            var dv: UInt64 = 0
+                            var sv: UInt64 = 0
+                            memcpy(&dv, dstPtr.advanced(by: b), 8)
+                            memcpy(&sv, srcPtr.advanced(by: b), 8)
+                            var xv = dv ^ sv
+                            memcpy(dstPtr.advanced(by: b), &xv, 8)
+                            b += 8
+                        }
+                        while b < len {
+                            dstPtr[b] ^= srcPtr[b]
+                            b += 1
+                        }
                     }
                 }
             }
@@ -1148,6 +1168,47 @@ enum MacUdpSocketHelper {
             }
         }
         return 0
+    }
+
+    @discardableResult
+    static func sendToCachedAddr(_ fd: Int32, data: Data, sa4: sockaddr_in?, sa6: sockaddr_in6?) -> Bool {
+        if var s4 = sa4 {
+            return data.withUnsafeBytes { raw in
+                withUnsafePointer(to: &s4) {
+                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { saPtr in
+                        for attempt in 0..<4 {
+                            let sent = sendto(fd, raw.baseAddress, data.count, 0, saPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+                            if sent == data.count { return true }
+                            if errno == ENOBUFS || errno == EAGAIN || errno == EWOULDBLOCK {
+                                if attempt < 3 { usleep(UInt32(150 * (attempt + 1))) }
+                                continue
+                            }
+                            return false
+                        }
+                        return false
+                    }
+                }
+            }
+        }
+        if var s6 = sa6 {
+            return data.withUnsafeBytes { raw in
+                withUnsafePointer(to: &s6) {
+                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { saPtr in
+                        for attempt in 0..<4 {
+                            let sent = sendto(fd, raw.baseAddress, data.count, 0, saPtr, socklen_t(MemoryLayout<sockaddr_in6>.size))
+                            if sent == data.count { return true }
+                            if errno == ENOBUFS || errno == EAGAIN || errno == EWOULDBLOCK {
+                                if attempt < 3 { usleep(UInt32(150 * (attempt + 1))) }
+                                continue
+                            }
+                            return false
+                        }
+                        return false
+                    }
+                }
+            }
+        }
+        return false
     }
 
     @discardableResult
@@ -1869,11 +1930,15 @@ final class MacP2pPunchedLink {
     let cipher: MacP2pPacketCipher
     private let lock = NSLock()
     private var _remoteEndpoint: MacUdpEndpoint
+    private var _cachedSa4: sockaddr_in?
+    private var _cachedSa6: sockaddr_in6?
     let relayToken: Data?
     private let relayHeader24: Data?
     let modeLabel: String
     let rttMs: Int
     private var closed = false
+
+    var isRelay: Bool { relayHeader24 != nil }
 
     var remoteEndpoint: MacUdpEndpoint {
         lock.lock(); defer { lock.unlock() }
@@ -1885,6 +1950,12 @@ final class MacP2pPunchedLink {
         self.ipv4Only = MacUdpSocketHelper.isIpv4Socket(fd)
         self.cipher = cipher
         self._remoteEndpoint = remoteEndpoint
+        // 预解析 sockaddr（仅在初始化或对端漫游时刷新），消除热路径每秒 20,000 次 "::ffff:" 字符串拼接与 inet_pton。
+        if self.ipv4Only {
+            self._cachedSa4 = remoteEndpoint.toSockAddr4()
+        } else {
+            self._cachedSa6 = remoteEndpoint.toSockAddr6()
+        }
         self.relayToken = relayToken
         // 预计算会话恒定的 24B RFR1+SID+HMAC 头，零逐包 SHA-256 开销。
         self.relayHeader24 = relayToken.map { MacP2pPacketCipher.buildRelayHeader(sessionId: cipher.sessionId, relayToken: $0) }
@@ -1895,7 +1966,14 @@ final class MacP2pPunchedLink {
     func updateRemoteEndpointIfNeeded(_ ep: MacUdpEndpoint) {
         guard relayHeader24 == nil, ep.port > 0 else { return }
         lock.lock()
-        _remoteEndpoint = ep
+        if _remoteEndpoint != ep {
+            _remoteEndpoint = ep
+            if ipv4Only {
+                _cachedSa4 = ep.toSockAddr4()
+            } else {
+                _cachedSa6 = ep.toSockAddr6()
+            }
+        }
         lock.unlock()
     }
 
@@ -1903,11 +1981,12 @@ final class MacP2pPunchedLink {
     func sendEncrypted(_ plaintext: Data) -> Bool {
         lock.lock()
         if closed { lock.unlock(); return false }
-        let ep = _remoteEndpoint
+        let sa4 = _cachedSa4
+        let sa6 = _cachedSa6
         lock.unlock()
         guard let enc = cipher.encrypt(plaintext) else { return false }
         let wire = relayHeader24 != nil ? MacP2pPacketCipher.wrapRelayWithHeader(relayHeader24!, encrypted: enc) : enc
-        return MacUdpSocketHelper.send(fd, data: wire, to: ep, ipv4Only: ipv4Only)
+        return MacUdpSocketHelper.sendToCachedAddr(fd, data: wire, sa4: sa4, sa6: sa6)
     }
 
     func decodeIncoming(_ raw: Data) -> Data? {
@@ -2524,6 +2603,13 @@ final class MacP2pMuxStream {
         windowCond.unlock()
     }
 
+    var inFlightCount: Int {
+        windowCond.lock()
+        let count = unacked.count
+        windowCond.unlock()
+        return count
+    }
+
     func handleIncomingClose(finalSeq: UInt32) {
         var shouldClose = false
         windowCond.lock()
@@ -2531,23 +2617,37 @@ final class MacP2pMuxStream {
         remoteFinalSeq = finalSeq
         if nextExpectedRecvSeq > finalSeq { shouldClose = true }
         let cb = onClosed
+        windowCond.broadcast()
         windowCond.unlock()
-        if shouldClose { cb?() }
+        if shouldClose {
+            macP2pLog("mux stream \(streamId) closed by peer (finalSeq=\(finalSeq))")
+            cb?()
+        }
     }
 
     func retransmitExpired(nowNs: UInt64) -> Bool {
         var toResend: [(UInt32, Data)] = []
         var dead = false
+        var deadSeq: UInt32 = 0
+        var deadRetries = 0
+        var deadInFlight = 0
         windowCond.lock()
+        if unacked.isEmpty {
+            windowCond.unlock()
+            return true
+        }
         let orderedSeqs = unacked.keys.sorted { Int32(bitPattern: $0 &- $1) < 0 }
         for seq in orderedSeqs {
             guard let entry = unacked[seq] else { continue }
-            // 对标 C# P2pReliableMux：初始 RTO 45ms，单包丢失 1 个 RTT 内快速重传；
-            // 单次 tick 最多重传 32 包，防止大文件丢包时瞬间重发满窗口引发二次拥塞雪崩。
-            let rtoNs = UInt64(min(800, 45 * (1 << min(entry.retries, 4)))) * 1_000_000
+            // 对标 C# P2pReliableMux：初始 RTO 45ms 快速恢复单包丢包；上限 1500ms、最多 22 次重传（总生存期 ~27s），
+            // 避免短暂 Wi-Fi/NAT 抖动在 ~10s 时过早误杀控制流。
+            let rtoNs = UInt64(min(1500, 45 * (1 << min(entry.retries, 5)))) * 1_000_000
             if nowNs >= entry.sentNs && (nowNs - entry.sentNs) >= rtoNs {
-                if entry.retries >= 18 {
+                if entry.retries >= 22 {
                     dead = true
+                    deadSeq = seq
+                    deadRetries = entry.retries
+                    deadInFlight = unacked.count
                     break
                 }
                 if toResend.count >= Self.maxRetransmitsPerTick {
@@ -2558,7 +2658,10 @@ final class MacP2pMuxStream {
             }
         }
         windowCond.unlock()
-        if dead { return false }
+        if dead {
+            macP2pLog("mux stream \(streamId) retransmit exhausted: seq=\(deadSeq) retries=\(deadRetries) unacked=\(deadInFlight)")
+            return false
+        }
         for (seq, data) in toResend {
             mux?.sendDataFrame(streamId: streamId, seq: seq, payload: data)
         }
@@ -2589,6 +2692,7 @@ final class MacP2pReliableMux {
     private var readSource: DispatchSourceRead?
     private var timer: DispatchSourceTimer?
     private let ioQueue = DispatchQueue(label: "cn.remoteflow.mac-p2p.mux", qos: .userInteractive)
+    private var recvBuf = [UInt8](repeating: 0, count: 4096)
 
     var onIncomingStream: ((UInt32, String, MacP2pMuxStream) -> Void)?
     var onRawDatagram: ((UInt8, Data) -> Void)?
@@ -2601,6 +2705,8 @@ final class MacP2pReliableMux {
 
         let src = DispatchSource.makeReadSource(fileDescriptor: link.fd, queue: ioQueue)
         src.setEventHandler { [weak self] in self?.drainSocket() }
+        // 在 GCD cancel handler 内关闭 socket，彻底避免 readSource.cancel() 异步完成前 FD 被其他线程复用引发 use-after-close。
+        src.setCancelHandler { [link] in link.closeSocket() }
         src.resume()
         self.readSource = src
 
@@ -2613,7 +2719,10 @@ final class MacP2pReliableMux {
     }
 
     func sendRawDatagram(_ plaintext: Data) {
-        lastSendNs = DispatchTime.now().uptimeNanoseconds
+        let now = DispatchTime.now().uptimeNanoseconds
+        lock.lock()
+        lastSendNs = now
+        lock.unlock()
         _ = link.sendEncrypted(plaintext)
     }
 
@@ -2648,20 +2757,30 @@ final class MacP2pReliableMux {
     }
 
     private func drainSocket() {
-        var buf = [UInt8](repeating: 0, count: 4096)
-        while !closed {
+        var receivedAny = false
+        while true {
+            lock.lock()
+            let isClosed = closed
+            lock.unlock()
+            if isClosed { break }
             var from = sockaddr_storage()
             var fromLen = socklen_t(MemoryLayout<sockaddr_storage>.size)
             let n = withUnsafeMutablePointer(to: &from) {
                 $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    recvfrom(link.fd, &buf, buf.count, 0, $0, &fromLen)
+                    recvfrom(link.fd, &recvBuf, recvBuf.count, 0, $0, &fromLen)
                 }
             }
-            if n <= 0 { break }
-            guard let plain = link.decodeIncoming(Data(buf[0..<n])), !plain.isEmpty else { continue }
-            lastPeerRecvNs = DispatchTime.now().uptimeNanoseconds
+            if n <= 0 {
+                if n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR {
+                    macP2pLog("mux recvfrom error: errno=\(errno) mode=\(link.modeLabel)")
+                }
+                break
+            }
+            guard let plain = link.decodeIncoming(Data(bytes: recvBuf, count: n)), !plain.isEmpty else { continue }
+            receivedAny = true
             let ptype = plain[0]
-            if ptype != MacP2pPacketType.punchProbe.rawValue && ptype != MacP2pPacketType.punchAck.rawValue,
+            if !link.isRelay,
+               ptype != MacP2pPacketType.punchProbe.rawValue && ptype != MacP2pPacketType.punchAck.rawValue,
                let ep = MacUdpEndpoint.fromSockAddr(from) {
                 link.updateRemoteEndpointIfNeeded(ep)
             }
@@ -2670,6 +2789,7 @@ final class MacP2pReliableMux {
             case MacP2pPacketType.keepAlive.rawValue:
                 break
             case MacP2pPacketType.sessionClose.rawValue:
+                macP2pLog("mux received peer sessionClose (mode=\(link.modeLabel))")
                 closeMux(sendSessionClose: false)
                 return
             case MacP2pPacketType.streamOpen.rawValue where plain.count >= 5:
@@ -2721,22 +2841,34 @@ final class MacP2pReliableMux {
                 break
             }
         }
+        if receivedAny {
+            let now = DispatchTime.now().uptimeNanoseconds
+            lock.lock()
+            lastPeerRecvNs = now
+            lock.unlock()
+        }
     }
 
     private func tick() {
         let now = DispatchTime.now().uptimeNanoseconds
-        if now > lastPeerRecvNs && (now - lastPeerRecvNs) > 60_000_000_000 {
+        lock.lock()
+        let peerRecvNs = lastPeerRecvNs
+        let sendNs = lastSendNs
+        let currentStreams = Array(streams.values)
+        lock.unlock()
+        if now > peerRecvNs && (now - peerRecvNs) > 60_000_000_000 {
+            let ageMs = (now - peerRecvNs) / 1_000_000
+            macP2pLog("mux peer keepalive timeout: ageMs=\(ageMs) mode=\(link.modeLabel)")
             closeMux(sendSessionClose: true)
             return
         }
-        if now > lastSendNs && (now - lastSendNs) > 15_000_000_000 {
+        if now > sendNs && (now - sendNs) > 15_000_000_000 {
             sendRawDatagram(Data([MacP2pPacketType.keepAlive.rawValue]))
         }
-        lock.lock()
-        let currentStreams = Array(streams.values)
-        lock.unlock()
         for st in currentStreams {
             if !st.retransmitExpired(nowNs: now) {
+                let peerAgeMs = now > peerRecvNs ? (now - peerRecvNs) / 1_000_000 : 0
+                macP2pLog("mux aborting stream \(st.streamId) after retransmit timeout (peerAgeMs=\(peerAgeMs) mode=\(link.modeLabel))")
                 st.abort()
                 removeStream(st.streamId)
             }
@@ -2751,15 +2883,22 @@ final class MacP2pReliableMux {
         streams.removeAll()
         let cb = onClosed
         onClosed = nil
+        let src = readSource
+        readSource = nil
+        let t = timer
+        timer = nil
         lock.unlock()
 
         if sendSessionClose {
             _ = link.sendEncrypted(Data([MacP2pPacketType.sessionClose.rawValue]))
         }
-        timer?.cancel(); timer = nil
-        readSource?.cancel(); readSource = nil
+        t?.cancel()
+        if let src = src {
+            src.cancel()
+        } else {
+            link.closeSocket()
+        }
         for s in all { s.abort() }
-        link.closeSocket()
         cb?()
     }
 }
@@ -3690,8 +3829,16 @@ final class MacAdaptiveDisplayManager {
         var logW = reqW
         var logH = reqH
         if clampedScale >= 1.15 && reqW >= 1120 && reqH >= 640 {
-            let candW = max(800, min(2560, Int((Double(reqW) / clampedScale).rounded()) & ~1))
-            let candH = max(480, min(1600, Int((Double(reqH) / clampedScale).rounded()) & ~1))
+            // 等比限幅至 2560×1600 以内，避免 4K@125% (3072×1728) 独立截断成 16:10 (2560×1600) 引发黑边与鼠标偏移。
+            var rawW = Double(reqW) / clampedScale
+            var rawH = Double(reqH) / clampedScale
+            if rawW > 2560.0 || rawH > 1600.0 {
+                let down = min(2560.0 / rawW, 1600.0 / rawH)
+                rawW *= down
+                rawH *= down
+            }
+            let candW = max(800, min(2560, Int(rawW.rounded()) & ~1))
+            let candH = max(480, min(1600, Int(rawH.rounded()) & ~1))
             useHiDpi = true
             logW = candW
             logH = candH
@@ -3699,14 +3846,15 @@ final class MacAdaptiveDisplayManager {
 
         let desiredHz = Double(targetHz >= 105 ? 120 : (targetHz >= 75 ? 90 : 60))
 
-        // 若已经适配到相同分辨率（误差 <= 8px）且无须变更，直接复用
+        // 若已经适配到相同分辨率（误差 <= 8px）且目标显示器仍在线，直接复用
+        let cachedActiveId = virtualDisplayID != 0 ? virtualDisplayID : savedPhysicalDisplayID
         if ownerToken == owner,
+           cachedActiveId != 0,
+           CGDisplayIsOnline(cachedActiveId) != 0,
            abs(appliedLogW - logW) <= 8,
            abs(appliedLogH - logH) <= 8,
-           appliedHiDpi == useHiDpi,
-           (virtualDisplayID != 0 || savedPhysicalDisplayID != 0) {
-            let activeId = virtualDisplayID != 0 ? virtualDisplayID : savedPhysicalDisplayID
-            return MacAdaptiveDisplayResult(targetDisplayID: activeId, changed: false, summary: nil)
+           appliedHiDpi == useHiDpi {
+            return MacAdaptiveDisplayResult(targetDisplayID: cachedActiveId, changed: false, summary: nil)
         }
 
         ownerToken = owner
@@ -4141,6 +4289,9 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
     private var clientScaleFactor: Double = 1.0
     private var preferredDisplayID: CGDirectDisplayID?
     private var switchingDisplay = false
+    private var captureStarting = false
+    private var captureGen: UInt64 = 0
+    private var lastIdrReqNs: UInt64 = 0
     private let adaptiveDisplayOwner = UUID()
     private var pendingViewportWork: DispatchWorkItem?
     private var dynamicFpsCap = 60
@@ -4152,6 +4303,8 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
     private var goodNetStreak = 0
 
     // 12 帧有界分片环形缓存：毫秒级响应主控端选择性 NACK（0x53 "t":"nack"），仅重传 1~8 个丢包分片，避免整帧 IDR 风暴。
+    private let nackSendQueue = DispatchQueue(label: "cn.remoteflow.mac-p2p.nack", qos: .userInteractive)
+    private let fastJsonDecoder = JSONDecoder()
     private let nackLock = NSLock()
     private var nackRing: [(frameId: UInt32, packets: [Data])] = []
     private let nackMaxFrames = 12
@@ -4171,7 +4324,7 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
         return src
     }()
     private let moveLock = NSLock()
-    private var pendingMovePoint: CGPoint?
+    private var pendingMoveNorm: (nx: Double, ny: Double)?
     private var moveScheduled = false
     private var lastMovePostNs: UInt64 = 0
     private var lastCursorPoint: CGPoint?
@@ -4244,7 +4397,7 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     private func handleFastRawControl(_ data: Data) {
-        guard let msg = try? JSONDecoder().decode(ClientControlMsg.self, from: data) else { return }
+        guard let msg = try? fastJsonDecoder.decode(ClientControlMsg.self, from: data) else { return }
         switch msg.t {
         case "mouse":
             if msg.a == "down" || msg.a == "up" {
@@ -4271,12 +4424,11 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
                     let seq = patchEncoder.nextSeq()
                     sendCtlJson(["t": "patch_clear", "seq": seq, "wipe": clearWipe])
                 }
-                moveLock.lock(); pendingMovePoint = nil; moveLock.unlock()
+                moveLock.lock(); pendingMoveNorm = nil; moveLock.unlock()
                 inputQueue.async { [weak self] in self?.handleMouse(msg) }
             } else if let nx = msg.x, let ny = msg.y {
-                let pt = mapPoint(nx: nx, ny: ny)
                 moveLock.lock()
-                pendingMovePoint = pt
+                pendingMoveNorm = (nx, ny)
                 let shouldDispatch = !moveScheduled
                 if shouldDispatch { moveScheduled = true }
                 moveLock.unlock()
@@ -4290,17 +4442,7 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
             statLock.lock(); lastUserInputNs = DispatchTime.now().uptimeNanoseconds; patchGen &+= 1; statLock.unlock()
             inputQueue.async { [weak self] in self?.handleWheel(msg) }
         case "idr":
-            encoder?.requestKeyframe()
-            // 立即用最近缓存帧补发 1 帧 IDR，确保客户端丢包/切窗请求关键帧时 <15ms 瞬时恢复（绝不干等下一次屏幕变化）。
-            videoQueue.async { [weak self] in
-                guard let self = self, !self.closed else { return }
-                self.statLock.lock()
-                let pb = self.latestPixelBuffer
-                self.statLock.unlock()
-                if let pb = pb, let enc = self.encoder {
-                    _ = enc.encode(pixelBuffer: pb, pts: CMTime(value: nowMicros(), timescale: 1_000_000))
-                }
-            }
+            handleIdrRequest()
         case "nack":
             handleNackJson(data)
         case "net_fb":
@@ -4320,7 +4462,8 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
         nackLock.unlock()
         guard let pkts = cached else { return }
         let slice = Array(indices.prefix(8))
-        sendQueue.async { [weak self] in
+        // 使用独立高优先级 NACK 发送队列，彻底避免被视频帧 sendQueue 的 usleep() 节拍队头阻塞。
+        nackSendQueue.async { [weak self] in
             guard let self = self, !self.closed else { return }
             for idx in slice where idx >= 0 && idx < pkts.count {
                 self.mux.sendRawDatagram(pkts[idx])
@@ -4328,10 +4471,41 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
+    private func handleIdrRequest() {
+        let now = DispatchTime.now().uptimeNanoseconds
+        statLock.lock()
+        if now >= lastIdrReqNs && (now - lastIdrReqNs) < 80_000_000 {
+            statLock.unlock()
+            return
+        }
+        lastIdrReqNs = now
+        statLock.unlock()
+
+        videoQueue.async { [weak self] in
+            guard let self = self, !self.closed, let enc = self.encoder else { return }
+            enc.requestKeyframe()
+            self.statLock.lock()
+            let pb = self.latestPixelBuffer
+            self.statLock.unlock()
+            // 仅当缓存帧尺寸与当前编码器一致时才立即重编，防止切分辨率后误喂旧尺寸像素缓冲。
+            if let pb = pb,
+               CVPixelBufferGetWidth(pb) == self.captureWidth,
+               CVPixelBufferGetHeight(pb) == self.captureHeight {
+                _ = enc.encode(pixelBuffer: pb, pts: CMTime(value: nowMicros(), timescale: 1_000_000))
+            }
+        }
+    }
+
     func stop() {
+        // 先关闭 ctlStream 唤醒可能阻塞在 send()/windowCond.wait() 上的 queue，避免 stop() 死锁至重传超时。
+        ctlStream.closeGracefully()
         queue.async { [weak self] in
             guard let self = self, !self.closed else { return }
             self.closed = true
+            self.captureGen &+= 1
+            self.captureStarting = false
+            self.switchingDisplay = false
+            macP2pLog("p2p stream session stopped (res=\(self.captureWidth)x\(self.captureHeight) mode=\(self.mux.link.modeLabel))")
             self.clipboardTimer?.cancel(); self.clipboardTimer = nil
             self.statsTimer?.cancel(); self.statsTimer = nil
             self.cursorTimer?.cancel(); self.cursorTimer = nil
@@ -4533,17 +4707,7 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
         case "ping":
             if let ts = obj["ts"] { sendCtlJson(["t": "pong", "ts": ts]) }
         case "idr":
-            encoder?.requestKeyframe()
-            // 立即用最近缓存帧补发 1 帧 IDR，确保客户端丢包/切窗请求关键帧时 <15ms 瞬时恢复（绝不干等下一次屏幕变化）。
-            videoQueue.async { [weak self] in
-                guard let self = self, !self.closed else { return }
-                self.statLock.lock()
-                let pb = self.latestPixelBuffer
-                self.statLock.unlock()
-                if let pb = pb, let enc = self.encoder {
-                    _ = enc.encode(pixelBuffer: pb, pts: CMTime(value: nowMicros(), timescale: 1_000_000))
-                }
-            }
+            handleIdrRequest()
         case "nack":
             handleNackJson(data)
         case "net_fb":
@@ -4574,12 +4738,11 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
                         let seq = patchEncoder.nextSeq()
                         sendCtlJson(["t": "patch_clear", "seq": seq, "wipe": clearWipe])
                     }
-                    moveLock.lock(); pendingMovePoint = nil; moveLock.unlock()
+                    moveLock.lock(); pendingMoveNorm = nil; moveLock.unlock()
                     inputQueue.async { [weak self] in self?.handleMouse(msg) }
                 } else if let nx = msg.x, let ny = msg.y {
-                    let pt = mapPoint(nx: nx, ny: ny)
                     moveLock.lock()
-                    pendingMovePoint = pt
+                    pendingMoveNorm = (nx, ny)
                     let shouldDispatch = !moveScheduled
                     if shouldDispatch { moveScheduled = true }
                     moveLock.unlock()
@@ -4867,14 +5030,18 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
         // 当启用自适应分辨率/缩放且远端处于 2x HiDPI 超采样时（例如 2560×1340 @ 150% → 1706×894 @ 2x = 3412×1788），
         // 采集输出严格对齐客户端目标物理尺寸（clientViewportW×clientViewportH），由 ScreenCaptureKit GPU 硬件一步下采样，
         // 既获得 2x 超采样锐利字体与精确 150% 字号，又保持 1:1 物理像素零滚动条、零额外码率开销。
-        if adaptResolution && clientViewportW >= 640 && clientViewportH >= 480 {
+        if adaptResolution && clientViewportW >= 640 && clientViewportH >= 480 && logicalW > 0 && logicalH > 0 {
             let reqW = min(3840, clientViewportW & ~1)
             let reqH = min(2160, clientViewportH & ~1)
-            if currentQuality == "smooth" && reqW > 1440 {
-                let ratio = 1440.0 / Double(reqW)
-                return (1440, max(240, Int((Double(reqH) * ratio).rounded()) & ~1))
+            let dispAspect = Double(logicalW) / Double(logicalH)
+            let reqAspect = Double(reqW) / Double(max(1, reqH))
+            if abs(dispAspect - reqAspect) / max(0.01, dispAspect) <= 0.025 {
+                if currentQuality == "smooth" && reqW > 1440 {
+                    let ratio = 1440.0 / Double(reqW)
+                    return (1440, max(240, Int((Double(reqH) * ratio).rounded()) & ~1))
+                }
+                return (max(320, reqW), max(240, reqH))
             }
-            return (max(320, reqW), max(240, reqH))
         }
         let qualityMaxW: Int
         #if arch(arm64)
@@ -4925,7 +5092,16 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
                 if let summary = res.summary { self.sendCtlJson(["t": "notice", "msg": summary]) }
                 self.restartCapture()
             } else {
-                self.switchingDisplay = false
+                // 逻辑尺寸不变但 DPI 缩放变化（如 150% → 200%）时，采集像素尺寸仍可能变化，需按需重启采集。
+                self.displayBoundsLock.lock()
+                let curBounds = self.displayBounds
+                self.displayBoundsLock.unlock()
+                let (nextW, nextH) = self.computeCaptureDimensions(logicalW: Int(curBounds.width), logicalH: Int(curBounds.height), scale: self.displayScale)
+                if abs(nextW - self.captureWidth) >= 2 || abs(nextH - self.captureHeight) >= 2 {
+                    self.restartCapture()
+                } else {
+                    self.switchingDisplay = false
+                }
             }
         }
         pendingViewportWork = work
@@ -4933,140 +5109,169 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     private func startCaptureAndReplyHello(retryCount: Int = 0) {
+        if closed { return }
+        if retryCount == 0 {
+            if captureStarting { return }
+            captureStarting = true
+            captureGen &+= 1
+        }
+        let gen = captureGen
         let accessOk = AXIsProcessTrusted()
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { [weak self] content, error in
-            guard let self = self, !self.closed else { return }
-            guard error == nil, let displays = content?.displays, !displays.isEmpty else {
-                let b = CGDisplayBounds(CGMainDisplayID())
-                self.sendCtlJson([
-                    "t": "hello_ack", "ok": true, "agentVersion": kAgentVersion, "agentBuild": kAgentBuild,
-                    "width": max(640, Int(b.width)), "height": max(480, Int(b.height)),
-                    "pixelWidth": max(640, Int(b.width)), "pixelHeight": max(480, Int(b.height)),
-                    "scaleFactor": 1.0, "screenRecording": false, "accessibility": accessOk,
-                    "displayCount": 0, "activeDisplay": 0, "codec": "h264", "transport": self.mux.link.modeLabel
-                ])
-                self.statLock.lock()
-                self.initialHelloReplied = true
-                self.statLock.unlock()
-                self.startTimers()
-                return
-            }
-
-            self.totalDisplays = displays.count
-            var idx = min(self.activeDisplayIndex, displays.count - 1)
-            if let wantedID = self.preferredDisplayID {
-                if let matchedIdx = displays.firstIndex(where: { $0.displayID == wantedID }) {
-                    idx = matchedIdx
-                } else if retryCount < 4 {
-                    self.queue.asyncAfter(deadline: .now() + 0.2) { [weak self] in
-                        self?.startCaptureAndReplyHello(retryCount: retryCount + 1)
-                    }
-                    return
-                }
-            }
-            self.activeDisplayIndex = idx
-            let display = displays[idx]
-            let liveBounds = CGDisplayBounds(display.displayID)
-            self.displayBoundsLock.lock()
-            self.activeDisplayID = display.displayID
-            self.displayBounds = liveBounds
-            self.displayBoundsLock.unlock()
-            let mode = CGDisplayCopyDisplayMode(display.displayID)
-            let scale = (mode != nil && liveBounds.width > 0) ? Double(mode!.pixelWidth) / Double(liveBounds.width) : 2.0
-            self.displayScale = max(1.0, scale)
-            let (capW, capH) = self.computeCaptureDimensions(logicalW: Int(liveBounds.width), logicalH: Int(liveBounds.height), scale: self.displayScale)
-            self.captureWidth = capW
-            self.captureHeight = capH
-            let displayHz = mode?.refreshRate ?? 60.0
-            let effectiveFps = self.resolveTargetFps(displayHz: displayHz, capW: capW)
-            self.currentFps = effectiveFps
-            self.dynamicFpsCap = effectiveFps
-            let scaledKbps = self.computeScaledBitrate(baseKbps: self.baseBitrateKbps, fps: effectiveFps)
-            self.effectiveTargetBitrateKbps = scaledKbps
-            self.adaptiveBitrateKbps = scaledKbps
-            self.patchQueue.async { [weak self] in self?.patchEncoder.reset() }
-
-            let enc = H264Encoder { [weak self] isKey, isHevc, tsUs, encUs, annexB in
-                self?.sendVideoFrameOverP2p(isKey: isKey, isHevc: isHevc, tsUs: tsUs, encUs: encUs, annexB: annexB)
-            }
-            #if arch(arm64)
-            let encQuality: Float = self.singleLayerHighRefresh ? 0.94 : ((self.currentQuality == "retina") ? 0.88 : (self.currentQuality == "smooth" ? 0.72 : 0.80))
-            #else
-            let encQuality: Float = self.singleLayerHighRefresh ? 0.90 : ((self.currentQuality == "retina") ? 0.82 : (self.currentQuality == "smooth" ? 0.68 : 0.76))
-            #endif
-            enc.configure(width: capW, height: capH, fps: effectiveFps, bitrateKbps: self.adaptiveBitrateKbps, preferHevc: self.preferHevc, quality: encQuality)
-            self.encoder = enc
-
-            let filter = SCContentFilter(display: display, excludingWindows: [])
-            self.activeFilter = filter
-            let scCfg = SCStreamConfiguration()
-            scCfg.width = capW
-            scCfg.height = capH
-            scCfg.scalesToFit = true
-            scCfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(effectiveFps))
-            // macOS 14+ 启用 ScreenCaptureKit 原生 GPU 零拷贝 NV12（BT.709）直通 VideoToolbox 硬件编码：
-            // 彻底免去每帧 8.3MB GPU→CPU 显存回读与 CPU vImage 软转，静屏 4:4:4 无损补丁改由 SCScreenshotManager 按需单次抓取 RGB。
-            if #available(macOS 14.0, *) {
-                scCfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-                scCfg.colorMatrix = kCVImageBufferYCbCrMatrix_ITU_R_709_2
-                self.usingNativeNv12 = true
-            } else {
-                scCfg.pixelFormat = kCVPixelFormatType_32BGRA
-                self.usingNativeNv12 = false
-            }
-            scCfg.colorSpaceName = CGColorSpace.sRGB
-            macP2pLog("stream started: build=\(kAgentBuild) codec=\(enc.isHevc ? "hevc" : "h264") hw=\(enc.isHardware) fmt=\(self.usingNativeNv12 ? "NV12-ZeroCopy" : "BGRA") res=\(capW)x\(capH) fps=\(effectiveFps) kbps=\(self.adaptiveBitrateKbps) singleLayer=\(self.singleLayerHighRefresh)")
-            scCfg.showsCursor = false
-            // queueDepth = 5：避免 latestPixelBuffer 钉住 1 帧 IOSurface 时采集池饥饿掉帧。
-            scCfg.queueDepth = 5
-            scCfg.capturesAudio = true
-            scCfg.excludesCurrentProcessAudio = true
-            scCfg.sampleRate = 48000
-            scCfg.channelCount = 2
-
-            let scStream = SCStream(filter: filter, configuration: scCfg, delegate: self)
-            do {
-                try scStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: self.videoQueue)
-                try? scStream.addStreamOutput(self, type: .audio, sampleHandlerQueue: self.audioQueue)
-                scStream.startCapture { [weak self] capErr in
-                    guard let self = self, !self.closed else { return }
-                    self.queue.async { self.switchingDisplay = false }
-                    if capErr != nil { self.stream = nil }
+            guard let self = self else { return }
+            self.queue.async { [weak self] in
+                guard let self = self, !self.closed, self.captureGen == gen else { return }
+                guard error == nil, let displays = content?.displays, !displays.isEmpty else {
+                    self.captureStarting = false
+                    self.switchingDisplay = false
+                    let b = CGDisplayBounds(CGMainDisplayID())
                     self.sendCtlJson([
-                        "t": "hello_ack",
-                        "ok": true,
-                        "agentVersion": kAgentVersion,
-                        "agentBuild": kAgentBuild,
-                        "width": Int(self.displayBounds.width),
-                        "height": Int(self.displayBounds.height),
-                        "pixelWidth": capW,
-                        "pixelHeight": capH,
-                        "scaleFactor": self.displayScale,
-                        "screenRecording": capErr == nil,
-                        "accessibility": AXIsProcessTrusted(),
-                        "displayCount": displays.count,
-                        "activeDisplay": idx,
-                        "codec": enc.isHevc ? "hevc" : "h264",
-                        "transport": self.mux.link.modeLabel,
-                        "maxFps": effectiveFps
+                        "t": "hello_ack", "ok": true, "agentVersion": kAgentVersion, "agentBuild": kAgentBuild,
+                        "width": max(640, Int(b.width)), "height": max(480, Int(b.height)),
+                        "pixelWidth": max(640, Int(b.width)), "pixelHeight": max(480, Int(b.height)),
+                        "scaleFactor": 1.0, "screenRecording": false, "accessibility": accessOk,
+                        "displayCount": 0, "activeDisplay": 0, "codec": "h264", "transport": self.mux.link.modeLabel
                     ])
                     self.statLock.lock()
                     self.initialHelloReplied = true
                     self.statLock.unlock()
-                    self.encoder?.requestKeyframe()
                     self.startTimers()
+                    return
                 }
-                self.stream = scStream
-            } catch {
-                self.sendCtlJson(["t": "hello_ack", "ok": false, "error": "启动 ScreenCaptureKit 失败：\(error.localizedDescription)"])
+
+                self.totalDisplays = displays.count
+                var idx = min(self.activeDisplayIndex, displays.count - 1)
+                if let wantedID = self.preferredDisplayID {
+                    if let matchedIdx = displays.firstIndex(where: { $0.displayID == wantedID }) {
+                        idx = matchedIdx
+                    } else if retryCount < 4 {
+                        self.queue.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                            guard let self = self, !self.closed, self.captureGen == gen else { return }
+                            self.startCaptureAndReplyHello(retryCount: retryCount + 1)
+                        }
+                        return
+                    }
+                }
+                self.activeDisplayIndex = idx
+                let display = displays[idx]
+                let liveBounds = CGDisplayBounds(display.displayID)
+                self.displayBoundsLock.lock()
+                self.activeDisplayID = display.displayID
+                self.displayBounds = liveBounds
+                self.displayBoundsLock.unlock()
+                let mode = CGDisplayCopyDisplayMode(display.displayID)
+                let scale = (mode != nil && liveBounds.width > 0) ? Double(mode!.pixelWidth) / Double(liveBounds.width) : 2.0
+                self.displayScale = max(1.0, scale)
+                let (capW, capH) = self.computeCaptureDimensions(logicalW: Int(liveBounds.width), logicalH: Int(liveBounds.height), scale: self.displayScale)
+                self.captureWidth = capW
+                self.captureHeight = capH
+                let displayHz = mode?.refreshRate ?? 60.0
+                let effectiveFps = self.resolveTargetFps(displayHz: displayHz, capW: capW)
+                self.currentFps = effectiveFps
+                self.dynamicFpsCap = effectiveFps
+                let scaledKbps = self.computeScaledBitrate(baseKbps: self.baseBitrateKbps, fps: effectiveFps)
+                self.effectiveTargetBitrateKbps = scaledKbps
+                self.adaptiveBitrateKbps = scaledKbps
+                self.patchQueue.async { [weak self] in self?.patchEncoder.reset() }
+
+                let enc = H264Encoder { [weak self] isKey, isHevc, tsUs, encUs, annexB in
+                    self?.sendVideoFrameOverP2p(isKey: isKey, isHevc: isHevc, tsUs: tsUs, encUs: encUs, annexB: annexB)
+                }
+                #if arch(arm64)
+                let encQuality: Float = self.singleLayerHighRefresh ? 0.94 : ((self.currentQuality == "retina") ? 0.88 : (self.currentQuality == "smooth" ? 0.72 : 0.80))
+                #else
+                let encQuality: Float = self.singleLayerHighRefresh ? 0.90 : ((self.currentQuality == "retina") ? 0.82 : (self.currentQuality == "smooth" ? 0.68 : 0.76))
+                #endif
+                enc.configure(width: capW, height: capH, fps: effectiveFps, bitrateKbps: self.adaptiveBitrateKbps, preferHevc: self.preferHevc, quality: encQuality)
+                self.encoder = enc
+
+                let filter = SCContentFilter(display: display, excludingWindows: [])
+                self.activeFilter = filter
+                let scCfg = SCStreamConfiguration()
+                scCfg.width = capW
+                scCfg.height = capH
+                scCfg.scalesToFit = true
+                scCfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(effectiveFps))
+                if #available(macOS 14.0, *) {
+                    scCfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+                    scCfg.colorMatrix = kCVImageBufferYCbCrMatrix_ITU_R_709_2
+                    self.usingNativeNv12 = true
+                } else {
+                    scCfg.pixelFormat = kCVPixelFormatType_32BGRA
+                    self.usingNativeNv12 = false
+                }
+                scCfg.colorSpaceName = CGColorSpace.sRGB
+                macP2pLog("stream started: build=\(kAgentBuild) codec=\(enc.isHevc ? "hevc" : "h264") hw=\(enc.isHardware) fmt=\(self.usingNativeNv12 ? "NV12-ZeroCopy" : "BGRA") res=\(capW)x\(capH) fps=\(effectiveFps) kbps=\(self.adaptiveBitrateKbps) singleLayer=\(self.singleLayerHighRefresh)")
+                scCfg.showsCursor = false
+                scCfg.queueDepth = 5
+                scCfg.capturesAudio = true
+                scCfg.excludesCurrentProcessAudio = true
+                scCfg.sampleRate = 48000
+                scCfg.channelCount = 2
+
+                let scStream = SCStream(filter: filter, configuration: scCfg, delegate: self)
+                do {
+                    try scStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: self.videoQueue)
+                    try? scStream.addStreamOutput(self, type: .audio, sampleHandlerQueue: self.audioQueue)
+                    self.stream = scStream
+                    scStream.startCapture { [weak self] capErr in
+                        guard let self = self else { return }
+                        self.queue.async { [weak self] in
+                            guard let self = self, !self.closed, self.captureGen == gen else {
+                                if capErr == nil { scStream.stopCapture { _ in } }
+                                return
+                            }
+                            self.captureStarting = false
+                            self.switchingDisplay = false
+                            if capErr != nil {
+                                self.stream = nil
+                            }
+                            self.sendCtlJson([
+                                "t": "hello_ack",
+                                "ok": true,
+                                "agentVersion": kAgentVersion,
+                                "agentBuild": kAgentBuild,
+                                "width": Int(liveBounds.width),
+                                "height": Int(liveBounds.height),
+                                "pixelWidth": capW,
+                                "pixelHeight": capH,
+                                "scaleFactor": self.displayScale,
+                                "screenRecording": capErr == nil,
+                                "accessibility": AXIsProcessTrusted(),
+                                "displayCount": displays.count,
+                                "activeDisplay": idx,
+                                "codec": enc.isHevc ? "hevc" : "h264",
+                                "transport": self.mux.link.modeLabel,
+                                "maxFps": effectiveFps
+                            ])
+                            self.statLock.lock()
+                            self.initialHelloReplied = true
+                            self.statLock.unlock()
+                            self.encoder?.requestKeyframe()
+                            self.startTimers()
+                        }
+                    }
+                } catch {
+                    self.captureStarting = false
+                    self.switchingDisplay = false
+                    self.stream = nil
+                    self.sendCtlJson(["t": "hello_ack", "ok": false, "error": "启动 ScreenCaptureKit 失败：\(error.localizedDescription)"])
+                }
             }
         }
     }
 
     private func restartCapture() {
         switchingDisplay = true
+        captureGen &+= 1
+        captureStarting = false
+        let gen = captureGen
         statLock.lock()
+        latestPixelBuffer = nil
+        patchGen &+= 1
         patchResetAll = true
+        patchContinuationWaves = 0
+        droppedWhileBacklogged = false
         let wasVisible = patchVisibleOnClient
         let wipeForSingleLayer = singleLayerHighRefresh
         patchVisibleOnClient = false
@@ -5078,9 +5283,12 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
         encoder?.invalidate()
         encoder = nil
         if let s = stream {
+            stream = nil
             s.stopCapture { [weak self] _ in
-                self?.stream = nil
-                self?.startCaptureAndReplyHello()
+                self?.queue.async { [weak self] in
+                    guard let self = self, !self.closed, self.captureGen == gen else { return }
+                    self.startCaptureAndReplyHello()
+                }
             }
         } else {
             startCaptureAndReplyHello()
@@ -5216,8 +5424,21 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         queue.async { [weak self] in
-            guard let self = self, !self.closed, !self.switchingDisplay, self.stream === stream else { return }
-            self.sendCtlJson(["t": "notice", "msg": "画面采集已中断：\(error.localizedDescription)"])
+            guard let self = self, !self.closed, self.stream === stream else { return }
+            self.stream = nil
+            self.encoder?.invalidate()
+            self.encoder = nil
+            self.statLock.lock()
+            self.latestPixelBuffer = nil
+            self.statLock.unlock()
+            macP2pLog("capture stopped with error (switching=\(self.switchingDisplay)): \(error.localizedDescription)")
+            guard !self.switchingDisplay else { return }
+            self.sendCtlJson(["t": "notice", "msg": "画面采集已中断（锁屏或显示变更），正在自动恢复…"])
+            let gen = self.captureGen
+            self.queue.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+                guard let self = self, !self.closed, self.stream == nil, !self.captureStarting, self.captureGen == gen else { return }
+                self.startCaptureAndReplyHello()
+            }
         }
     }
 
@@ -5474,7 +5695,19 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
 
             let screenNow = (self.stream != nil) || CGPreflightScreenCaptureAccess()
             let accessNow = AXIsProcessTrusted()
-            if screenNow && self.stream == nil { self.startCaptureAndReplyHello() }
+            // 每 2 秒低频刷新一次缓存的显示器边界，避免在 1000Hz 鼠标热路径上调用 CGDisplayBounds。
+            self.displayBoundsLock.lock()
+            let did = self.activeDisplayID
+            self.displayBoundsLock.unlock()
+            if did != 0 {
+                let live = CGDisplayBounds(did)
+                if live.width >= 320 && live.height >= 240 {
+                    self.displayBoundsLock.lock()
+                    self.displayBounds = live
+                    self.displayBoundsLock.unlock()
+                }
+            }
+            if screenNow && self.stream == nil && !self.captureStarting { self.startCaptureAndReplyHello() }
             let avgEncMs = frames > 0 ? (Double(encSum) / Double(frames) / 1000.0) : 0.0
             self.sendCtlJson([
                 "t": "stat",
@@ -5639,8 +5872,9 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
         var sentBytes = 0
         var pacedBytes = 0
         for (idx, tile) in batch.tiles.enumerated() {
-            if isStale() {
-                // 半波中断：绝不提交 prevHashes，并置 patchResetAll=true 让下次静止前先 wipe:true 彻底清旧缓存再重建。
+            let estSegs = (tile.pngBase64.count + 1200) / 1180
+            if isStale() || ctlStream.inFlightCount + estSegs > 160 {
+                // 半波中断或本块将接近控制流窗口上限（192）：提前让出避免 patchQueue 持 sendLock 阻塞 pong/stat。
                 statLock.lock(); patchResetAll = true; patchContinuationWaves = 0; statLock.unlock()
                 return
             }
@@ -5745,15 +5979,8 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
 
     private func mapPoint(nx: Double, ny: Double) -> CGPoint {
         displayBoundsLock.lock()
-        let did = activeDisplayID
-        var b = displayBounds
+        let b = displayBounds
         displayBoundsLock.unlock()
-        if did != 0 {
-            let live = CGDisplayBounds(did)
-            if live.width >= 320 && live.height >= 240 {
-                b = live
-            }
-        }
         return CGPoint(
             x: b.origin.x + max(0.0, min(1.0, nx)) * b.width,
             y: b.origin.y + max(0.0, min(1.0, ny)) * b.height
@@ -5776,11 +6003,12 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
             return
         }
         moveLock.lock()
-        let pt = pendingMovePoint
-        pendingMovePoint = nil
+        let norm = pendingMoveNorm
+        pendingMoveNorm = nil
         moveScheduled = false
         moveLock.unlock()
-        guard let target = pt else { return }
+        guard let n = norm else { return }
+        let target = mapPoint(nx: n.nx, ny: n.ny)
         let evType: CGEventType = leftButtonDown ? .leftMouseDragged : (rightButtonDown ? .rightMouseDragged : .mouseMoved)
         let cgBtn: CGMouseButton = rightButtonDown ? .right : .left
         if let ev = CGEvent(mouseEventSource: eventSource, mouseType: evType, mouseCursorPosition: target, mouseButton: cgBtn) {

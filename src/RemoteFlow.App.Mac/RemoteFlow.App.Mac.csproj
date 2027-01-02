@@ -112,13 +112,18 @@
     <PackageReference Include="CommunityToolkit.Mvvm" />
   </ItemGroup>
 
-  <!-- 剪贴板延迟数据读取与 AppKit 主窗口分进程。两种架构共用，兼容 universal 合包。 -->
+  <!-- 剪贴板延迟数据读取与 AppKit 主窗口分进程；按当前 RID 编译对应架构（未指定 RID 时编译通用二进制）。 -->
   <Target Name="BuildClipboardReader" BeforeTargets="_CodesignAppBundle" Condition="'$(DesignTimeBuild)' != 'true'">
     <PropertyGroup>
       <_ClipboardHelperDir>$(OutputPath)RemoteFlow.app/Contents/Helpers</_ClipboardHelperDir>
+      <_ClipboardArchFlags Condition="'$(RuntimeIdentifier)' == 'osx-x64'">-arch x86_64</_ClipboardArchFlags>
+      <_ClipboardArchFlags Condition="'$(RuntimeIdentifier)' == 'osx-arm64'">-arch arm64</_ClipboardArchFlags>
+      <_ClipboardArchFlags Condition="'$(_ClipboardArchFlags)' == ''">-arch arm64 -arch x86_64</_ClipboardArchFlags>
+      <_ClipboardSignKey Condition="'$(CodesignKey)' != ''">$(CodesignKey)</_ClipboardSignKey>
+      <_ClipboardSignKey Condition="'$(_ClipboardSignKey)' == ''">-</_ClipboardSignKey>
     </PropertyGroup>
     <MakeDir Directories="$(_ClipboardHelperDir)" />
-    <Exec Command="xcrun clang -fobjc-arc -O2 -arch arm64 -arch x86_64 -mmacosx-version-min=13.0 -framework AppKit &quot;$(MSBuildProjectDirectory)/ClipboardReader.m&quot; -o &quot;$(_ClipboardHelperDir)/RemoteFlowClipboard&quot;" />
-    <Exec Command="codesign --force --sign - &quot;$(_ClipboardHelperDir)/RemoteFlowClipboard&quot;" />
+    <Exec Command="xcrun clang -fobjc-arc -O2 $(_ClipboardArchFlags) -mmacosx-version-min=13.0 -framework AppKit &quot;$(MSBuildProjectDirectory)/ClipboardReader.m&quot; -o &quot;$(_ClipboardHelperDir)/RemoteFlowClipboard&quot;" />
+    <Exec Command="codesign --force --sign &quot;$(_ClipboardSignKey)&quot; &quot;$(_ClipboardHelperDir)/RemoteFlowClipboard&quot;" />
   </Target>
 </Project>

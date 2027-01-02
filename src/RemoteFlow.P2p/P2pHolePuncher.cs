@@ -88,6 +88,17 @@ public sealed class P2pPunchedLink : IDisposable
         return Cipher.TryDecrypt(datagram, out plaintext);
     }
 
+    /// <summary>零堆分配解包并解密入站 UDP 报文写入目标缓冲区。</summary>
+    public bool TryDecodeIncoming(ReadOnlySpan<byte> datagram, Span<byte> destination, out int bytesWritten)
+    {
+        if (_relayHeader24 is not null)
+        {
+            if (P2pPacketCipher.TryUnwrapRelayPacket(datagram, Cipher.SessionId, out var inner))
+                return Cipher.TryDecryptInto(inner, destination, out bytesWritten);
+        }
+        return Cipher.TryDecryptInto(datagram, destination, out bytesWritten);
+    }
+
     public void Dispose()
     {
         if (_disposed) return;

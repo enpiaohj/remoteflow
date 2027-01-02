@@ -61,17 +61,30 @@ SIGN_ID="${RF_SIGN_IDENTITY:-$(detect_sign_id)}"
 SIGN_ID="${SIGN_ID:--}"
 ENTITLEMENTS="src/RemoteFlow.App.Mac/Entitlements.plist"
 
-sign_bundle() { # 自底向上签名（先所有嵌套 Mach-O，再 bundle 本体）
+sign_bundle() { # 自底向上签名（先所有嵌套 Mach-O 与 Helpers，再主程序与 bundle 本体）
   local app="$1"
   echo "   身份：$SIGN_ID"
   local ent=()
-  [ "$SIGN_ID" != "-" ] && ent=(--options runtime --entitlements "$ENTITLEMENTS")
+  local helper_opts=()
+  local ts_flag="--timestamp=none"
+  if [ "$SIGN_ID" != "-" ]; then
+    ent=(--options runtime --entitlements "$ENTITLEMENTS")
+    helper_opts=(--options runtime)
+    case "$SIGN_ID" in
+      "Developer ID Application:"*) ts_flag="--timestamp" ;;
+    esac
+  fi
   # ${ent[@]+"${ent[@]}"}：bash 3.2（CI runner 的 /bin/bash）下 set -u 遇空数组
   # 展开 "${ent[@]}" 会报 unbound variable；ad-hoc（SIGN_ID=-）时 ent 恰为空。
-  find "$app/Contents" -type f -name "*.dylib" -exec codesign --force --timestamp=none --sign "$SIGN_ID" {} \;
-  codesign --force --timestamp=none ${ent[@]+"${ent[@]}"} --sign "$SIGN_ID" "$app/Contents/MacOS/RemoteFlow.App.Mac"
-  codesign --force --timestamp=none ${ent[@]+"${ent[@]}"} --sign "$SIGN_ID" "$app"
-  codesign --verify --verbose "$app"
+  find "$app/Contents" -type f -name "*.dylib" -exec codesign --force "$ts_flag" --sign "$SIGN_ID" {} \;
+  if [ -d "$app/Contents/Helpers" ]; then
+    while IFS= read -r h; do
+      codesign --force "$ts_flag" ${helper_opts[@]+"${helper_opts[@]}"} --sign "$SIGN_ID" "$h"
+    done < <(find "$app/Contents/Helpers" -type f)
+  fi
+  codesign --force "$ts_flag" ${ent[@]+"${ent[@]}"} --sign "$SIGN_ID" "$app/Contents/MacOS/RemoteFlow.App.Mac"
+  codesign --force "$ts_flag" ${ent[@]+"${ent[@]}"} --sign "$SIGN_ID" "$app"
+  codesign --verify --deep --strict --verbose "$app"
 }
 
 case "$ARCH" in
@@ -107,6 +120,10 @@ case "$ARCH" in
         -output "$APP/$rel" 2>/dev/null && echo "   + $rel" || true
     }
     merge "Contents/MacOS/RemoteFlow.App.Mac"
+    if [ -d "$OUT/osx-arm64/RemoteFlow.app/Contents/Helpers" ]; then
+      while IFS= read -r h; do merge "${h#"$OUT/osx-arm64/RemoteFlow.app/"}"; done \
+        < <(find "$OUT/osx-arm64/RemoteFlow.app/Contents/Helpers" -type f)
+    fi
     while IFS= read -r d; do merge "${d#"$OUT/osx-arm64/RemoteFlow.app/"}"; done \
       < <(find "$OUT/osx-arm64/RemoteFlow.app" -type f -name "*.dylib")
 
@@ -145,7 +162,7 @@ while IFS= read -r m; do
   got="$(lipo -archs "$m" 2>/dev/null | tr ' ' '\n' | sort | tr '\n' ' ' | sed 's/ $//')"
   exp="$(printf '%s' "$want" | tr ' ' '\n' | sort | tr '\n' ' ' | sed 's/ $//')"
   [ "$got" = "$exp" ] || { echo "  ✗ $(basename "$m")：架构 [$got]，期望 [$exp]"; bad=1; }
-done < <(find "$APP/Contents" -type f \( -name '*.dylib' -o -path '*/MacOS/*' \) )
+done < <(find "$APP/Contents" -type f \( -name '*.dylib' -o -path '*/MacOS/*' -o -path '*/Helpers/*' \) )
 [ "$bad" -eq 0 ] && echo "  ✓ 架构一致（${want}）" || { echo "架构不一致，终止" >&2; exit 1; }
 
 DMG="$DIST/RemoteFlow-v${VERSION}-macos-${ARCHTAG}.dmg"

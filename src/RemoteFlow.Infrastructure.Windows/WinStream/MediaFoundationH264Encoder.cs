@@ -101,6 +101,10 @@ public sealed unsafe class MediaFoundationH264Encoder : IDisposable
     private IntPtr _videoContext;
     private IntPtr _vpEnumerator;
     private IntPtr _vpProcessor;
+    private const int VpOutputPoolSize = 6;
+    private readonly IntPtr[] _vpOutputPoolTex = new IntPtr[VpOutputPoolSize];
+    private readonly IntPtr[] _vpOutputPoolView = new IntPtr[VpOutputPoolSize];
+    private int _vpOutputPoolIndex;
     private IntPtr _vpOutputTex;
     private int _scalerSrcW;
     private int _scalerSrcH;
@@ -111,6 +115,11 @@ public sealed unsafe class MediaFoundationH264Encoder : IDisposable
     private IntPtr _d3dDevice;
     private IntPtr _d3dContext;
     private IntPtr _dxgiManager;
+    private bool _outStreamInfoCached;
+    private bool _mftProvidesSamples;
+    private uint _cachedOutAllocSize;
+    private IntPtr _reusableOutSample;
+    private IntPtr _reusableOutBuf;
     private bool _isAsyncMft;
     private int _asyncNeedInputCredits;
     private int _asyncHaveOutputCredits;
@@ -531,6 +540,14 @@ public sealed unsafe class MediaFoundationH264Encoder : IDisposable
         ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, int, void>)(*(IntPtr**)_videoContext)[37])(
             _videoContext, _vpProcessor, 0, 0); // 不让驱动自行开启降噪、细节增强等消费视频滤镜。
 
+        // 源/目标矩形在分辨率不变期间恒定，初始化时设置一次即可，避免每帧重复调用 COM 接口。
+        var srcRect = new RECT { Left = 0, Top = 0, Right = srcWidth, Bottom = srcHeight };
+        var dstRect = new RECT { Left = 0, Top = 0, Right = _width, Bottom = _height };
+        ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, int, IntPtr, void>)(*(IntPtr**)_videoContext)[30])(
+            _videoContext, _vpProcessor, 0, 1, (IntPtr)(&srcRect));
+        ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, int, IntPtr, void>)(*(IntPtr**)_videoContext)[31])(
+            _videoContext, _vpProcessor, 0, 1, (IntPtr)(&dstRect));
+
         _scalerSrcW = srcWidth;
         _scalerSrcH = srcHeight;
         return true;
@@ -539,31 +556,41 @@ public sealed unsafe class MediaFoundationH264Encoder : IDisposable
     private bool TryGpuBltToNv12(IntPtr device, IntPtr surfaceTexture, int srcWidth, int srcHeight)
     {
         IntPtr inputView = IntPtr.Zero;
-        IntPtr outputTex = IntPtr.Zero;
-        IntPtr outputView = IntPtr.Zero;
         try
         {
-            // 为本轮创建独立表面。上一个样本可能仍被异步 MFT 持有；绝不能原地覆盖它。
-            // MF 的 surface buffer 持有纹理引用；仅保留最新的只读表面供静止心跳/IDR 使用。
-            var texDesc = new D3D11_TEXTURE2D_DESC
+            // 使用 6 槽环形池复用 NV12 表面与输出视图，避免每帧 CreateTexture2D / CreateVideoProcessorOutputView 触发内核显存分配抖动，
+            // 同时确保异步 MFT 在途帧不会被下一帧原地覆写。
+            var slot = _vpOutputPoolIndex % VpOutputPoolSize;
+            _vpOutputPoolIndex = (_vpOutputPoolIndex + 1) % VpOutputPoolSize;
+            var outputTex = _vpOutputPoolTex[slot];
+            var outputView = _vpOutputPoolView[slot];
+            if (outputTex == IntPtr.Zero || outputView == IntPtr.Zero)
             {
-                Width = (uint)_width, Height = (uint)_height, MipLevels = 1, ArraySize = 1,
-                Format = 103, SampleCount = 1, BindFlags = 0x20, // NV12，D3D11_BIND_RENDER_TARGET
-            };
-            var createHr = ((delegate* unmanaged[Stdcall]<IntPtr, D3D11_TEXTURE2D_DESC*, IntPtr, out IntPtr, int>)(*(IntPtr**)device)[5])(
-                device, &texDesc, IntPtr.Zero, out outputTex);
-            if (createHr < 0 || outputTex == IntPtr.Zero)
-            {
-                _logger?.LogDebug("创建 NV12 纹理失败 (0x{Hr:X8})", createHr);
-                return false;
-            }
-            var ovDesc = new D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC { ViewDimension = 1 };
-            createHr = ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC*, out IntPtr, int>)(*(IntPtr**)_videoDevice)[9])(
-                _videoDevice, outputTex, _vpEnumerator, &ovDesc, out outputView);
-            if (createHr < 0 || outputView == IntPtr.Zero)
-            {
-                _logger?.LogDebug("创建 NV12 输出视图失败 (0x{Hr:X8})", createHr);
-                return false;
+                ReleaseCom(ref _vpOutputPoolView[slot]);
+                ReleaseCom(ref _vpOutputPoolTex[slot]);
+                var texDesc = new D3D11_TEXTURE2D_DESC
+                {
+                    Width = (uint)_width, Height = (uint)_height, MipLevels = 1, ArraySize = 1,
+                    Format = 103, SampleCount = 1, BindFlags = 0x20, // NV12，D3D11_BIND_RENDER_TARGET
+                };
+                var createHr = ((delegate* unmanaged[Stdcall]<IntPtr, D3D11_TEXTURE2D_DESC*, IntPtr, out IntPtr, int>)(*(IntPtr**)device)[5])(
+                    device, &texDesc, IntPtr.Zero, out outputTex);
+                if (createHr < 0 || outputTex == IntPtr.Zero)
+                {
+                    _logger?.LogDebug("创建 NV12 纹理失败 (0x{Hr:X8})", createHr);
+                    return false;
+                }
+                var ovDesc = new D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC { ViewDimension = 1 };
+                createHr = ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC*, out IntPtr, int>)(*(IntPtr**)_videoDevice)[9])(
+                    _videoDevice, outputTex, _vpEnumerator, &ovDesc, out outputView);
+                if (createHr < 0 || outputView == IntPtr.Zero)
+                {
+                    ReleaseCom(ref outputTex);
+                    _logger?.LogDebug("创建 NV12 输出视图失败 (0x{Hr:X8})", createHr);
+                    return false;
+                }
+                _vpOutputPoolTex[slot] = outputTex;
+                _vpOutputPoolView[slot] = outputView;
             }
 
             var ivDesc = new D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC
@@ -582,14 +609,6 @@ public sealed unsafe class MediaFoundationH264Encoder : IDisposable
                 _logger?.LogDebug("CreateVideoProcessorInputView 失败 (0x{Hr:X8})", hr);
                 return false;
             }
-
-            var srcRect = new RECT { Left = 0, Top = 0, Right = srcWidth, Bottom = srcHeight };
-            var dstRect = new RECT { Left = 0, Top = 0, Right = _width, Bottom = _height };
-            // ID3D11VideoContext::VideoProcessorSetStreamSourceRect (slot 30) / DestRect (slot 31)，返回 void
-            ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, int, IntPtr, void>)(*(IntPtr**)_videoContext)[30])(
-                _videoContext, _vpProcessor, 0, 1, (IntPtr)(&srcRect));
-            ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, int, IntPtr, void>)(*(IntPtr**)_videoContext)[31])(
-                _videoContext, _vpProcessor, 0, 1, (IntPtr)(&dstRect));
 
             var stream = new D3D11_VIDEO_PROCESSOR_STREAM
             {
@@ -613,9 +632,7 @@ public sealed unsafe class MediaFoundationH264Encoder : IDisposable
                 _logger?.LogDebug("VideoProcessorBlt 失败 (0x{Hr:X8})", hr);
                 return false;
             }
-            ReleaseCom(ref _vpOutputTex);
             _vpOutputTex = outputTex;
-            outputTex = IntPtr.Zero;
             return true;
         }
         catch (Exception ex)
@@ -626,14 +643,18 @@ public sealed unsafe class MediaFoundationH264Encoder : IDisposable
         finally
         {
             ReleaseCom(ref inputView);
-            ReleaseCom(ref outputView);
-            ReleaseCom(ref outputTex);
         }
     }
 
     private void ReleaseGpuScaler()
     {
-        ReleaseCom(ref _vpOutputTex);
+        _vpOutputTex = IntPtr.Zero;
+        _vpOutputPoolIndex = 0;
+        for (int i = 0; i < VpOutputPoolSize; i++)
+        {
+            ReleaseCom(ref _vpOutputPoolView[i]);
+            ReleaseCom(ref _vpOutputPoolTex[i]);
+        }
         ReleaseCom(ref _vpProcessor);
         ReleaseCom(ref _vpEnumerator);
         ReleaseCom(ref _videoContext);
@@ -714,7 +735,12 @@ public sealed unsafe class MediaFoundationH264Encoder : IDisposable
         if (wantInput && _asyncNeedInputCredits > 0) return;
         if (wantOutput && _asyncHaveOutputCredits > 0) return;
 
-        var deadline = System.Diagnostics.Stopwatch.GetTimestamp() + (long)(System.Diagnostics.Stopwatch.Frequency * (maxWaitMs / 1000.0));
+        var startTs = System.Diagnostics.Stopwatch.GetTimestamp();
+        var freq = System.Diagnostics.Stopwatch.Frequency;
+        var deadline = startTs + (long)(freq * (maxWaitMs / 1000.0));
+        // 短等待阶段（~200µs）用轻量自旋维持亚毫秒级延迟；超过后退让 1ms（已启用 timeBeginPeriod(1)），
+        // 避免长达 6ms 的 Thread.Yield() 死循环空烧 36%~86% 单核 CPU。
+        var spinDeadline = startTs + (long)(freq * 0.0002);
         while (true)
         {
             // IMFMediaEventGenerator::GetEvent (vtable slot 3)
@@ -722,10 +748,13 @@ public sealed unsafe class MediaFoundationH264Encoder : IDisposable
             LastEventHr = hr;
             if (hr == MfENoEventsAvailable)
             {
-                if (maxWaitMs > 0 && System.Diagnostics.Stopwatch.GetTimestamp() < deadline)
+                var nowTs = System.Diagnostics.Stopwatch.GetTimestamp();
+                if (maxWaitMs > 0 && nowTs < deadline)
                 {
-                    if (yieldOnly) Thread.Yield();
-                    else Thread.Sleep(1);
+                    if (yieldOnly && nowTs < spinDeadline)
+                        Thread.SpinWait(64);
+                    else
+                        Thread.Sleep(1);
                     continue;
                 }
                 break;
@@ -782,122 +811,149 @@ public sealed unsafe class MediaFoundationH264Encoder : IDisposable
 
     private EncodedVideoFrame? DrainOutputSample()
     {
-        IntPtr outSample = IntPtr.Zero;
-        IntPtr outBuf = IntPtr.Zero;
-        try
+        if (!_outStreamInfoCached)
         {
             // IMFTransform::GetOutputStreamInfo (vtable slot 7)
             MFT_OUTPUT_STREAM_INFO streamInfo = default;
             ((delegate* unmanaged[Stdcall]<IntPtr, uint, out MFT_OUTPUT_STREAM_INFO, int>)(*(IntPtr**)_mft)[7])(_mft, 0, out streamInfo);
-            var mftProvidesSamples = (streamInfo.Flags & 0x100) != 0 || (streamInfo.Flags & 0x200) != 0;
+            _mftProvidesSamples = (streamInfo.Flags & 0x100) != 0 || (streamInfo.Flags & 0x200) != 0;
+            _cachedOutAllocSize = Math.Max((uint)_outputBufferBytes, streamInfo.Size);
+            _outStreamInfoCached = true;
+        }
 
-            if (!mftProvidesSamples)
+        var mftProvidesSamples = _mftProvidesSamples;
+        IntPtr outSample = IntPtr.Zero;
+        if (!mftProvidesSamples)
+        {
+            if (_reusableOutSample == IntPtr.Zero || _reusableOutBuf == IntPtr.Zero)
             {
-                var allocSize = Math.Max((uint)_outputBufferBytes, streamInfo.Size);
-                CheckHr(MFCreateSample(out outSample), "MFCreateSample(out)");
-                CheckHr(MFCreateMemoryBuffer(allocSize, out outBuf), "MFCreateMemoryBuffer(out)");
-                CheckHr(((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)(*(IntPtr**)outSample)[42])(outSample, outBuf), "AddBuffer(out)");
+                ReleaseCom(ref _reusableOutBuf);
+                ReleaseCom(ref _reusableOutSample);
+                CheckHr(MFCreateSample(out _reusableOutSample), "MFCreateSample(out)");
+                CheckHr(MFCreateMemoryBuffer(_cachedOutAllocSize, out _reusableOutBuf), "MFCreateMemoryBuffer(out)");
+                CheckHr(((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)(*(IntPtr**)_reusableOutSample)[42])(_reusableOutSample, _reusableOutBuf), "AddBuffer(out)");
+            }
+            else
+            {
+                // IMFMediaBuffer::SetCurrentLength(0) (vtable slot 6)
+                ((delegate* unmanaged[Stdcall]<IntPtr, uint, int>)(*(IntPtr**)_reusableOutBuf)[6])(_reusableOutBuf, 0);
+            }
+            outSample = _reusableOutSample;
+        }
+
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            var outData = new MFT_OUTPUT_DATA_BUFFER
+            {
+                StreamId = 0,
+                Sample = outSample,
+                Status = 0,
+                Events = IntPtr.Zero,
+            };
+
+            // IMFTransform::ProcessOutput (vtable slot 25)
+            int hr = ((delegate* unmanaged[Stdcall]<IntPtr, uint, uint, ref MFT_OUTPUT_DATA_BUFFER, out uint, int>)(*(IntPtr**)_mft)[25])(
+                _mft, 0, 1, ref outData, out _);
+            LastProcessOutputHr = hr;
+
+            if (outData.Events != IntPtr.Zero)
+            {
+                var ev = outData.Events;
+                ReleaseCom(ref ev);
             }
 
-            for (int attempt = 0; attempt < 2; attempt++)
+            if (hr == MfEMftStreamChange && attempt == 0)
             {
-                var outData = new MFT_OUTPUT_DATA_BUFFER
+                // 编码器首次产出时刷新协商后的输出媒体类型（含 SPS/PPS）与输出缓冲信息再重取样本。
+                _outStreamInfoCached = false;
+                ReleaseCom(ref _reusableOutBuf);
+                ReleaseCom(ref _reusableOutSample);
+                IntPtr newOutType = IntPtr.Zero;
+                // IMFTransform::GetOutputAvailableType (vtable slot 14)
+                if (((delegate* unmanaged[Stdcall]<IntPtr, uint, uint, out IntPtr, int>)(*(IntPtr**)_mft)[14])(_mft, 0, 0, out newOutType) >= 0 && newOutType != IntPtr.Zero)
                 {
-                    StreamId = 0,
-                    Sample = outSample,
-                    Status = 0,
-                    Events = IntPtr.Zero,
-                };
-
-                // IMFTransform::ProcessOutput (vtable slot 25)
-                int hr = ((delegate* unmanaged[Stdcall]<IntPtr, uint, uint, ref MFT_OUTPUT_DATA_BUFFER, out uint, int>)(*(IntPtr**)_mft)[25])(
-                    _mft, 0, 1, ref outData, out _);
-                LastProcessOutputHr = hr;
-
-                if (outData.Events != IntPtr.Zero)
-                {
-                    var ev = outData.Events;
-                    ReleaseCom(ref ev);
-                }
-
-                if (hr == MfEMftStreamChange && attempt == 0)
-                {
-                    // 编码器首次产出时刷新协商后的输出媒体类型（含 SPS/PPS）再重取样本。
-                    IntPtr newOutType = IntPtr.Zero;
-                    // IMFTransform::GetOutputAvailableType (vtable slot 14)
-                    if (((delegate* unmanaged[Stdcall]<IntPtr, uint, uint, out IntPtr, int>)(*(IntPtr**)_mft)[14])(_mft, 0, 0, out newOutType) >= 0 && newOutType != IntPtr.Zero)
+                    ((delegate* unmanaged[Stdcall]<IntPtr, uint, IntPtr, uint, int>)(*(IntPtr**)_mft)[16])(_mft, 0, newOutType, 0);
+                    ReleaseCom(ref newOutType);
+                    MFT_OUTPUT_STREAM_INFO refreshed = default;
+                    ((delegate* unmanaged[Stdcall]<IntPtr, uint, out MFT_OUTPUT_STREAM_INFO, int>)(*(IntPtr**)_mft)[7])(_mft, 0, out refreshed);
+                    _mftProvidesSamples = (refreshed.Flags & 0x100) != 0 || (refreshed.Flags & 0x200) != 0;
+                    _cachedOutAllocSize = Math.Max((uint)_outputBufferBytes, refreshed.Size);
+                    _outStreamInfoCached = true;
+                    mftProvidesSamples = _mftProvidesSamples;
+                    if (!mftProvidesSamples)
                     {
-                        ((delegate* unmanaged[Stdcall]<IntPtr, uint, IntPtr, uint, int>)(*(IntPtr**)_mft)[16])(_mft, 0, newOutType, 0);
-                        ReleaseCom(ref newOutType);
-                        continue;
+                        CheckHr(MFCreateSample(out _reusableOutSample), "MFCreateSample(out)");
+                        CheckHr(MFCreateMemoryBuffer(_cachedOutAllocSize, out _reusableOutBuf), "MFCreateMemoryBuffer(out)");
+                        CheckHr(((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)(*(IntPtr**)_reusableOutSample)[42])(_reusableOutSample, _reusableOutBuf), "AddBuffer(out)");
+                        outSample = _reusableOutSample;
                     }
-                    return null;
-                }
-
-                if (hr == MfEMftNeedMoreInput || hr < 0 || outData.Sample == IntPtr.Zero)
-                {
-                    if (mftProvidesSamples && outData.Sample != IntPtr.Zero)
+                    else
                     {
-                        var s = outData.Sample;
-                        ReleaseCom(ref s);
+                        outSample = IntPtr.Zero;
                     }
-                    return null;
+                    continue;
                 }
+                return null;
+            }
 
-                var producedSample = outData.Sample;
+            if (hr == MfEMftNeedMoreInput || hr < 0 || outData.Sample == IntPtr.Zero)
+            {
+                if (mftProvidesSamples && outData.Sample != IntPtr.Zero)
+                {
+                    var s = outData.Sample;
+                    ReleaseCom(ref s);
+                }
+                return null;
+            }
+
+            var producedSample = outData.Sample;
+            try
+            {
+                // IMFSample::ConvertToContiguousBuffer (vtable slot 41)
+                IntPtr contig = IntPtr.Zero;
+                hr = ((delegate* unmanaged[Stdcall]<IntPtr, out IntPtr, int>)(*(IntPtr**)producedSample)[41])(producedSample, out contig);
+                if (hr < 0 || contig == IntPtr.Zero) return null;
+
                 try
                 {
-                    // IMFSample::ConvertToContiguousBuffer (vtable slot 41)
-                    IntPtr contig = IntPtr.Zero;
-                    hr = ((delegate* unmanaged[Stdcall]<IntPtr, out IntPtr, int>)(*(IntPtr**)producedSample)[41])(producedSample, out contig);
-                    if (hr < 0 || contig == IntPtr.Zero) return null;
-
+                    CheckHr(((delegate* unmanaged[Stdcall]<IntPtr, out IntPtr, out uint, out uint, int>)(*(IntPtr**)contig)[3])(
+                        contig, out var dataPtr, out _, out var curLen), "Lock(out)");
                     try
                     {
-                        CheckHr(((delegate* unmanaged[Stdcall]<IntPtr, out IntPtr, out uint, out uint, int>)(*(IntPtr**)contig)[3])(
-                            contig, out var dataPtr, out _, out var curLen), "Lock(out)");
-                        try
-                        {
-                            if (curLen == 0) return null;
-                            var bytes = new byte[curLen];
-                            Marshal.Copy(dataPtr, bytes, 0, (int)curLen);
+                        if (curLen == 0) return null;
+                        var bytes = new byte[curLen];
+                        Marshal.Copy(dataPtr, bytes, 0, (int)curLen);
 
-                            var cleanGuid = MfSampleExtensionCleanPoint;
-                            uint cleanPoint = 0;
-                            // IMFAttributes::GetUINT32 (vtable slot 7)
-                            int cpHr = ((delegate* unmanaged[Stdcall]<IntPtr, ref Guid, out uint, int>)(*(IntPtr**)producedSample)[7])(
-                                producedSample, ref cleanGuid, out cleanPoint);
-                            var isKey = (cpHr >= 0 && cleanPoint != 0)
-                                        || (IsHevc ? ContainsHevcIdr(bytes) : ContainsH264Idr(bytes));
-                            var capMs = _inFlightCaptureMs.Count > 0 ? _inFlightCaptureMs.Dequeue() : Math.Max(0, _lastSampleTime100Ns / 10_000);
-                            return new EncodedVideoFrame(bytes, isKey, capMs);
-                        }
-                        finally
-                        {
-                            ((delegate* unmanaged[Stdcall]<IntPtr, int>)(*(IntPtr**)contig)[4])(contig);
-                        }
+                        var cleanGuid = MfSampleExtensionCleanPoint;
+                        uint cleanPoint = 0;
+                        // IMFAttributes::GetUINT32 (vtable slot 7)
+                        int cpHr = ((delegate* unmanaged[Stdcall]<IntPtr, ref Guid, out uint, int>)(*(IntPtr**)producedSample)[7])(
+                            producedSample, ref cleanGuid, out cleanPoint);
+                        var isKey = (cpHr >= 0 && cleanPoint != 0)
+                                    || (IsHevc ? ContainsHevcIdr(bytes) : ContainsH264Idr(bytes));
+                        var capMs = _inFlightCaptureMs.Count > 0 ? _inFlightCaptureMs.Dequeue() : Math.Max(0, _lastSampleTime100Ns / 10_000);
+                        return new EncodedVideoFrame(bytes, isKey, capMs);
                     }
                     finally
                     {
-                        ReleaseCom(ref contig);
+                        ((delegate* unmanaged[Stdcall]<IntPtr, int>)(*(IntPtr**)contig)[4])(contig);
                     }
                 }
                 finally
                 {
-                    if (mftProvidesSamples)
-                    {
-                        ReleaseCom(ref producedSample);
-                    }
+                    ReleaseCom(ref contig);
                 }
             }
+            finally
+            {
+                if (mftProvidesSamples)
+                {
+                    ReleaseCom(ref producedSample);
+                }
+            }
+        }
 
-            return null;
-        }
-        finally
-        {
-            ReleaseCom(ref outBuf);
-            ReleaseCom(ref outSample);
-        }
+        return null;
     }
 
     private void InitializeMft(int bitrateKbps, bool preferHevc)
@@ -1283,6 +1339,24 @@ public sealed unsafe class MediaFoundationH264Encoder : IDisposable
         byte* dstNv12, int dstW, int dstH)
         => ConvertBgraToNv12Core(src, srcW, srcH, srcStride, dstNv12, dstW, dstH);
 
+    private sealed record CachedBilinearCols(int SrcW, int DstW, (int LeftOff, int RightOff, int Weight)[] Columns);
+    private static volatile CachedBilinearCols? s_cachedCols;
+
+    private static (int LeftOff, int RightOff, int Weight)[] GetCachedBilinearColumns(int srcW, int dstW)
+    {
+        var cached = s_cachedCols;
+        if (cached is not null && cached.SrcW == srcW && cached.DstW == dstW)
+            return cached.Columns;
+        var cols = new (int LeftOff, int RightOff, int Weight)[dstW];
+        for (var x = 0; x < dstW; x++)
+        {
+            var (l, r, w) = BilinearAxis(x, srcW, dstW);
+            cols[x] = (l << 2, r << 2, w);
+        }
+        s_cachedCols = new CachedBilinearCols(srcW, dstW, cols);
+        return cols;
+    }
+
     private static void ConvertBgraToNv12Core(
         byte[] src, int srcW, int srcH, int srcStride,
         byte* dstNv12, int dstW, int dstH)
@@ -1290,10 +1364,8 @@ public sealed unsafe class MediaFoundationH264Encoder : IDisposable
         var sameSize = srcW == dstW && srcH == dstH;
         var yPlaneBytes = dstW * dstH;
         var rowPairs = dstH >> 1;
-        // 同一列的采样位置对所有行相同。原尺寸零分配，缩放时按列计算一次。
-        var columns = sameSize ? Array.Empty<(int, int, int)>() : new (int, int, int)[dstW];
-        for (var x = 0; x < columns.Length; x++)
-            columns[x] = BilinearAxis(x, srcW, dstW);
+        // 缓存双线性列映射表（并预乘 4 字节步长），消除每帧 30KB 分配与重复浮点计算。
+        var columns = sameSize ? [] : GetCachedBilinearColumns(srcW, dstW);
 
         Parallel.For(0, rowPairs, pair =>
         {
@@ -1302,16 +1374,14 @@ public sealed unsafe class MediaFoundationH264Encoder : IDisposable
                 var pDst = dstNv12;
                 var y0 = pair << 1;
                 var y1 = y0 + 1;
-                var sy0 = sameSize ? y0 : (y0 * srcH) / dstH;
-                var sy1 = sameSize ? y1 : (y1 * srcH) / dstH;
-                var srcRow0 = pSrc + (long)sy0 * srcStride;
-                var srcRow1 = pSrc + (long)sy1 * srcStride;
                 var yRow0 = pDst + (long)y0 * dstW;
                 var yRow1 = pDst + (long)y1 * dstW;
                 var uvRow = pDst + yPlaneBytes + (long)pair * dstW;
 
                 if (sameSize)
                 {
+                    var srcRow0 = pSrc + (long)y0 * srcStride;
+                    var srcRow1 = pSrc + (long)y1 * srcStride;
                     for (int x = 0; x < dstW; x += 2)
                     {
                         var p0 = srcRow0 + (x << 2);
@@ -1376,10 +1446,10 @@ public sealed unsafe class MediaFoundationH264Encoder : IDisposable
     private static long PackBgr(byte* p) => p[0] | ((long)p[1] << 21) | ((long)p[2] << 42);
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    private static void SampleBgraBilinear(byte* top, byte* bottom, int x0, int x1, int fx, int fy, out int r, out int g, out int b)
+    private static void SampleBgraBilinear(byte* top, byte* bottom, int x0ByteOff, int x1ByteOff, int fx, int fy, out int r, out int g, out int b)
     {
-        var a = PackBgr(top + x0 * 4) * (64 - fx) + PackBgr(top + x1 * 4) * fx;
-        var c = PackBgr(bottom + x0 * 4) * (64 - fx) + PackBgr(bottom + x1 * 4) * fx;
+        var a = PackBgr(top + x0ByteOff) * (64 - fx) + PackBgr(top + x1ByteOff) * fx;
+        var c = PackBgr(bottom + x0ByteOff) * (64 - fx) + PackBgr(bottom + x1ByteOff) * fx;
         var rgb = a * (64 - fy) + c * fy + ((1L << 11) | (1L << 32) | (1L << 53));
         b = (int)(rgb >> 12) & 255;
         g = (int)(rgb >> 33) & 255;
@@ -1575,6 +1645,8 @@ public sealed unsafe class MediaFoundationH264Encoder : IDisposable
             }
         }
         // 严格逆序释放：先停并释放 MFT/事件源/CodecAPI，最后再释放共享 D3D11 缩放纹理与设备管理器。
+        ReleaseCom(ref _reusableOutBuf);
+        ReleaseCom(ref _reusableOutSample);
         ReleaseCom(ref _eventGen);
         ReleaseCom(ref _codecApi);
         ReleaseCom(ref _mft);

@@ -31,6 +31,7 @@ public sealed class RdpSession : RemoteSessionBase
     /// <summary>远端光标形状变化（在 FreeRDP 线程上触发，处理方需自行封送 UI 线程）。</summary>
     public event Action<RdpCursor>? CursorChanged;
 
+    private readonly ReaderWriterLockSlim _handleLock = new();
     private nint _handle;
     private ResolvedCredential? _credential;
     private ISessionRoute? _route;
@@ -48,15 +49,20 @@ public sealed class RdpSession : RemoteSessionBase
     /// <summary>连接后视图尺寸或缩放变化时调用（FreeRDP DynamicResolutionUpdate）。</summary>
     public void Resize(int width, int height, int scalePercent = 0)
     {
-        if (_handle != nint.Zero && width > 0 && height > 0)
+        if (width <= 0 || height <= 0) return;
+        _handleLock.EnterReadLock();
+        try
         {
+            var h = _handle;
+            if (h == nint.Zero) return;
             if (scalePercent >= 100)
             {
                 PreferredScalePercent = scalePercent;
-                NativeRdp.rf_rdp_set_scale(_handle, scalePercent);
+                NativeRdp.rf_rdp_set_scale(h, scalePercent);
             }
-            NativeRdp.rf_rdp_resize(_handle, width, height);
+            NativeRdp.rf_rdp_resize(h, width, height);
         }
+        finally { _handleLock.ExitReadLock(); }
     }
 
     public RdpSession(SessionRequest request, ILoggerFactory loggerFactory, IHostKeyRepository hostKeys)
@@ -152,19 +158,13 @@ public sealed class RdpSession : RemoteSessionBase
             // （FreeRDP 自带 TCP/NLA 超时，正常都会先回调；此处仅防线程卡死）。
             using var reg = cancellationToken.Register(() =>
             {
-                if (_handle != nint.Zero)
-                {
-                    NativeRdp.rf_rdp_disconnect(_handle);
-                }
+                DisconnectNativeHandleSafe();
                 _connectGate?.TrySetResult(false);
             });
             var completed = await Task.WhenAny(_connectGate.Task, Task.Delay(TimeSpan.FromSeconds(45))).ConfigureAwait(false);
             if (completed != _connectGate.Task)
             {
-                if (_handle != nint.Zero)
-                {
-                    NativeRdp.rf_rdp_disconnect(_handle);
-                }
+                DisconnectNativeHandleSafe();
                 _connectGate.TrySetResult(false);
             }
 
@@ -238,9 +238,28 @@ public sealed class RdpSession : RemoteSessionBase
         return (user, dom);
     }
 
+    private void DisconnectNativeHandleSafe()
+    {
+        _handleLock.EnterReadLock();
+        try
+        {
+            var h = _handle;
+            if (h != nint.Zero)
+                NativeRdp.rf_rdp_disconnect(h);
+        }
+        finally { _handleLock.ExitReadLock(); }
+    }
+
     protected override async ValueTask PerformTeardownAsync()
     {
-        var h = Interlocked.Exchange(ref _handle, nint.Zero);
+        nint h;
+        _handleLock.EnterWriteLock();
+        try
+        {
+            h = _handle;
+            _handle = nint.Zero;
+        }
+        finally { _handleLock.ExitWriteLock(); }
         if (h != nint.Zero)
         {
             try
@@ -276,23 +295,31 @@ public sealed class RdpSession : RemoteSessionBase
     /// <paramref name="middleDown"/> 为当前按下状态，本方法据变化发 DOWN / release。</summary>
     public void SendPointer(int x, int y, bool leftDown, bool rightDown, bool middleDown)
     {
-        if (_handle == nint.Zero || Profile.Rdp is null)
+        if (Profile.Rdp is null)
         {
             return;
         }
 
-        _lastX = x;
-        _lastY = y;
+        _handleLock.EnterReadLock();
+        try
+        {
+            var h = _handle;
+            if (h == nint.Zero) return;
 
-        // 移动
-        NativeRdp.rf_rdp_send_pointer(_handle, x, y, NativeRdp.PtrFlagsMove);
+            _lastX = x;
+            _lastY = y;
 
-        SendButton(NativeRdp.PtrFlagsButton1, leftDown, x, y);
-        SendButton(NativeRdp.PtrFlagsButton2, rightDown, x, y);
-        SendButton(NativeRdp.PtrFlagsButton3, middleDown, x, y);
+            // 移动
+            NativeRdp.rf_rdp_send_pointer(h, x, y, NativeRdp.PtrFlagsMove);
+
+            SendButton(h, NativeRdp.PtrFlagsButton1, leftDown, x, y);
+            SendButton(h, NativeRdp.PtrFlagsButton2, rightDown, x, y);
+            SendButton(h, NativeRdp.PtrFlagsButton3, middleDown, x, y);
+        }
+        finally { _handleLock.ExitReadLock(); }
     }
 
-    private void SendButton(int buttonFlag, bool down, int x, int y)
+    private void SendButton(nint h, int buttonFlag, bool down, int x, int y)
     {
         var was = (_buttons & buttonFlag) != 0;
         if (was == down)
@@ -310,32 +337,44 @@ public sealed class RdpSession : RemoteSessionBase
         }
 
         var flags = buttonFlag | (down ? NativeRdp.PtrFlagsDown : 0);
-        NativeRdp.rf_rdp_send_pointer(_handle, x, y, flags);
+        NativeRdp.rf_rdp_send_pointer(h, x, y, flags);
     }
 
     public void SendWheel(int delta)
     {
-        if (_handle != nint.Zero)
+        _handleLock.EnterReadLock();
+        try
         {
-            NativeRdp.rf_rdp_send_wheel(_handle, _lastX, _lastY, delta);
+            var h = _handle;
+            if (h != nint.Zero)
+                NativeRdp.rf_rdp_send_wheel(h, _lastX, _lastY, delta);
         }
+        finally { _handleLock.ExitReadLock(); }
     }
 
     /// <summary>RDP scancode（PC set 1）。<paramref name="extended"/> 对应 0xE0 前缀键。</summary>
     public void SendKey(int scancode, bool down, bool extended)
     {
-        if (_handle != nint.Zero)
+        _handleLock.EnterReadLock();
+        try
         {
-            NativeRdp.rf_rdp_send_key(_handle, scancode, down ? 1 : 0, extended ? 1 : 0);
+            var h = _handle;
+            if (h != nint.Zero)
+                NativeRdp.rf_rdp_send_key(h, scancode, down ? 1 : 0, extended ? 1 : 0);
         }
+        finally { _handleLock.ExitReadLock(); }
     }
 
     public void SendUnicode(char c, bool down)
     {
-        if (_handle != nint.Zero)
+        _handleLock.EnterReadLock();
+        try
         {
-            NativeRdp.rf_rdp_send_unicode(_handle, c, down ? 1 : 0);
+            var h = _handle;
+            if (h != nint.Zero)
+                NativeRdp.rf_rdp_send_unicode(h, c, down ? 1 : 0);
         }
+        finally { _handleLock.ExitReadLock(); }
     }
 
     // ── C 回调 ──────────────────────────────────────────────────

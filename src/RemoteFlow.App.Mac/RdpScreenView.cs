@@ -127,6 +127,7 @@ public sealed class RdpScreenView : NSView
         _resizeTimer = null;
         _verifyTimer?.Invalidate();
         _verifyTimer = null;
+        _statusOverlay.HideOverlay();
         foreach (var t in _winObservers)
         {
             NSNotificationCenter.DefaultCenter.RemoveObserver(t);
@@ -151,13 +152,24 @@ public sealed class RdpScreenView : NSView
     public override void ViewDidMoveToSuperview()
     {
         base.ViewDidMoveToSuperview();
-        ScheduleResize();
+        if (Superview is not null && Window is not null)
+            ScheduleResize();
     }
 
     public override void ViewDidMoveToWindow()
     {
         base.ViewDidMoveToWindow();
-        Window?.MakeFirstResponder(this);
+        if (Window is null)
+        {
+            _resizeTimer?.Invalidate();
+            _resizeTimer = null;
+            _verifyTimer?.Invalidate();
+            _verifyTimer = null;
+        }
+        else
+        {
+            Window.MakeFirstResponder(this);
+        }
         HookWindowNotifications();
         SyncPumpPaused();
     }
@@ -212,10 +224,14 @@ public sealed class RdpScreenView : NSView
     /// GravityResizeAspect 就会在上下（或左右）留黑边 —— 三栏模式下尤其明显。
     /// 拖窗口会连续触发 Layout，这里做 0.35s 去抖，避免刷屏式重协商。
     /// </summary>
+    private bool CanDynamicResize() =>
+        !_detached && Window is not null
+        && _session.Profile.Rdp is { } rdp
+        && rdp.DisplayMode != RemoteFlow.Core.Models.RdpDisplayMode.FixedResolution;
+
     private void ScheduleResize()
     {
-        if (_detached || _session.Profile.Rdp is not { } rdp
-            || rdp.DisplayMode == RemoteFlow.Core.Models.RdpDisplayMode.FixedResolution)
+        if (!CanDynamicResize())
         {
             return;
         }
@@ -265,15 +281,17 @@ public sealed class RdpScreenView : NSView
 
     private void ApplyResize()
     {
-        if (_detached || _session.State != ConnectionState.Connected)
+        if (!CanDynamicResize() || _session.State != ConnectionState.Connected)
         {
             return;
         }
 
         // 按背板像素请求，Retina 下画面才是清晰的 1:1；再给个上限别让桌面大得离谱。
-        var scale = Window?.BackingScaleFactor ?? 1;
-        var w = (int)Math.Round(Bounds.Width * scale);
-        var h = (int)Math.Round(Bounds.Height * scale);
+        var scale = Window!.BackingScaleFactor;
+        var physW = (int)Math.Round(Bounds.Width * scale);
+        var physH = (int)Math.Round(Bounds.Height * scale);
+        var w = physW;
+        var h = physH;
         const int maxW = 2560;
         if (w > maxW)
         {
@@ -281,14 +299,12 @@ public sealed class RdpScreenView : NSView
             w = maxW;
         }
 
-        // FreeRDP 要求偶数宽高。
-        w -= w % 2;
-        h -= h % 2;
         // 与 native 侧的 4 对齐保持一致，避免"请求 782、实到 780"被误判成没生效而反复重试。
         w -= w % 4;
         h -= h % 4;
+        // 传入真实物理画布尺寸（physW/physH）而非截断后的 w/h，避免 16" MBP 等超 2560px 屏幕过度放大缩放。
         var optScale = RemoteFlow.Core.MacStream.MacStreamProtocol.ResolveOptimalDisplayScalePercent(
-            w, h, w, h, (double)scale);
+            w, h, physW, physH, (double)scale);
         if (w < 640 || h < 480 || (w == _lastReqW && h == _lastReqH && optScale == _lastReqScale))
         {
             return;
@@ -335,6 +351,7 @@ public sealed class RdpScreenView : NSView
     {
         NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
         {
+            if (_detached) return;
             if (e.NewState == ConnectionState.Connected)
             {
                 // 连上瞬间视图可能刚因 Tab 条出现而变高变窄，立刻按当前尺寸校一次。

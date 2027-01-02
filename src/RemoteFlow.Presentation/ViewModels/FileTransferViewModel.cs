@@ -892,6 +892,7 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
             OnTransferFinished(item);
         };
         Transfers.Add(item);
+        item.RaiseFinishedIfNeeded();
         OnPropertyChanged(nameof(HasActiveTransfers));
         RefreshQueueSummary();
     }

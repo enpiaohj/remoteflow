@@ -124,11 +124,13 @@ public static class WinStreamWireCodec
         if (cursorHiddenHint) flags |= VideoFlagCursorHidden;
 
         var packets = new List<byte[]>(dataCount + parityCount);
-        byte[][]? xorBufs = null;
+        byte[][]? parityPkts = null;
         if (parityCount > 0)
         {
-            xorBufs = new byte[parityCount][];
-            for (int g = 0; g < parityCount; g++) xorBufs[g] = new byte[MaxVideoChunkPayload];
+            // 直接分配最终校验片缓冲并在载荷区就地异或，消除额外 xorBufs 分配与全量拷贝。
+            parityPkts = new byte[parityCount][];
+            for (int g = 0; g < parityCount; g++)
+                parityPkts[g] = new byte[VideoHeaderSize + 2 + MaxVideoChunkPayload];
         }
         ushort lastLen = 0;
 
@@ -144,24 +146,23 @@ public static class WinStreamWireCodec
             slice.CopyTo(pkt.AsSpan(VideoHeaderSize));
             packets.Add(pkt);
 
-            if (xorBufs is not null)
+            if (parityPkts is not null)
             {
-                XorInto(xorBufs[i % parityCount], slice);
+                XorInto(parityPkts[i % parityCount].AsSpan(VideoHeaderSize + 2), slice);
             }
         }
 
-        if (xorBufs is not null)
+        if (parityPkts is not null)
         {
             // 校验片负载格式：[2B 本组内「全帧末片」真实长度（不含末片则为满片长度）][MaxVideoChunkPayload 字节 XOR 校验]
             var lastGroup = (dataCount - 1) % parityCount;
             for (int g = 0; g < parityCount; g++)
             {
-                var parityPkt = new byte[VideoHeaderSize + 2 + MaxVideoChunkPayload];
+                var parityPkt = parityPkts[g];
                 WriteVideoHeader(parityPkt, frameId, (ushort)(dataCount + g), (ushort)dataCount, (byte)parityCount, flags, timestampMs);
                 BinaryPrimitives.WriteUInt16BigEndian(
                     parityPkt.AsSpan(VideoHeaderSize, 2),
                     g == lastGroup ? lastLen : (ushort)MaxVideoChunkPayload);
-                xorBufs[g].CopyTo(parityPkt.AsSpan(VideoHeaderSize + 2));
                 packets.Add(parityPkt);
             }
         }
@@ -169,12 +170,30 @@ public static class WinStreamWireCodec
         return packets;
     }
 
-    private static void XorInto(byte[] dst, ReadOnlySpan<byte> src)
+    public static void XorInto(Span<byte> dst, ReadOnlySpan<byte> src)
     {
         int b = 0;
-        int len = src.Length;
-        ref byte dstRef = ref MemoryMarshal.GetArrayDataReference(dst);
+        int len = Math.Min(dst.Length, src.Length);
+        ref byte dstRef = ref MemoryMarshal.GetReference(dst);
         ref byte srcRef = ref MemoryMarshal.GetReference(src);
+        if (System.Runtime.Intrinsics.Vector256.IsHardwareAccelerated)
+        {
+            for (; b + 32 <= len; b += 32)
+            {
+                var d = System.Runtime.Intrinsics.Vector256.LoadUnsafe(ref dstRef, (nuint)b);
+                var s = System.Runtime.Intrinsics.Vector256.LoadUnsafe(ref srcRef, (nuint)b);
+                System.Runtime.Intrinsics.Vector256.StoreUnsafe(d ^ s, ref dstRef, (nuint)b);
+            }
+        }
+        else if (System.Runtime.Intrinsics.Vector128.IsHardwareAccelerated)
+        {
+            for (; b + 16 <= len; b += 16)
+            {
+                var d = System.Runtime.Intrinsics.Vector128.LoadUnsafe(ref dstRef, (nuint)b);
+                var s = System.Runtime.Intrinsics.Vector128.LoadUnsafe(ref srcRef, (nuint)b);
+                System.Runtime.Intrinsics.Vector128.StoreUnsafe(d ^ s, ref dstRef, (nuint)b);
+            }
+        }
         for (; b + 8 <= len; b += 8)
         {
             var d = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref dstRef, b));
@@ -183,7 +202,7 @@ public static class WinStreamWireCodec
         }
         for (; b < len; b++)
         {
-            dst[b] ^= src[b];
+            Unsafe.Add(ref dstRef, b) ^= Unsafe.Add(ref srcRef, b);
         }
     }
 
@@ -225,6 +244,7 @@ public static class WinStreamWireCodec
         }
 
         private readonly Dictionary<uint, FrameBucket> _buckets = new();
+        private readonly List<uint> _evictScratch = new(8);
         private uint _highestCompletedFrameId;
         private bool _hasCompleted;
         private long _winExpectedChunks;
@@ -366,9 +386,7 @@ public static class WinStreamWireCodec
                     {
                         if (i == missingIdx) continue;
                         var chunk = bucket.DataChunks[i]!;
-                        var lim = Math.Min(recoveredLen, chunk.Length);
-                        for (int b = 0; b < lim; b++)
-                            recovered[b] ^= chunk[b];
+                        XorInto(recovered, chunk);
                     }
 
                     bucket.DataChunks[missingIdx] = recovered;
@@ -440,8 +458,17 @@ public static class WinStreamWireCodec
             // 交付新帧后不会再交付旧帧；这里统一统计整帧丢失和残片淘汰，避免重复和乱序误报。
             if (_hasCompleted)
                 LostFrameCount += unchecked(bucket.FrameId - _highestCompletedFrameId) - 1;
-            foreach (var oldId in _buckets.Keys.Where(id => IsNewerFrame(bucket.FrameId, id)).ToArray())
-                _buckets.Remove(oldId);
+            if (_buckets.Count > 0)
+            {
+                _evictScratch.Clear();
+                foreach (var id in _buckets.Keys)
+                {
+                    if (IsNewerFrame(bucket.FrameId, id))
+                        _evictScratch.Add(id);
+                }
+                for (int i = 0; i < _evictScratch.Count; i++)
+                    _buckets.Remove(_evictScratch[i]);
+            }
 
             _highestCompletedFrameId = bucket.FrameId;
             _hasCompleted = true;

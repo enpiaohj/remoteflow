@@ -74,6 +74,9 @@ public partial class App : System.Windows.Application
     /// <summary>进入退出流程的标记：此后界面异常处理器不再尝试弹窗。</summary>
     private bool _isShuttingDown;
 
+    /// <summary>进程退出取消源：确保启动后派发的后台初始化链在应用快速退出时及时中止。</summary>
+    private readonly CancellationTokenSource _shutdownCts = new();
+
     /// <summary>
     /// 供 XAML 创建的视图按需解析依赖。
     /// 视图由 WPF 实例化、无法构造注入，这是 WPF 下的惯用折中。
@@ -167,14 +170,29 @@ public partial class App : System.Windows.Application
             var window = ShowMainWindow(startHidden);
             if (!isolated)
             {
-                try { _services.GetRequiredService<UserProxyEnvironment>().RecoverStale(); }
-                catch (Exception ex)
+                var proxyEnv = _services.GetRequiredService<UserProxyEnvironment>();
+                var shutdownToken = _shutdownCts.Token;
+                _ = Task.Run(() =>
                 {
-                    // 环境变量原值可能含代理认证信息，不记录内容，不影响工作台的其他功能。
-                    _logger.LogWarning("未能恢复上次遗留的命令行代理设置：{ErrorType}", ex.GetType().Name);
-                    if (!startHidden) MessageDialog.ShowMessage(MainWindow, "命令行代理未恢复",
-                        "上次的命令行代理设置未能恢复。请检查 Windows 用户环境变量；不要删除原有代理配置。", DialogKind.Warning);
-                }
+                    if (shutdownToken.IsCancellationRequested) return;
+                    try { proxyEnv.RecoverStale(); }
+                    catch (Exception ex)
+                    {
+                        // 环境变量原值可能含代理认证信息，不记录内容，不影响工作台的其他功能。
+                        _logger?.LogWarning("未能恢复上次遗留的命令行代理设置：{ErrorType}", ex.GetType().Name);
+                        if (!startHidden && !_isShuttingDown)
+                        {
+                            _ = Dispatcher.BeginInvoke(() =>
+                            {
+                                if (!_isShuttingDown)
+                                {
+                                    MessageDialog.ShowMessage(MainWindow, "命令行代理未恢复",
+                                        "上次的命令行代理设置未能恢复。请检查 Windows 用户环境变量；不要删除原有代理配置。", DialogKind.Warning);
+                                }
+                            });
+                        }
+                    }
+                }, CancellationToken.None);
             }
             var windowShown = startup.ElapsedMilliseconds;
             // 排在界面队列末尾：此时首帧已经处理完，窗口可以响应输入。
@@ -526,17 +544,36 @@ public partial class App : System.Windows.Application
         }
 
         var defaultPaths = new AppPaths();
-
-        using var bootstrapLoggerFactory = LoggerFactory.Create(builder => builder.SetMinimumLevel(LogLevel.Warning));
-        var bootstrapStore = new JsonSettingsStore(
-            defaultPaths.SettingsPath,
-            bootstrapLoggerFactory.CreateLogger<JsonSettingsStore>());
-
-        var settings = bootstrapStore.Load();
-
-        return string.IsNullOrWhiteSpace(settings.DataDirectory)
+        var customDataDir = TryReadCustomDataDirectory(defaultPaths.SettingsPath);
+        return string.IsNullOrWhiteSpace(customDataDir)
             ? defaultPaths
-            : new AppPaths(settings.DataDirectory);
+            : new AppPaths(customDataDir);
+    }
+
+    /// <summary>轻量探测默认 settings.json 中的自定义数据目录，避免启动阶段创建临时 LoggerFactory 与重复全量反序列化设置。</summary>
+    private static string? TryReadCustomDataDirectory(string settingsPath)
+    {
+        if (!System.IO.File.Exists(settingsPath))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var stream = System.IO.File.OpenRead(settingsPath);
+            using var doc = System.Text.Json.JsonDocument.Parse(stream);
+            if (doc.RootElement.TryGetProperty(nameof(AppSettings.DataDirectory), out var prop)
+                && prop.ValueKind == System.Text.Json.JsonValueKind.String)
+            {
+                return prop.GetString();
+            }
+        }
+        catch
+        {
+            // 损坏或暂不可读时回退默认目录，后续正式 JsonSettingsStore.Load 会记录错误日志。
+        }
+
+        return null;
     }
 
     private static ServiceProvider BuildServiceProvider(AppPaths paths, ILoggerFactory loggerFactory)
@@ -955,8 +992,6 @@ public partial class App : System.Windows.Application
             }
             return res;
         };
-        settingsVm.RefreshWinStreamServiceStatus();
-
         _tray = new TrayService(
             window,
             Services.GetRequiredService<MainViewModel>(),
@@ -968,16 +1003,6 @@ public partial class App : System.Windows.Application
             Services.GetRequiredService<ILogger<TrayService>>());
         _tray.Initialize();
         var trayReady = watch.ElapsedMilliseconds;
-
-        // 旧版本写入的开机启动项不带启动参数：升级一次，之后随系统启动才能被识别出来。
-        try
-        {
-            WpfLaunchOnStartupService.UpgradeExistingRegistration();
-        }
-        catch (Exception ex)
-        {
-            _logger?.LogWarning(ex, "升级开机启动项失败");
-        }
 
         if (startHidden)
         {
@@ -994,69 +1019,104 @@ public partial class App : System.Windows.Application
         _startupSeed?.GetAwaiter().GetResult();
         var seedWaited = watch.ElapsedMilliseconds - shown;
 
-        // 云同步之前先向后台常驻 P2P 服务申请接管信令租约并回收其期间可能轮换过的 RefreshToken + AccessToken，
-        // 避免主界面与后台服务并发刷新令牌导致 RefreshToken 家族被吊销。
+        // 其余后台服务初始化全部放入有序后台管线，绝不阻塞 WPF 首帧渲染与交互：
+        // 1) 先向后台常驻 P2P 服务申请接管信令租约并回收最新 RefreshToken + AccessToken；
+        // 2) 严格在租约接管完成后再启动 CloudSyncAutoRunner（杜绝双端并发刷新导致 RefreshToken 家族被吊销）；
+        // 3) 绑定 WinStream TCP 监听、刷新常驻服务状态、升级旧开机启动项，并在需要时后台无感安装/更新常驻服务。
+        var isolated = IsIsolatedInstance();
         var residentBridge = Services.GetRequiredService<WindowsResidentP2pSyncBridge>();
-        if (!IsIsolatedInstance())
+        var cloudSyncRunner = Services.GetRequiredService<CloudSyncAutoRunner>();
+        var p2pCoord = Services.GetRequiredService<AppServices.P2pCoordinatorService>();
+        var tcpListener = Services.GetRequiredService<RemoteFlow.Infrastructure.Windows.WinStream.WinStreamTcpListener>();
+        var appSettings = Services.GetRequiredService<AppSettings>();
+        var shutdownToken = _shutdownCts.Token;
+
+        _ = Task.Run(async () =>
         {
             try
             {
-                Task.Run(() => residentBridge.AcquireFromResidentServiceOnStartupAsync()).Wait(TimeSpan.FromMilliseconds(5500));
-            }
-            catch { }
-        }
-
-        // 云同步：恢复会话并按周期后台同步（未启用云同步时内部直接空转）。
-        Services.GetRequiredService<CloudSyncAutoRunner>().Start(TimeSpan.FromMinutes(3));
-
-        // Windows 高速画面 TCP 隧道回退监听：未安装常驻服务时由主界面进程监听 TCP 15910（服务已占用时静默跳过）。
-        if (!IsIsolatedInstance())
-        {
-            var p2pCoord = Services.GetRequiredService<AppServices.P2pCoordinatorService>();
-            var tcpListener = Services.GetRequiredService<RemoteFlow.Infrastructure.Windows.WinStream.WinStreamTcpListener>();
-            var p2pSettings = Services.GetRequiredService<AppSettings>();
-            void SyncGuiWinStreamTcpListener()
-            {
-                if (p2pSettings.P2p.HostModeEnabled && p2pSettings.P2p.AllowWinStream && p2pCoord.GetDiagnostics().VaultReady)
-                    tcpListener.TryStart();
-                else
-                    _ = tcpListener.StopAsync();
-            }
-            p2pCoord.StatusChanged += (_, _) => SyncGuiWinStreamTcpListener();
-            SyncGuiWinStreamTcpListener();
-        }
-
-        // 首次启动或版本升级时无感安装/更新后台常驻被控与锁屏支持服务（仅弹一次 UAC，之后永久静默免弹窗；
-        // 隔离测试环境、随系统静默启动或用户主动卸载过服务的场景跳过，零打扰）。
-        var appSettings = Services.GetRequiredService<AppSettings>();
-        if (!IsIsolatedInstance() && !startHidden && !appSettings.P2p.SkipAutoInstallHostService
-            && RemoteFlow.Infrastructure.Windows.WinStream.WinStreamServiceEntry.NeedsInstallOrUpdate())
-        {
-            _ = Task.Run(async () =>
-            {
+                // 旧版本写入的开机启动项不带启动参数：后台升级一次，不阻塞主窗口显示。
                 try
                 {
+                    WpfLaunchOnStartupService.UpgradeExistingRegistration();
+                }
+                catch (Exception ex)
+                {
+                    _logger?.LogWarning(ex, "升级开机启动项失败");
+                }
+
+                if (shutdownToken.IsCancellationRequested) return;
+
+                // 后台查询并回填常驻服务状态（避免在 UI 线程同步调用 SCM）。
+                try
+                {
+                    var (installed, running) = RemoteFlow.Infrastructure.Windows.WinStream.WinStreamServiceEntry.GetStatus();
+                    _ = Dispatcher.BeginInvoke(() => settingsVm.ApplyWinStreamServiceStatus(installed, running));
+                }
+                catch { }
+
+                if (!isolated)
+                {
+                    try
+                    {
+                        using var acquireCts = CancellationTokenSource.CreateLinkedTokenSource(shutdownToken);
+                        acquireCts.CancelAfter(TimeSpan.FromMilliseconds(5500));
+                        await residentBridge.AcquireFromResidentServiceOnStartupAsync(acquireCts.Token).ConfigureAwait(false);
+                    }
+                    catch { }
+                }
+
+                if (shutdownToken.IsCancellationRequested) return;
+
+                // 云同步：严格在常驻服务租约交接后再恢复会话并按周期后台同步（未启用云同步时内部直接空转）。
+                cloudSyncRunner.Start(TimeSpan.FromMinutes(3));
+
+                // Windows 高速画面 TCP 隧道回退监听：未安装常驻服务时由主界面进程监听 TCP 15910（服务已占用时静默跳过）。
+                if (!isolated)
+                {
+                    void SyncGuiWinStreamTcpListener()
+                    {
+                        if (appSettings.P2p.HostModeEnabled && appSettings.P2p.AllowWinStream && p2pCoord.GetDiagnostics().VaultReady)
+                            tcpListener.TryStart();
+                        else
+                            _ = tcpListener.StopAsync();
+                    }
+                    p2pCoord.StatusChanged += (_, _) => SyncGuiWinStreamTcpListener();
+                    SyncGuiWinStreamTcpListener();
+                }
+
+                // 首次启动或版本升级时无感安装/更新后台常驻被控与锁屏支持服务（仅弹一次 UAC，之后永久静默免弹窗；
+                // 隔离测试环境、随系统静默启动或用户主动卸载过服务的场景跳过，零打扰）。
+                // NeedsInstallOrUpdate 含 SCM 与大体积单文件版本读取，放在后台线程避免冷盘/安全扫描阻塞 UI。
+                if (!isolated && !startHidden && !appSettings.P2p.SkipAutoInstallHostService
+                    && RemoteFlow.Infrastructure.Windows.WinStream.WinStreamServiceEntry.NeedsInstallOrUpdate())
+                {
                     // 升级/重启服务前先把最新令牌刷入服务配置，重启后服务亦会检测到当前主界面运行中而不抢刷。
-                    await residentBridge.SyncBundleToServiceAsync().ConfigureAwait(false);
-                    var (ok, msg) = await RemoteFlow.Infrastructure.Windows.WinStream.WinStreamServiceEntry.InstallOrUpdateAsync().ConfigureAwait(false);
+                    await residentBridge.SyncBundleToServiceAsync(shutdownToken).ConfigureAwait(false);
+                    var (ok, msg) = await RemoteFlow.Infrastructure.Windows.WinStream.WinStreamServiceEntry.InstallOrUpdateAsync(shutdownToken).ConfigureAwait(false);
                     if (ok)
                     {
                         _logger?.LogInformation("已自动安装/更新后台常驻被控与锁屏支持服务");
-                        await residentBridge.AcquireFromResidentServiceOnStartupAsync().ConfigureAwait(false);
-                        await residentBridge.SyncBundleToServiceAsync().ConfigureAwait(false);
+                        await residentBridge.AcquireFromResidentServiceOnStartupAsync(shutdownToken).ConfigureAwait(false);
+                        await residentBridge.SyncBundleToServiceAsync(shutdownToken).ConfigureAwait(false);
                     }
                     else
                     {
                         _logger?.LogInformation("跳过自动安装后台常驻被控与锁屏支持服务：{Reason}", msg);
                     }
-                    _ = Dispatcher.BeginInvoke(settingsVm.RefreshWinStreamServiceStatus);
+                    var (installed, running) = RemoteFlow.Infrastructure.Windows.WinStream.WinStreamServiceEntry.GetStatus();
+                    _ = Dispatcher.BeginInvoke(() => settingsVm.ApplyWinStreamServiceStatus(installed, running));
                 }
-                catch (Exception ex)
-                {
-                    _logger?.LogDebug(ex, "启动自动安装后台常驻被控与锁屏支持服务异常");
-                }
-            });
-        }
+            }
+            catch (OperationCanceledException) when (shutdownToken.IsCancellationRequested)
+            {
+                // 应用启动后快速退出，正常中止。
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogDebug(ex, "后台启动初始化管线异常");
+            }
+        }, CancellationToken.None);
 
         return new MainWindowTiming(
             viewModelReady, windowConstructed - viewModelReady, trayReady - windowConstructed, shown - trayReady, seedWaited);
@@ -1095,6 +1155,7 @@ public partial class App : System.Windows.Application
     {
         // 进入退出流程后，界面异常处理不再尝试弹窗（此时资源系统已开始拆除）。
         _isShuttingDown = true;
+        try { _shutdownCts.Cancel(); } catch { }
 
         // 退出顺序（spec §6.1）：Graceful Close All → 释放共享资源 → 容器兜底释放 →
         // ClearAllPools → 写干净退出标记 → Logging Shutdown → Mutex 释放。全程异常安全（finally 兜底）。
@@ -1206,7 +1267,8 @@ public partial class App : System.Windows.Application
             _activationWait?.Unregister(null);
             _activationEvent?.Dispose();
 
-            // 7) 释放单实例互斥体。
+            // 7) 释放单实例互斥体与退出取消源。
+            try { _shutdownCts.Dispose(); } catch { }
             if (_ownsMutex)
             {
                 SingleInstanceMutex.ReleaseMutex();

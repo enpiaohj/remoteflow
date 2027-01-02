@@ -103,6 +103,8 @@ public sealed class MacStreamSessionView : NSView, IFastStreamSessionController
     public int DisplayScalePercent => _displayScalePercent;
     public int ResolvedAutoDisplayScalePercent => _resolvedAutoScalePercent;
     public event Action<bool>? AdaptResolutionToggled;
+    public event Action<string>? ResolutionPresetChanged;
+    public event Action<int>? DisplayScalePercentChanged;
     public bool HasMultipleDisplays => _session.DisplayCount > 1;
     public bool SupportsCtrlAltDel => false;
     public string FallbackStandardLabel => "标准 VNC";
@@ -405,6 +407,8 @@ public sealed class MacStreamSessionView : NSView, IFastStreamSessionController
                 : $"正在匹配客户端窗口分辨率，缩放 {scaleLabel}…");
         }
         AdaptResolutionToggled?.Invoke(adaptResolution);
+        ResolutionPresetChanged?.Invoke(normPreset);
+        if (!adaptResolution) DisplayScalePercentChanged?.Invoke(0);
         SessionChromeUpdated?.Invoke();
     }
 
@@ -413,9 +417,18 @@ public sealed class MacStreamSessionView : NSView, IFastStreamSessionController
         var norm = MacStreamProtocol.NormalizeDisplayScalePercent(percent);
         _displayScalePercent = norm;
         _session.Profile.Vnc.MacStream.DisplayScalePercent = norm;
+        DisplayScalePercentChanged?.Invoke(norm);
+        if (norm == 0 && !_session.AdaptResolution)
+        {
+            // 「远程默认」下选择自动缩放无需强制开启分辨率适配。
+            ShowToast("保持远程默认显示设置");
+            SessionChromeUpdated?.Invoke();
+            return;
+        }
         if (norm > 0 && !_session.AdaptResolution)
         {
             _session.Profile.Vnc.MacStream.AdaptResolution = true;
+            SetFitMode(!string.IsNullOrEmpty(_resolutionPreset));
             AdaptResolutionToggled?.Invoke(true);
         }
         ReportPhysicalViewport(forceAdaptCommand: true);
@@ -449,7 +462,7 @@ public sealed class MacStreamSessionView : NSView, IFastStreamSessionController
         var (targetW, targetH) = MacStreamProtocol.TryParseResolutionPreset(_resolutionPreset, out var pw, out var ph)
             ? (pw, ph)
             : (physW, physH);
-        if (targetW < 320 || targetH < 240) return;
+        if (targetW < 640 || targetH < 480) return;
 
         var autoScalePct = MacStreamProtocol.ResolveOptimalDisplayScalePercent(
             targetW, targetH, physW, physH, backingScale);
@@ -675,6 +688,15 @@ public sealed class MacStreamSessionView : NSView, IFastStreamSessionController
                     _ = _session.SendControlJsonAsync(dataEl.GetRawText());
                 break;
 
+            case "viewportLimit":
+                if (_session.State == ConnectionState.Connected
+                    && msg.TryGetProperty("width", out var lwEl) && lwEl.TryGetInt32(out var limW)
+                    && msg.TryGetProperty("height", out var lhEl) && lhEl.TryGetInt32(out var limH))
+                {
+                    _ = _session.SetViewportLimitAsync(limW, limH);
+                }
+                break;
+
             case "requestIdr":
                 _ = _session.RequestKeyframeAsync(force: true);
                 break;
@@ -833,6 +855,8 @@ public sealed class MacStreamSessionView : NSView, IFastStreamSessionController
         !_detached && !Hidden && Window is { } window && (force || window.IsKeyWindow)
         && _session.State == ConnectionState.Connected && !_session.Profile.Vnc.ViewOnly;
 
+    private int _clipboardHelperFailCount;
+
     private void TryPushLocalClipboard(bool force = false)
     {
         if (!CanPushClipboard(force)) return;
@@ -846,13 +870,30 @@ public sealed class MacStreamSessionView : NSView, IFastStreamSessionController
         var count = NSPasteboard.GeneralPasteboard.ChangeCount;
         if (!_clipboardSync.ShouldRead(count, force, app.Active)) return;
 
+        if (!ClipboardReader.IsAvailable())
+        {
+            if (_clipboardHelperFailCount == 0)
+                _logger?.LogWarning("MacStream 未找到独立剪贴板读取进程 {Path}，回退到进程内同步读取", ClipboardReader.HelperPath);
+            _clipboardHelperFailCount = Math.Min(_clipboardHelperFailCount + 1, 8);
+            PushClipboardUpdate(force, count, snapshot: null);
+            return;
+        }
+
         var read = _clipboardRead = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         _ = Task.Run(async () =>
         {
             StreamClipboardSyncTracker.Payload? result = null;
+            var launchFailed = false;
             try { result = await ClipboardReader.ReadAsync(count, read.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) { }
-            catch (Exception ex) { _logger?.LogDebug("MacStream 剪贴板读取失败：{Type}", ex.GetType().Name); }
+            catch (Exception ex)
+            {
+                launchFailed = true;
+                if (_clipboardHelperFailCount == 0)
+                    _logger?.LogWarning(ex, "MacStream 剪贴板读取进程启动失败，将退避重试");
+                else
+                    _logger?.LogDebug("MacStream 剪贴板读取失败：{Type}", ex.GetType().Name);
+            }
             app.BeginInvokeOnMainThread(() =>
             {
                 var cancelled = read.IsCancellationRequested;
@@ -863,22 +904,33 @@ public sealed class MacStreamSessionView : NSView, IFastStreamSessionController
                 if (_detached) return;
                 if (cancelled || result is null)
                 {
-                    _retryClipboardAfter = Environment.TickCount64 + (cancelled ? 3000 : 500);
+                    if (launchFailed)
+                    {
+                        _clipboardHelperFailCount = Math.Min(_clipboardHelperFailCount + 1, 6);
+                        _retryClipboardAfter = Environment.TickCount64 + (1000L << _clipboardHelperFailCount);
+                    }
+                    else
+                    {
+                        _retryClipboardAfter = Environment.TickCount64 + (cancelled ? 3000 : 500);
+                    }
                     if (cancelled) _logger?.LogInformation("MacStream 剪贴板读取超时，本次同步已跳过");
                 }
                 else if (CanPushClipboard(force))
                 {
+                    _clipboardHelperFailCount = 0;
                     _retryClipboardAfter = 0;
                     PushClipboardUpdate(force, count, result);
                 }
-                if (retry && CanPushClipboard(false)) TryPushLocalClipboard(force: true);
+                if (retry && CanPushClipboard(true)) TryPushLocalClipboard(force: true);
             });
         });
     }
 
-    private void PushClipboardUpdate(bool force, nint count, StreamClipboardSyncTracker.Payload result)
+    private void PushClipboardUpdate(bool force, nint count, StreamClipboardSyncTracker.Payload? snapshot)
     {
-        var (text, png, files) = _clipboardSync.TryTakeLocalUpdate(force, snapshot: result, expectedCount: count);
+        var (text, png, files) = snapshot is not null
+            ? _clipboardSync.TryTakeLocalUpdate(force, snapshot: snapshot, expectedCount: count)
+            : _clipboardSync.TryTakeLocalUpdate(force);
         if (files is { Count: > 0 })
         {
             StartClipboardFileSend(files);

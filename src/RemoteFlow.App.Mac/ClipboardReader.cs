@@ -10,10 +10,16 @@ namespace RemoteFlow.App.Mac;
 /// </summary>
 internal static class ClipboardReader
 {
+    private const int MaxPayloadBytes = 4 * 1024 * 1024;
+
+    internal static string HelperPath =>
+        Path.Combine(Path.GetDirectoryName(Environment.ProcessPath!)!, "..", "Helpers", "RemoteFlowClipboard");
+
+    internal static bool IsAvailable() => File.Exists(HelperPath);
+
     internal static async Task<StreamClipboardSyncTracker.Payload?> ReadAsync(nint count, CancellationToken token)
     {
-        var path = Path.Combine(Path.GetDirectoryName(Environment.ProcessPath!)!, "..", "Helpers", "RemoteFlowClipboard");
-        var start = new ProcessStartInfo(path)
+        var start = new ProcessStartInfo(HelperPath)
         {
             UseShellExecute = false,
             RedirectStandardInput = true,
@@ -27,7 +33,16 @@ internal static class ClipboardReader
             using (var input = new BinaryWriter(child.StandardInput.BaseStream))
                 input.Write((long)count);
             await using var data = new MemoryStream();
-            await child.StandardOutput.BaseStream.CopyToAsync(data, token).ConfigureAwait(false);
+            var buf = new byte[16 * 1024];
+            var stdout = child.StandardOutput.BaseStream;
+            while (true)
+            {
+                var n = await stdout.ReadAsync(buf, token).ConfigureAwait(false);
+                if (n <= 0) break;
+                if (data.Length + n > MaxPayloadBytes)
+                    return null;
+                data.Write(buf, 0, n);
+            }
             await child.WaitForExitAsync(token).ConfigureAwait(false);
             if (child.ExitCode != 0) return null;
             data.Position = 0;
@@ -35,9 +50,17 @@ internal static class ClipboardReader
         }
         finally
         {
-            if (!child.HasExited)
+            try
             {
-                try { child.Kill(); } catch (InvalidOperationException) { }
+                if (!child.HasExited)
+                {
+                    child.Kill();
+                    child.WaitForExit(500);
+                }
+            }
+            catch
+            {
+                // 子进程已在竞态中退出或无权限（ESRCH/EPERM），不掩盖原始取消/超时异常。
             }
         }
     }

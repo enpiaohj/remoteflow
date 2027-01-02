@@ -666,6 +666,10 @@ public sealed class WinStreamSessionView : ContentControl, IDisposable
         {
             _ = _session.SetDisplayScaleOnlyAsync(_viewModel.StreamDisplayScalePercent / 100.0);
         }
+        else
+        {
+            _ = _session.SetDisplayScaleOnlyAsync(0);
+        }
         var scaleLabel = _viewModel.StreamDisplayScalePercent > 0
             ? $"{_viewModel.StreamDisplayScalePercent}%"
             : (_viewModel.ResolvedAutoDisplayScalePercent > 0 ? $"自动（{_viewModel.ResolvedAutoDisplayScalePercent}%）" : "自动");
@@ -1502,6 +1506,8 @@ public sealed class WinStreamSessionView : ContentControl, IDisposable
         _viewportResizeTimer.Stop();
         _firstFrameWatch.Stop();
         _clipboardTimer.Stop();
+        var prevClipCts = Interlocked.Exchange(ref _clipFileSendCts, null);
+        try { prevClipCts?.Cancel(); prevClipCts?.Dispose(); } catch { }
         SettingsPageViewModel.SettingsSaved -= OnGlobalSettingsSaved;
         _audioPlayer.Dispose();
         _micCapturer.Dispose();

@@ -66,6 +66,7 @@ typedef struct
 	int pending_w;
 	int pending_h;
 	int desktop_scale;     /* RDP 逻辑缩放百分比（100..500，默认 100；Retina 屏自动同步 125/150/175/200%） */
+	int layout_dirty;      /* UI 线程置位、rf_thread 在事件循环内发送 SendMonitorLayout，杜绝跨线程访问 disp */
 	int disp_ready;        /* 收到服务端 DISPLAY_CONTROL_CAPS 才算真正可发 */
 	UINT32 disp_max_mon;
 	UINT64 last_layout_ms; /* 上次发 monitor layout 的时刻，用于限频 */
@@ -124,25 +125,24 @@ static UINT32 rf_device_scale_for(UINT32 desktop_scale)
 	return 100;
 }
 
-static void rf_send_monitor_layout(rfContext* rf, int width, int height)
+static int rf_send_monitor_layout(rfContext* rf, int width, int height, int desktop_scale)
 {
 	if (!rf->disp || !rf->disp->SendMonitorLayout || !rf->disp_ready)
-		return;
+		return 0;
 
 	width = rf_align4(width);
 	height = rf_align4(height);
 	if (width <= 0 || height <= 0)
-		return;
+		return 0;
 
-	/* 限频：距上次不足 RF_DISP_MIN_INTERVAL_MS 就先不发。
-	   最新意图已经存在 pending_w/h 里，托管侧的去抖与重试会把最终尺寸补上。 */
+	/* 限频：距上次不足 RF_DISP_MIN_INTERVAL_MS 就先不发，保留 layout_dirty 下轮补发。 */
 	const UINT64 now = rf_now_ms();
 	if (rf->last_layout_ms != 0 && (now - rf->last_layout_ms) < RF_DISP_MIN_INTERVAL_MS)
-		return;
+		return 0;
 
 	rf->last_layout_ms = now;
 
-	const UINT32 dscale = rf_normalize_desktop_scale(rf->desktop_scale > 0 ? rf->desktop_scale : 100);
+	const UINT32 dscale = rf_normalize_desktop_scale(desktop_scale > 0 ? desktop_scale : 100);
 	DISPLAY_CONTROL_MONITOR_LAYOUT layout = { 0 };
 	layout.Flags = DISPLAY_CONTROL_MONITOR_PRIMARY;
 	layout.Left = 0;
@@ -156,6 +156,28 @@ static void rf_send_monitor_layout(rfContext* rf, int width, int height)
 	layout.DeviceScaleFactor = rf_device_scale_for(dscale);
 	const UINT rc = rf->disp->SendMonitorLayout(rf->disp, 1, &layout);
 	fprintf(stderr, "[RDP/native] 发送 monitor layout %dx%d @%u%% → rc=%u\n", width, height, (unsigned)dscale, (unsigned)rc);
+	return 1;
+}
+
+static void rf_flush_pending_layout(rfContext* rf)
+{
+	if (!rf->disp_ready || !rf->disp)
+		return;
+	pthread_mutex_lock(&rf->life_mu);
+	int dirty = rf->layout_dirty;
+	int w = rf->pending_w;
+	int h = rf->pending_h;
+	int dscale = rf->desktop_scale;
+	pthread_mutex_unlock(&rf->life_mu);
+	if (!dirty || w <= 0 || h <= 0)
+		return;
+	if (rf_send_monitor_layout(rf, w, h, dscale))
+	{
+		pthread_mutex_lock(&rf->life_mu);
+		if (rf->pending_w == w && rf->pending_h == h && rf->desktop_scale == dscale)
+			rf->layout_dirty = 0;
+		pthread_mutex_unlock(&rf->life_mu);
+	}
 }
 
 /* 服务端 DISPLAY_CONTROL_CAPS：收到才说明通道真正可用，此时把待发尺寸补上。 */
@@ -171,8 +193,11 @@ static UINT rf_disp_caps(DispClientContext* ctx, UINT32 maxNumMonitors, UINT32 m
 	fprintf(stderr, "[RDP/native] DisplayControl 就绪：最多 %u 个显示器（area %ux%u）\n",
 	        (unsigned)maxNumMonitors, (unsigned)maxAreaA, (unsigned)maxAreaB);
 
+	pthread_mutex_lock(&rf->life_mu);
 	if (rf->pending_w > 0 && rf->pending_h > 0)
-		rf_send_monitor_layout(rf, rf->pending_w, rf->pending_h);
+		rf->layout_dirty = 1;
+	pthread_mutex_unlock(&rf->life_mu);
+	rf_flush_pending_layout(rf);
 	return CHANNEL_RC_OK;
 }
 
@@ -580,6 +605,7 @@ static DWORD WINAPI rf_thread(LPVOID arg)
 				break;
 			if (!freerdp_check_event_handles(instance->context))
 				break;
+			rf_flush_pending_layout(rf);
 		}
 
 		freerdp_disconnect(instance);
@@ -704,8 +730,16 @@ int rf_rdp_connect(void* h, const char* host, int port, const char* username, co
 	PubSub_SubscribeChannelConnected(instance->context->pubSub, rf_on_channel_connected);
 	PubSub_SubscribeChannelDisconnected(instance->context->pubSub, rf_on_channel_disconnected);
 	rf_emit_state(rf, 0, NULL);
+	pthread_mutex_lock(&rf->life_mu);
+	if (rf->closing)
+	{
+		pthread_mutex_unlock(&rf->life_mu);
+		return -1;
+	}
 	rf->thread = CreateThread(NULL, 0, rf_thread, instance, 0, NULL);
-	return rf->thread ? 0 : -1;
+	HANDLE created = rf->thread;
+	pthread_mutex_unlock(&rf->life_mu);
+	return created ? 0 : -1;
 }
 
 void rf_rdp_set_scale(void* h, int scale_percent)
@@ -715,8 +749,13 @@ void rf_rdp_set_scale(void* h, int scale_percent)
 	freerdp* instance = (freerdp*)h;
 	rfContext* rf = (rfContext*)instance->context;
 	const UINT32 dscale = rf_normalize_desktop_scale(scale_percent);
+	pthread_mutex_lock(&rf->life_mu);
 	rf->desktop_scale = (int)dscale;
-	if (instance->context && instance->context->settings)
+	int before_thread = (rf->thread == NULL);
+	if (!before_thread && rf->pending_w > 0 && rf->pending_h > 0)
+		rf->layout_dirty = 1;
+	pthread_mutex_unlock(&rf->life_mu);
+	if (before_thread && instance->context && instance->context->settings)
 	{
 		freerdp_settings_set_uint32(instance->context->settings, FreeRDP_DesktopScaleFactor, dscale);
 		freerdp_settings_set_uint32(instance->context->settings, FreeRDP_DeviceScaleFactor, rf_device_scale_for(dscale));
@@ -725,12 +764,16 @@ void rf_rdp_set_scale(void* h, int scale_percent)
 
 void rf_rdp_send_pointer(void* h, int x, int y, int ptr_flags)
 {
+	if (!h)
+		return;
 	freerdp* instance = (freerdp*)h;
 	freerdp_input_send_mouse_event(instance->context->input, (UINT16)ptr_flags, (UINT16)x, (UINT16)y);
 }
 
 void rf_rdp_send_wheel(void* h, int x, int y, int delta)
 {
+	if (!h)
+		return;
 	freerdp* instance = (freerdp*)h;
 	UINT16 flags = PTR_FLAGS_WHEEL;
 	int mag = delta < 0 ? -delta : delta;
@@ -745,6 +788,8 @@ void rf_rdp_send_wheel(void* h, int x, int y, int delta)
 
 void rf_rdp_send_key(void* h, int scancode, int down, int extended)
 {
+	if (!h)
+		return;
 	freerdp* instance = (freerdp*)h;
 	UINT16 flags = down ? KBD_FLAGS_DOWN : KBD_FLAGS_RELEASE;
 	if (extended)
@@ -754,6 +799,8 @@ void rf_rdp_send_key(void* h, int scancode, int down, int extended)
 
 void rf_rdp_send_unicode(void* h, uint16_t code, int down)
 {
+	if (!h)
+		return;
 	freerdp* instance = (freerdp*)h;
 	UINT16 flags = down ? KBD_FLAGS_DOWN : KBD_FLAGS_RELEASE;
 	freerdp_input_send_unicode_keyboard_event(instance->context->input, flags, code);
@@ -761,20 +808,23 @@ void rf_rdp_send_unicode(void* h, uint16_t code, int down)
 
 void rf_rdp_resize(void* h, int width, int height)
 {
+	if (!h || width <= 0 || height <= 0)
+		return;
 	freerdp* instance = (freerdp*)h;
 	rfContext* rf = (rfContext*)instance->context;
-	if (width <= 0 || height <= 0)
-		return;
 
-	/* 记下最新意图：Display Control 通道可能还没就绪（连接早期），
-	   就绪时 rf_on_channel_connected 会补发。 */
+	/* 只在锁内登记最新意图，由 rf_thread 事件循环内安全调用 Display Control 通道，避免跨线程访问 rf->disp。 */
+	pthread_mutex_lock(&rf->life_mu);
 	rf->pending_w = width;
 	rf->pending_h = height;
-	rf_send_monitor_layout(rf, width, height);
+	rf->layout_dirty = 1;
+	pthread_mutex_unlock(&rf->life_mu);
 }
 
 void rf_rdp_disconnect(void* h)
 {
+	if (!h)
+		return;
 	freerdp* instance = (freerdp*)h;
 	rfContext* rf = (rfContext*)instance->context;
 	rf->running = 0;

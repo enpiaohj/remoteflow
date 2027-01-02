@@ -191,6 +191,8 @@ final class LanUdpVideoTransport {
     private var lastClientProbeNs: UInt64 = 0
     private var sendSeq: UInt64 = 1
     private var frameSeq: UInt32 = 1
+    private var pendingFrames: Int = 0
+    private var recvBuf = [UInt8](repeating: 0, count: 2048)
 
     init?(port: UInt16) {
         let s = socket(AF_INET, SOCK_DGRAM, 0)
@@ -274,18 +276,17 @@ final class LanUdpVideoTransport {
     }
 
     private func drainIncoming() {
-        var buf = [UInt8](repeating: 0, count: 2048)
         while true {
             var from = sockaddr_in()
             var fromLen = socklen_t(MemoryLayout<sockaddr_in>.size)
             let n = withUnsafeMutablePointer(to: &from) {
                 $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    recvfrom(fd, &buf, buf.count, 0, $0, &fromLen)
+                    recvfrom(fd, &recvBuf, recvBuf.count, 0, $0, &fromLen)
                 }
             }
             if n <= 0 { break }
             guard n >= 33 else { continue } // 4 sid + 12 nonce + >=1 ct + 16 tag
-            let pkt = Data(buf[0..<n])
+            let pkt = Data(bytes: recvBuf, count: n)
             var sidBE: UInt32 = 0
             _ = withUnsafeMutableBytes(of: &sidBE) { pkt.copyBytes(to: $0, from: 0..<4) }
             let sid = UInt32(bigEndian: sidBE)
@@ -297,10 +298,10 @@ final class LanUdpVideoTransport {
             stateLock.unlock()
 
             guard sid == expectedSid, let key = keyOpt else { continue }
-            let aad = pkt.subdata(in: 0..<4)
-            let nonceData = pkt.subdata(in: 4..<16)
-            let ct = pkt.subdata(in: 16..<(n - 16))
-            let tag = pkt.subdata(in: (n - 16)..<n)
+            let aad = pkt[0..<4]
+            let nonceData = pkt[4..<16]
+            let ct = pkt[16..<(n - 16)]
+            let tag = pkt[(n - 16)..<n]
             guard let nonce = try? AES.GCM.Nonce(data: nonceData),
                   let box = try? AES.GCM.SealedBox(nonce: nonce, ciphertext: ct, tag: tag),
                   let plain = try? AES.GCM.open(box, using: key, authenticating: aad),
@@ -345,13 +346,24 @@ final class LanUdpVideoTransport {
             stateLock.unlock()
             return false
         }
+        if !isKey && pendingFrames >= 3 {
+            // 防止 Wi-Fi 突发拥塞或 4K 大帧期间 sendQueue 无限堆积导致多帧延迟膨胀与内存飙升。
+            stateLock.unlock()
+            return true
+        }
         let fid = frameSeq
         frameSeq &+= 1
+        pendingFrames += 1
         stateLock.unlock()
 
         // 投递到独立高优先级 UDP 发送队列，立刻释放 VideoToolbox 硬件编码回调线程。
         sendQueue.async { [weak self] in
             guard let self = self else { return }
+            defer {
+                self.stateLock.lock()
+                self.pendingFrames = max(0, self.pendingFrames - 1)
+                self.stateLock.unlock()
+            }
             let flags: UInt8 = (isKey ? 1 : 0) | (isHevc ? 2 : 0)
             // 大帧（如 Retina 关键帧 / 12 片以上）使用交错分组 XOR FEC（0x22），单帧可抗突发多包丢失 0ms 瞬时恢复；
             // 小帧（<=12 片）沿用单校验片（0x21）保持极致轻量与向后兼容。
@@ -386,7 +398,23 @@ final class LanUdpVideoTransport {
                 payload.withUnsafeBytes { raw in
                     let ptr = raw.bindMemory(to: UInt8.self).baseAddress!.advanced(by: start)
                     plain.append(ptr, count: len)
-                    for i in 0..<len { parities[g][i] ^= ptr[i] }
+                    parities[g].withUnsafeMutableBytes { dstRaw in
+                        guard let dstPtr = dstRaw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+                        var i = 0
+                        while i + 8 <= len {
+                            var dv: UInt64 = 0
+                            var sv: UInt64 = 0
+                            memcpy(&dv, dstPtr.advanced(by: i), 8)
+                            memcpy(&sv, ptr.advanced(by: i), 8)
+                            var xv = dv ^ sv
+                            memcpy(dstPtr.advanced(by: i), &xv, 8)
+                            i += 8
+                        }
+                        while i < len {
+                            dstPtr[i] ^= ptr[i]
+                            i += 1
+                        }
+                    }
                 }
                 self.sendEncrypted(sessionId: sessionId, key: key, to: peer, plaintext: plain)
                 // 大帧（如 M6/Retina 4K 关键帧）每 8 包微节拍 80us，防止 Wi-Fi 路由器瞬时尾丢包。
@@ -747,7 +775,7 @@ final class H264Encoder {
             rowBytes: CVPixelBufferGetBytesPerRowOfPlane(dst, 1)
         )
         var info = yuvConvInfo
-        var permuteMap: [UInt8] = [3, 2, 1, 0] // BGRA [B,G,R,A] -> ARGB [A,R,G,B]
+        var permuteMap = Self.bgraToArgbPermuteMap
         let st = vImageConvert_ARGB8888To420Yp8_CbCr8(
             &srcBuf,
             &dstY,
@@ -873,6 +901,7 @@ final class H264Encoder {
         vtLifecycleLock.lock()
         guard let s = session else {
             vtLifecycleLock.unlock()
+            if wantKey { requestKeyframe() }
             decrementInFlight()
             return false
         }
@@ -880,6 +909,7 @@ final class H264Encoder {
         let st = VTCompressionSessionEncodeFrame(s, imageBuffer: encodeBuffer, presentationTimeStamp: monoPts, duration: .invalid, frameProperties: props, sourceFrameRefcon: startRef, infoFlagsOut: nil)
         vtLifecycleLock.unlock()
         if st != noErr {
+            if wantKey { requestKeyframe() }
             decrementInFlight()
             return false
         }
@@ -897,14 +927,17 @@ final class H264Encoder {
             VTCompressionSessionInvalidate(s)
             session = nil
         }
-        vtLifecycleLock.unlock()
         nv12Pool = nil
         yuvConvReady = false
+        vtLifecycleLock.unlock()
         encodeLock.lock()
         encodingInFlight = 0
         lastPtsUs = 0
         encodeLock.unlock()
     }
+
+    private static let annexBStartCode: [UInt8] = [0x00, 0x00, 0x00, 0x01]
+    private static let bgraToArgbPermuteMap: [UInt8] = [3, 2, 1, 0]
 
     private func handleEncodedSample(_ sampleBuffer: CMSampleBuffer, startUs: Int64) {
         guard CMSampleBufferDataIsReady(sampleBuffer),
@@ -924,17 +957,18 @@ final class H264Encoder {
         guard CMBlockBufferGetDataPointer(dataBuffer, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &totalLen, dataPointerOut: &rawPtr) == noErr,
               let basePtr = rawPtr else { return }
 
-        let startCode: [UInt8] = [0x00, 0x00, 0x00, 0x01]
-        var sliceData = Data(capacity: totalLen + 64)
+        // 单遍扫描 NALU 头判定是否含 IDR，直接分配单份最终 annexB 缓冲（消除每帧双份分配与全帧二次拷贝）。
         var hasIdrNalu = false
-        var offset = 0
-        while offset + 4 <= totalLen {
+        var hasAnyNalu = false
+        var scanOffset = 0
+        while scanOffset + 4 <= totalLen {
             var naluLenBE: UInt32 = 0
-            memcpy(&naluLenBE, basePtr.advanced(by: offset), 4)
+            memcpy(&naluLenBE, basePtr.advanced(by: scanOffset), 4)
             let naluLen = Int(UInt32(bigEndian: naluLenBE))
-            offset += 4
-            guard naluLen > 0, offset + naluLen <= totalLen else { break }
-            let firstByte = UInt8(bitPattern: basePtr[offset])
+            scanOffset += 4
+            guard naluLen > 0, scanOffset + naluLen <= totalLen else { break }
+            hasAnyNalu = true
+            let firstByte = UInt8(bitPattern: basePtr[scanOffset])
             if activeHevc {
                 let nalType = (firstByte >> 1) & 0x3F
                 if nalType == 19 || nalType == 20 { hasIdrNalu = true } // IDR_W_RADL / IDR_N_LP
@@ -942,14 +976,10 @@ final class H264Encoder {
                 let nalType = firstByte & 0x1F
                 if nalType == 5 { hasIdrNalu = true } // H.264 IDR
             }
-            sliceData.append(contentsOf: startCode)
-            basePtr.advanced(by: offset).withMemoryRebound(to: UInt8.self, capacity: naluLen) { u8 in
-                sliceData.append(u8, count: naluLen)
-            }
-            offset += naluLen
+            scanOffset += naluLen
         }
 
-        guard !sliceData.isEmpty else { return }
+        guard hasAnyNalu else { return }
 
         // 以真实码流 IDR NAL 为准（且无跨组依赖），彻底杜绝 Open-GOP CRA/非 IDR 帧被误当关键帧导致花屏。
         let isKey = hasIdrNalu && !dependsOnOthers
@@ -957,7 +987,7 @@ final class H264Encoder {
             requestKeyframe()
         }
 
-        var annexB = Data(capacity: sliceData.count + 128)
+        var annexB = Data(capacity: totalLen + (isKey ? 256 : 64))
         if isKey, let formatDesc = CMSampleBufferGetFormatDescription(sampleBuffer) {
             var paramCount: Int = 0
             if activeHevc {
@@ -967,7 +997,7 @@ final class H264Encoder {
                     var size: Int = 0
                     if CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(formatDesc, parameterSetIndex: idx, parameterSetPointerOut: &ptr, parameterSetSizeOut: &size, parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil) == noErr,
                        let p = ptr, size > 0 {
-                        annexB.append(contentsOf: startCode)
+                        annexB.append(contentsOf: Self.annexBStartCode)
                         annexB.append(p, count: size)
                     }
                 }
@@ -978,13 +1008,26 @@ final class H264Encoder {
                     var size: Int = 0
                     if CMVideoFormatDescriptionGetH264ParameterSetAtIndex(formatDesc, parameterSetIndex: idx, parameterSetPointerOut: &ptr, parameterSetSizeOut: &size, parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil) == noErr,
                        let p = ptr, size > 0 {
-                        annexB.append(contentsOf: startCode)
+                        annexB.append(contentsOf: Self.annexBStartCode)
                         annexB.append(p, count: size)
                     }
                 }
             }
         }
-        annexB.append(sliceData)
+
+        var offset = 0
+        while offset + 4 <= totalLen {
+            var naluLenBE: UInt32 = 0
+            memcpy(&naluLenBE, basePtr.advanced(by: offset), 4)
+            let naluLen = Int(UInt32(bigEndian: naluLenBE))
+            offset += 4
+            guard naluLen > 0, offset + naluLen <= totalLen else { break }
+            annexB.append(contentsOf: Self.annexBStartCode)
+            basePtr.advanced(by: offset).withMemoryRebound(to: UInt8.self, capacity: naluLen) { u8 in
+                annexB.append(u8, count: naluLen)
+            }
+            offset += naluLen
+        }
 
         let nowUs = nowMicros()
         let encUs = (startUs > 0 && nowUs >= startUs && (nowUs - startUs) < 5_000_000) ? (nowUs - startUs) : 0
@@ -1110,6 +1153,8 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
     private var clientScaleFactor: Double = 1.0
     private var preferredDisplayID: CGDirectDisplayID?
     private var switchingDisplay = false
+    private var captureStarting = false
+    private var captureGen: UInt64 = 0
     private let adaptiveDisplayOwner = UUID()
     private var pendingViewportWork: DispatchWorkItem?
     private var baseBitrateKbps = 10000
@@ -1487,14 +1532,18 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
     private func computeCaptureDimensions(logicalW: Int, logicalH: Int, scale: Double) -> (Int, Int) {
         let nativeW = Int(Double(logicalW) * scale)
         let nativeH = Int(Double(logicalH) * scale)
-        if adaptResolution && clientViewportW >= 640 && clientViewportH >= 480 {
+        if adaptResolution && clientViewportW >= 640 && clientViewportH >= 480 && logicalW > 0 && logicalH > 0 {
             let reqW = min(3840, clientViewportW & ~1)
             let reqH = min(2160, clientViewportH & ~1)
-            if currentQuality == "smooth" && reqW > 1440 {
-                let ratio = 1440.0 / Double(reqW)
-                return (1440, max(240, Int((Double(reqH) * ratio).rounded()) & ~1))
+            let dispAspect = Double(logicalW) / Double(logicalH)
+            let reqAspect = Double(reqW) / Double(max(1, reqH))
+            if abs(dispAspect - reqAspect) / max(0.01, dispAspect) <= 0.025 {
+                if currentQuality == "smooth" && reqW > 1440 {
+                    let ratio = 1440.0 / Double(reqW)
+                    return (1440, max(240, Int((Double(reqH) * ratio).rounded()) & ~1))
+                }
+                return (max(320, reqW), max(240, reqH))
             }
-            return (max(320, reqW), max(240, reqH))
         }
         var targetW: Int
         var targetH: Int
@@ -1559,7 +1608,15 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
                 if let summary = res.summary { self.sendEvent(["t": "notice", "msg": summary]) }
                 self.restartCapture()
             } else {
-                self.switchingDisplay = false
+                self.displayBoundsLock.lock()
+                let curBounds = self.displayBounds
+                self.displayBoundsLock.unlock()
+                let (nextW, nextH) = self.computeCaptureDimensions(logicalW: Int(curBounds.width), logicalH: Int(curBounds.height), scale: self.displayScale)
+                if abs(nextW - self.captureWidth) >= 2 || abs(nextH - self.captureHeight) >= 2 {
+                    self.restartCapture()
+                } else {
+                    self.switchingDisplay = false
+                }
             }
         }
         pendingViewportWork = work
@@ -1567,157 +1624,164 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     private func startCaptureAndReplyHello(retryCount: Int = 0) {
+        if closed { return }
+        if retryCount == 0 {
+            if captureStarting { return }
+            captureStarting = true
+            captureGen &+= 1
+        }
+        let gen = captureGen
         let accessOk = AXIsProcessTrusted()
 
         // macOS 15 Sequoia 下 CGPreflightScreenCaptureAccess() 已被标记为废弃，后台代理常误报 false；
         // 直接以 ScreenCaptureKit 的 SCShareableContent + startCapture 实际结果为准。
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { [weak self] content, error in
-            guard let self = self, !self.closed else { return }
-            guard error == nil, let displays = content?.displays, !displays.isEmpty else {
-                let mainId = CGMainDisplayID()
-                let bounds = CGDisplayBounds(mainId)
-                let resp = ServerHello(
-                    ok: true, error: nil, agentVersion: kAgentVersion, agentBuild: kAgentBuild,
-                    width: max(640, Int(bounds.width)), height: max(480, Int(bounds.height)),
-                    pixelWidth: max(640, Int(bounds.width)), pixelHeight: max(480, Int(bounds.height)),
-                    scaleFactor: 1.0, screenRecording: false, accessibility: accessOk,
-                    displayCount: 0, activeDisplay: 0,
-                    codec: "h264",
-                    udpPort: self.udpSessionId != 0 ? Int(self.config.listenPort) : nil,
-                    udpSessionId: self.udpSessionId != 0 ? self.udpSessionId : nil,
-                    udpKey: self.udpKeyBase64
-                )
-                if let data = try? JSONEncoder().encode(resp) {
-                    self.queue.async { [weak self] in
-                        guard let self = self, !self.closed else { return }
-                        self.sendRaw(makePacket(type: .authHello, timestampUs: nowMicros(), payload: data))
-                        self.inFlightLock.lock()
-                        self.initialHelloReplied = true
-                        self.inFlightLock.unlock()
-                        self.startTimers()
-                    }
-                } else {
-                    self.startTimers()
-                }
-                return
-            }
-
-            self.totalDisplays = displays.count
-            var idx = min(self.activeDisplayIndex, displays.count - 1)
-            if let wantedID = self.preferredDisplayID {
-                if let matchedIdx = displays.firstIndex(where: { $0.displayID == wantedID }) {
-                    idx = matchedIdx
-                } else if retryCount < 4 {
-                    self.queue.asyncAfter(deadline: .now() + 0.2) { [weak self] in
-                        self?.startCaptureAndReplyHello(retryCount: retryCount + 1)
-                    }
-                    return
-                }
-            }
-            self.activeDisplayIndex = idx
-            let display = displays[idx]
-            let liveBounds = CGDisplayBounds(display.displayID)
-            self.displayBoundsLock.lock()
-            self.activeDisplayID = display.displayID
-            self.displayBounds = liveBounds
-            self.displayBoundsLock.unlock()
-            let mode = CGDisplayCopyDisplayMode(display.displayID)
-            let scale = (mode != nil && liveBounds.width > 0) ? Double(mode!.pixelWidth) / Double(liveBounds.width) : 2.0
-            self.displayScale = max(1.0, scale)
-            let (capW, capH) = self.computeCaptureDimensions(logicalW: Int(liveBounds.width), logicalH: Int(liveBounds.height), scale: self.displayScale)
-            self.captureWidth = capW
-            self.captureHeight = capH
-            let displayHz = mode?.refreshRate ?? 60.0
-            let effectiveFps = self.resolveTargetFps(displayHz: displayHz, capW: capW)
-            self.currentFps = effectiveFps
-            let maxCapKbps = (self.udpSessionId != 0) ? 85000 : 20000
-            self.adaptiveBitrateKbps = self.computeScaledBitrate(baseKbps: self.baseBitrateKbps, fps: effectiveFps, capKbps: maxCapKbps)
-            self.patchQueue.async { [weak self] in self?.patchEncoder.reset() }
-
-            let enc = H264Encoder { [weak self] isKey, isHevc, tsUs, encUs, annexB in
-                self?.sendVideoFrame(isKey: isKey, isHevc: isHevc, tsUs: tsUs, encUs: encUs, annexB: annexB)
-            }
-            #if arch(arm64)
-            let encQuality: Float = self.singleLayerHighRefresh ? 0.94 : ((self.currentQuality == "retina") ? 0.88 : (self.currentQuality == "smooth" ? 0.72 : 0.80))
-            #else
-            let encQuality: Float = self.singleLayerHighRefresh ? 0.90 : ((self.currentQuality == "retina") ? 0.82 : (self.currentQuality == "smooth" ? 0.68 : 0.76))
-            #endif
-            enc.configure(width: capW, height: capH, fps: effectiveFps, bitrateKbps: self.adaptiveBitrateKbps, preferHevc: self.preferHevc, quality: encQuality)
-            self.encoder = enc
-
-            let filter = SCContentFilter(display: display, excludingWindows: [])
-            self.activeFilter = filter
-            let scCfg = SCStreamConfiguration()
-            scCfg.width = capW
-            scCfg.height = capH
-            scCfg.scalesToFit = true
-            scCfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(effectiveFps))
-            // macOS 14+ 启用 ScreenCaptureKit 原生 GPU 零拷贝 NV12（BT.709）直通 VideoToolbox 硬件编码：
-            // 彻底免去每帧 8.3MB GPU→CPU 显存回读与 CPU vImage 软转，静屏 4:4:4 无损补丁改由 SCScreenshotManager 按需单次抓取 RGB。
-            if #available(macOS 14.0, *) {
-                scCfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-                scCfg.colorMatrix = kCVImageBufferYCbCrMatrix_ITU_R_709_2
-                self.usingNativeNv12 = true
-            } else {
-                scCfg.pixelFormat = kCVPixelFormatType_32BGRA
-                self.usingNativeNv12 = false
-            }
-            scCfg.colorSpaceName = CGColorSpace.sRGB
-            // 画面不含硬件光标：客户端保留 0ms 原生光标并按需同步形状，消除延迟与静置移动鼠标时的多余编码。
-            scCfg.showsCursor = false
-            // queueDepth = 5：避免 latestPixelBuffer 钉住 1 帧 IOSurface 时采集池饥饿掉帧（原 queueDepth=2 仅剩 1 块可用缓冲）。
-            scCfg.queueDepth = 5
-            scCfg.capturesAudio = true
-            scCfg.excludesCurrentProcessAudio = true
-            scCfg.sampleRate = 48000
-            scCfg.channelCount = 2
-
-            let scStream = SCStream(filter: filter, configuration: scCfg, delegate: self)
-            do {
-                try scStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: self.videoQueue)
-                try? scStream.addStreamOutput(self, type: .audio, sampleHandlerQueue: self.audioQueue)
-                scStream.startCapture { [weak self] capErr in
-                    guard let self = self, !self.closed else { return }
-                    self.queue.async { self.switchingDisplay = false }
-                    if capErr != nil {
-                        self.stream = nil
-                    }
+            guard let self = self else { return }
+            self.queue.async { [weak self] in
+                guard let self = self, !self.closed, self.captureGen == gen else { return }
+                guard error == nil, let displays = content?.displays, !displays.isEmpty else {
+                    self.captureStarting = false
+                    self.switchingDisplay = false
+                    let mainId = CGMainDisplayID()
+                    let bounds = CGDisplayBounds(mainId)
                     let resp = ServerHello(
-                        ok: true,
-                        error: capErr?.localizedDescription,
-                        agentVersion: kAgentVersion,
-                        agentBuild: kAgentBuild,
-                        width: Int(self.displayBounds.width),
-                        height: Int(self.displayBounds.height),
-                        pixelWidth: capW,
-                        pixelHeight: capH,
-                        scaleFactor: self.displayScale,
-                        screenRecording: capErr == nil,
-                        accessibility: AXIsProcessTrusted(),
-                        displayCount: displays.count,
-                        activeDisplay: idx,
-                        codec: enc.isHevc ? "hevc" : "h264",
+                        ok: true, error: nil, agentVersion: kAgentVersion, agentBuild: kAgentBuild,
+                        width: max(640, Int(bounds.width)), height: max(480, Int(bounds.height)),
+                        pixelWidth: max(640, Int(bounds.width)), pixelHeight: max(480, Int(bounds.height)),
+                        scaleFactor: 1.0, screenRecording: false, accessibility: accessOk,
+                        displayCount: 0, activeDisplay: 0,
+                        codec: "h264",
                         udpPort: self.udpSessionId != 0 ? Int(self.config.listenPort) : nil,
                         udpSessionId: self.udpSessionId != 0 ? self.udpSessionId : nil,
                         udpKey: self.udpKeyBase64
                     )
                     if let data = try? JSONEncoder().encode(resp) {
-                        self.queue.async { [weak self] in
-                            guard let self = self, !self.closed else { return }
-                            self.sendRaw(makePacket(type: .authHello, timestampUs: nowMicros(), payload: data))
-                            self.inFlightLock.lock()
-                            self.initialHelloReplied = true
-                            self.inFlightLock.unlock()
-                            // 握手回包落入发送队列后再放行视频/音频并强制补发一个干净 IDR，彻底杜绝首帧抢跑破坏握手协议。
-                            self.encoder?.requestKeyframe()
-                            self.startTimers()
+                        self.sendRaw(makePacket(type: .authHello, timestampUs: nowMicros(), payload: data))
+                        self.inFlightLock.lock()
+                        self.initialHelloReplied = true
+                        self.inFlightLock.unlock()
+                    }
+                    self.startTimers()
+                    return
+                }
+
+                self.totalDisplays = displays.count
+                var idx = min(self.activeDisplayIndex, displays.count - 1)
+                if let wantedID = self.preferredDisplayID {
+                    if let matchedIdx = displays.firstIndex(where: { $0.displayID == wantedID }) {
+                        idx = matchedIdx
+                    } else if retryCount < 4 {
+                        self.queue.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                            guard let self = self, !self.closed, self.captureGen == gen else { return }
+                            self.startCaptureAndReplyHello(retryCount: retryCount + 1)
                         }
-                    } else {
-                        self.startTimers()
+                        return
                     }
                 }
-                self.stream = scStream
-            } catch {
+                self.activeDisplayIndex = idx
+                let display = displays[idx]
+                let liveBounds = CGDisplayBounds(display.displayID)
+                self.displayBoundsLock.lock()
+                self.activeDisplayID = display.displayID
+                self.displayBounds = liveBounds
+                self.displayBoundsLock.unlock()
+                let mode = CGDisplayCopyDisplayMode(display.displayID)
+                let scale = (mode != nil && liveBounds.width > 0) ? Double(mode!.pixelWidth) / Double(liveBounds.width) : 2.0
+                self.displayScale = max(1.0, scale)
+                let (capW, capH) = self.computeCaptureDimensions(logicalW: Int(liveBounds.width), logicalH: Int(liveBounds.height), scale: self.displayScale)
+                self.captureWidth = capW
+                self.captureHeight = capH
+                let displayHz = mode?.refreshRate ?? 60.0
+                let effectiveFps = self.resolveTargetFps(displayHz: displayHz, capW: capW)
+                self.currentFps = effectiveFps
+                let maxCapKbps = (self.udpSessionId != 0) ? 85000 : 20000
+                self.adaptiveBitrateKbps = self.computeScaledBitrate(baseKbps: self.baseBitrateKbps, fps: effectiveFps, capKbps: maxCapKbps)
+                self.patchQueue.async { [weak self] in self?.patchEncoder.reset() }
+
+                let enc = H264Encoder { [weak self] isKey, isHevc, tsUs, encUs, annexB in
+                    self?.sendVideoFrame(isKey: isKey, isHevc: isHevc, tsUs: tsUs, encUs: encUs, annexB: annexB)
+                }
+                #if arch(arm64)
+                let encQuality: Float = self.singleLayerHighRefresh ? 0.94 : ((self.currentQuality == "retina") ? 0.88 : (self.currentQuality == "smooth" ? 0.72 : 0.80))
+                #else
+                let encQuality: Float = self.singleLayerHighRefresh ? 0.90 : ((self.currentQuality == "retina") ? 0.82 : (self.currentQuality == "smooth" ? 0.68 : 0.76))
+                #endif
+                enc.configure(width: capW, height: capH, fps: effectiveFps, bitrateKbps: self.adaptiveBitrateKbps, preferHevc: self.preferHevc, quality: encQuality)
+                self.encoder = enc
+
+                let filter = SCContentFilter(display: display, excludingWindows: [])
+                self.activeFilter = filter
+                let scCfg = SCStreamConfiguration()
+                scCfg.width = capW
+                scCfg.height = capH
+                scCfg.scalesToFit = true
+                scCfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(effectiveFps))
+                if #available(macOS 14.0, *) {
+                    scCfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+                    scCfg.colorMatrix = kCVImageBufferYCbCrMatrix_ITU_R_709_2
+                    self.usingNativeNv12 = true
+                } else {
+                    scCfg.pixelFormat = kCVPixelFormatType_32BGRA
+                    self.usingNativeNv12 = false
+                }
+                scCfg.colorSpaceName = CGColorSpace.sRGB
+                scCfg.showsCursor = false
+                scCfg.queueDepth = 5
+                scCfg.capturesAudio = true
+                scCfg.excludesCurrentProcessAudio = true
+                scCfg.sampleRate = 48000
+                scCfg.channelCount = 2
+
+                let scStream = SCStream(filter: filter, configuration: scCfg, delegate: self)
+                do {
+                    try scStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: self.videoQueue)
+                    try? scStream.addStreamOutput(self, type: .audio, sampleHandlerQueue: self.audioQueue)
+                    self.stream = scStream
+                    scStream.startCapture { [weak self] capErr in
+                        guard let self = self else { return }
+                        self.queue.async { [weak self] in
+                            guard let self = self, !self.closed, self.captureGen == gen else {
+                                if capErr == nil { scStream.stopCapture { _ in } }
+                                return
+                            }
+                            self.captureStarting = false
+                            self.switchingDisplay = false
+                            if capErr != nil {
+                                self.stream = nil
+                            }
+                            let resp = ServerHello(
+                                ok: true,
+                                error: capErr?.localizedDescription,
+                                agentVersion: kAgentVersion,
+                                agentBuild: kAgentBuild,
+                                width: Int(liveBounds.width),
+                                height: Int(liveBounds.height),
+                                pixelWidth: capW,
+                                pixelHeight: capH,
+                                scaleFactor: self.displayScale,
+                                screenRecording: capErr == nil,
+                                accessibility: AXIsProcessTrusted(),
+                                displayCount: displays.count,
+                                activeDisplay: idx,
+                                codec: enc.isHevc ? "hevc" : "h264",
+                                udpPort: self.udpSessionId != 0 ? Int(self.config.listenPort) : nil,
+                                udpSessionId: self.udpSessionId != 0 ? self.udpSessionId : nil,
+                                udpKey: self.udpKeyBase64
+                            )
+                            if let data = try? JSONEncoder().encode(resp) {
+                                self.sendRaw(makePacket(type: .authHello, timestampUs: nowMicros(), payload: data))
+                                self.inFlightLock.lock()
+                                self.initialHelloReplied = true
+                                self.inFlightLock.unlock()
+                                self.encoder?.requestKeyframe()
+                            }
+                            self.startTimers()
+                        }
+                    }
+                } catch {
+                    self.captureStarting = false
+                    self.switchingDisplay = false
+                    self.stream = nil
                 self.sendErrorHello("启动 ScreenCaptureKit 失败：\(error.localizedDescription)")
             }
         }
@@ -1860,8 +1924,20 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         queue.async { [weak self] in
-            guard let self = self, !self.closed, !self.switchingDisplay, self.stream === stream else { return }
-            self.sendEvent(["t": "notice", "msg": "画面采集已中断：\(error.localizedDescription)"])
+            guard let self = self, !self.closed, self.stream === stream else { return }
+            self.stream = nil
+            self.encoder?.invalidate()
+            self.encoder = nil
+            self.inFlightLock.lock()
+            self.latestPixelBuffer = nil
+            self.inFlightLock.unlock()
+            guard !self.switchingDisplay else { return }
+            self.sendEvent(["t": "notice", "msg": "画面采集已中断（锁屏或显示变更），正在自动恢复…"])
+            let gen = self.captureGen
+            self.queue.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+                guard let self = self, !self.closed, self.stream == nil, !self.captureStarting, self.captureGen == gen else { return }
+                self.startCaptureAndReplyHello()
+            }
         }
     }
 
@@ -1983,7 +2059,9 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
         let pt = DispatchSource.makeTimerSource(queue: patchQueue)
         pt.schedule(deadline: .now() + 0.12, repeating: 0.12)
         pt.setEventHandler { [weak self] in
-            self?.tryEmitStaticLosslessPatch()
+            autoreleasepool {
+                self?.tryEmitStaticLosslessPatch()
+            }
         }
         pt.resume()
         patchTimer = pt
@@ -2057,7 +2135,19 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
 
             let screenNow = (self.stream != nil) || CGPreflightScreenCaptureAccess()
             let accessNow = AXIsProcessTrusted()
-            if screenNow && self.stream == nil {
+            // 每 2 秒低频刷新缓存的显示器边界，避免高频鼠标事件在热路径调用 CGDisplayBounds。
+            self.displayBoundsLock.lock()
+            let did = self.activeDisplayID
+            self.displayBoundsLock.unlock()
+            if did != 0 {
+                let live = CGDisplayBounds(did)
+                if live.width >= 320 && live.height >= 240 {
+                    self.displayBoundsLock.lock()
+                    self.displayBounds = live
+                    self.displayBoundsLock.unlock()
+                }
+            }
+            if screenNow && self.stream == nil && !self.captureStarting {
                 self.startCaptureAndReplyHello()
             }
 
@@ -2619,8 +2709,14 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
 
     private func restartCapture() {
         switchingDisplay = true
+        captureGen &+= 1
+        captureStarting = false
+        let gen = captureGen
         inFlightLock.lock()
+        latestPixelBuffer = nil
+        patchGen &+= 1
         patchResetAll = true
+        droppedWhileBacklogged = false
         let wasVisible = patchVisibleOnClient
         let wipeForSingleLayer = singleLayerHighRefresh
         patchVisibleOnClient = false
@@ -2631,9 +2727,12 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
         encoder?.invalidate()
         encoder = nil
         if let s = stream {
+            stream = nil
             s.stopCapture { [weak self] _ in
-                self?.stream = nil
-                self?.startCaptureAndReplyHello()
+                self?.queue.async { [weak self] in
+                    guard let self = self, !self.closed, self.captureGen == gen else { return }
+                    self.startCaptureAndReplyHello()
+                }
             }
         } else {
             startCaptureAndReplyHello()
@@ -2642,15 +2741,8 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
 
     private func mapPoint(nx: Double, ny: Double) -> CGPoint {
         displayBoundsLock.lock()
-        let did = activeDisplayID
-        var b = displayBounds
+        let b = displayBounds
         displayBoundsLock.unlock()
-        if did != 0 {
-            let live = CGDisplayBounds(did)
-            if live.width >= 320 && live.height >= 240 {
-                b = live
-            }
-        }
         let cx = max(0.0, min(1.0, nx))
         let cy = max(0.0, min(1.0, ny))
         return CGPoint(
@@ -3844,8 +3936,10 @@ func runMain() {
     signal(SIGTERM, SIG_IGN)
     let sigTermSrc = DispatchSource.makeSignalSource(signal: SIGTERM, queue: DispatchQueue.global())
     sigTermSrc.setEventHandler {
-        MacVirtualMicSink.restoreDefaultInputOnExit()
+        activeSession?.stop()
         p2pCoordinator?.stop()
+        _ = MacAdaptiveDisplayManager.shared.restore(owner: UUID(), force: true)
+        MacVirtualMicSink.restoreDefaultInputOnExit()
         exit(0)
     }
     sigTermSrc.resume()
@@ -3868,12 +3962,14 @@ func runMain() {
         onRestart: {
             activeSession?.stop()
             p2pCoordinator?.stop()
+            _ = MacAdaptiveDisplayManager.shared.restore(owner: UUID(), force: true)
             MacVirtualMicSink.restoreDefaultInputOnExit()
             performMacAgentSelfRestart()
         },
         onStop: {
             activeSession?.stop()
             p2pCoordinator?.stop()
+            _ = MacAdaptiveDisplayManager.shared.restore(owner: UUID(), force: true)
             MacVirtualMicSink.restoreDefaultInputOnExit()
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/bin/launchctl")

@@ -50,6 +50,7 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
     internal static (int W, int H) SecureVideoSize(int srcW, int srcH, int targetW, int targetH)
     {
         var (w, h) = WinStreamVirtualDisplayManager.NormalizeTargetResolution(targetW, targetH);
+        if (srcW <= 0 || srcH <= 0) return (w, h);
         var sx = (double)w / srcW;
         var sy = (double)h / srcH;
         if (Math.Max(sx, sy) <= Math.Min(sx, sy) * 1.08)
@@ -137,6 +138,9 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
         // 避免纯移动光标在静屏上被误判为采集停滞而反复激活虚拟屏、回退 GDI 并改变画面尺寸。
         private long _lastContentInputMs;
         private volatile bool _lastDispatchScaleOnly;
+        private long _displayDispatchSeq;
+        private long _lastDispatchedSeq;
+        private volatile bool _secureDesktopNoticeSent;
         private readonly DisplayRetry _displayRetry = new(() => Environment.TickCount64);
         private long _lastDisplayDeferredLogMs = -30000;
         private double _adaptiveBitrateScale = 1.0;
@@ -279,17 +283,21 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
                     ms.Write(buf, 0, n);
                     var arr = ms.GetBuffer();
                     int len = (int)ms.Length;
-                    while (true)
+                    int readOffset = 0;
+                    while (readOffset < len)
                     {
-                        int nl = Array.IndexOf(arr, (byte)'\n', 0, len);
+                        int nl = Array.IndexOf(arr, (byte)'\n', readOffset, len - readOffset);
                         if (nl < 0) break;
-                        var line = new byte[nl];
-                        Buffer.BlockCopy(arr, 0, line, 0, nl);
-                        int remain = len - nl - 1;
-                        if (remain > 0) Buffer.BlockCopy(arr, nl + 1, arr, 0, remain);
+                        int lineLen = nl - readOffset;
+                        if (lineLen > 0)
+                            HandleMediaControlJson(arr.AsMemory(readOffset, lineLen));
+                        readOffset = nl + 1;
+                    }
+                    if (readOffset > 0)
+                    {
+                        int remain = len - readOffset;
+                        if (remain > 0) Buffer.BlockCopy(arr, readOffset, arr, 0, remain);
                         ms.SetLength(remain);
-                        len = remain;
-                        if (line.Length > 0) HandleMediaControlJson(line);
                     }
                     if (ms.Length > 4 * 1024 * 1024) ms.SetLength(0); // 防御性：异常超长弃行。
                 }
@@ -381,15 +389,15 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
 
             if (packetType == (byte)P2pPacketType.MediaControl && datagram.Length > 1)
             {
-                HandleMediaControlJson(datagram.Span[1..]);
+                HandleMediaControlJson(datagram[1..]);
             }
         }
 
-        private void HandleMediaControlJson(ReadOnlySpan<byte> utf8Json)
+        private void HandleMediaControlJson(ReadOnlyMemory<byte> utf8Json)
         {
             try
             {
-                using var doc = JsonDocument.Parse(utf8Json.ToArray());
+                using var doc = JsonDocument.Parse(utf8Json);
                 var root = doc.RootElement;
                 if (!root.TryGetProperty("t", out var tProp)) return;
                 var type = tProp.GetString();
@@ -441,6 +449,11 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
                                 _adaptResolution = nextAr;
                                 _adaptResolutionDirty = true;
                             }
+                        }
+                        if (!_adaptResolution && _clientScalePercent >= 100)
+                        {
+                            _displayScaleOnly = true;
+                            _adaptResolutionDirty = true;
                         }
                         if (wantsHevc != _clientSupportsHevc)
                         {
@@ -573,12 +586,13 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
                             {
                                 // 保持远程默认分辨率，仅调整系统 DPI 缩放
                             }
-                            if (root.TryGetProperty("scale", out var asProp) && asProp.TryGetDouble(out var asc)
-                                && asc >= 0.75 && asc <= 3.0)
+                            double asc = 0;
+                            var hasScaleProp = root.TryGetProperty("scale", out var asProp) && asProp.TryGetDouble(out asc);
+                            if (hasScaleProp && asc >= 0.75 && asc <= 3.0)
                             {
                                 _clientScalePercent = RemoteFlow.Core.MacStream.MacStreamProtocol.NormalizeDisplayScalePercent((int)Math.Round(asc * 100));
                             }
-                            else if (!nextOn)
+                            else if (!nextOn || (scaleOnly && (!hasScaleProp || asc <= 0)))
                             {
                                 _clientScalePercent = 0;
                             }
@@ -1025,18 +1039,25 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
                         if (isTransientDeferral)
                         {
                             var deferredNow = Environment.TickCount64;
-                            if (_lastDispatchScaleOnly) _displayScaleOnly = true;
+                            // 仅当期间未下发更新的显示命令时才回填 scaleOnly，避免过期回复覆盖用户新切换的分辨率适配。
+                            if (_lastDispatchScaleOnly
+                                && Volatile.Read(ref _displayDispatchSeq) == Volatile.Read(ref _lastDispatchedSeq))
+                            {
+                                _displayScaleOnly = true;
+                            }
                             _displayRetry.Defer();
                             _adaptResolutionDirty = true;
                             _virtualDisplayResizePending = true;
-                            if (deferredNow - Volatile.Read(ref _lastDisplayDeferredLogMs) >= 4000)
+                            if (!_secureDesktopNoticeSent && deferredNow - Volatile.Read(ref _lastDisplayDeferredLogMs) >= 4000)
                             {
+                                _secureDesktopNoticeSent = true;
                                 Volatile.Write(ref _lastDisplayDeferredLogMs, deferredNow);
                                 _logger.LogInformation("WinStream 显示设置被暂缓（{Summary}），已排队在桌面可用后自动重试（会话 {SessionId}）", summary, _sessionId);
                                 _ = SendControlJsonAsync(new { t = "notice", msg = summary });
                             }
                             return;
                         }
+                        _secureDesktopNoticeSent = false;
                         _lastDispatchScaleOnly = false;
                         if (!string.IsNullOrWhiteSpace(summary))
                         {
@@ -1297,7 +1318,7 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
                     // • 正常解锁桌面：走进程内零拷贝 DXGI GPU -> NVENC（60fps 零 PCIe 拷贝），同时由服务接管零 UIPI 输入；
                     // • 一旦检测到本会话为断开的 RDP（WTSDisconnected）或锁屏/UAC 安全桌面，立刻释放本会话 DXGI 并无缝切入 SYSTEM 控制台抓屏，
                     //   让用户直接看到物理锁屏并输密码解锁；解锁稳定 600ms 后自动交回本进程零拷贝 DXGI GPU！
-                    var isWtsDisconnected = IsCurrentWtsSessionDisconnected();
+                    var isWtsDisconnected = IsCurrentWtsSessionDisconnectedCached();
                     if (isWtsDisconnected && capture is not null)
                     {
                         capture.Dispose();
@@ -1315,7 +1336,7 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
                         }
                     }
 
-                    var localSessionBlocked = isWtsDisconnected || IsInputDesktopInaccessible();
+                    var localSessionBlocked = isWtsDisconnected || IsInputDesktopInaccessibleCached();
                     if (activeBroker is { IsConnected: true })
                     {
                         if (localSessionBlocked && !usingBrokerCapture)
@@ -1415,15 +1436,31 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
                     // • 特权服务未更新（旧版 Worker 会忽略新消息）时：交互桌面会话回退本进程直调物理模式/CCD DPI，
                     //   物理屏不支持目标分辨率时回退旧版虚拟屏协议，避免“分辨率和缩放点了没反应”；
                     // • 无特权服务时同样走本进程直调。
+                    if (activeBroker is { IsConnected: true, IsSecureDesktop: false } && _secureDesktopNoticeSent)
+                    {
+                        _secureDesktopNoticeSent = false;
+                        if (_adaptResolutionDirty) _displayRetry.Reset();
+                    }
+
                     if (_adaptResolutionDirty
                         && nowMs - _lastAdaptApplyMs >= 400
                         && _displayRetry.IsDue)
                     {
                         var connectedBroker = activeBroker is { IsConnected: true } cb ? cb : null;
                         var canApplyDirect = !usingBrokerCapture && !isWtsDisconnected && Environment.UserInteractive;
+                        // 安全桌面期间暂停下发显示设置（每轮锁屏仅提示一次，解锁后立即触发），避免每 2 秒空转与 4 秒反复闪横幅。
+                        if (connectedBroker is { IsSecureDesktop: true })
+                        {
+                            if (!_secureDesktopNoticeSent)
+                            {
+                                _secureDesktopNoticeSent = true;
+                                _logger.LogInformation("WinStream 当前处于安全桌面，暂缓下发显示设置，解锁后自动应用（会话 {SessionId}）", _sessionId);
+                                _ = SendControlJsonAsync(new { t = "notice", msg = "当前处于安全桌面，解锁后将自动应用显示设置" });
+                            }
+                        }
                         // 若特权服务刚连上、新版协议探测尚未回包（<600ms），或当前锁屏/断开且服务尚未连上：
                         // 保留 _adaptResolutionDirty 等待就绪，绝不提前消费丢弃！
-                        if ((connectedBroker is not null && !connectedBroker.IsDisplaySettingsCapabilityKnown)
+                        else if ((connectedBroker is not null && !connectedBroker.IsDisplaySettingsCapabilityKnown)
                             || (connectedBroker is null && !canApplyDirect))
                         {
                             // 等待下一轮主循环
@@ -1435,6 +1472,8 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
                         var scaleOnly = _displayScaleOnly;
                         _displayScaleOnly = false;
                         _lastDispatchScaleOnly = scaleOnly;
+                        var seq = Interlocked.Increment(ref _displayDispatchSeq);
+                        Volatile.Write(ref _lastDispatchedSeq, seq);
                         var displayBroker = connectedBroker is { SupportsDisplaySettings: true } db ? db : null;
 
                         if (scaleOnly)
@@ -1540,16 +1579,9 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
                                         _idrRequested = true;
                                     }
                                 }
-                                else if (_clientScalePercent >= 100
-                                    && WinStreamVirtualDisplayManager.TryApplyDisplayDpiScale(_requestedDisplay, _clientScalePercent, out var fallbackDpiChanged, msg => _logger.LogInformation("{Msg}", msg)))
-                                {
-                                    _dpiScaleAdapted = true;
-                                    if (fallbackDpiChanged) { _qualityChanged = true; _idrRequested = true; }
-                                    _ = SendControlJsonAsync(new { t = "notice", msg = $"物理显示器不支持 {normW} × {normH}，已保留原生分辨率并将缩放设为 {_clientScalePercent}%" });
-                                }
                                 else if (connectedBroker is not null)
                                 {
-                                    // 物理屏不支持目标分辨率：回退旧版虚拟屏协议启用 MttVDD（旧版服务也支持这些消息）。
+                                    // 物理屏不支持目标分辨率：优先回退旧版虚拟屏协议启用 MttVDD（避免被纯 DPI 缩放分支提前短路）。
                                     if (_physicalDisplayAdapted)
                                     {
                                         WinStreamVirtualDisplayManager.RestorePhysicalDisplayResolution(msg => _logger.LogInformation("{Msg}", msg));
@@ -1561,6 +1593,13 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
                                     lastVirtualDisplayRequestMs = nowMs;
                                     connectedBroker.ActivateVirtualDisplay(normW, normH, desiredHz);
                                     _ = SendControlJsonAsync(new { t = "notice", msg = $"当前物理显示器不支持 {normW} × {normH}，已启用虚拟显示器匹配本地显示分辨率" });
+                                }
+                                else if (_clientScalePercent >= 100
+                                    && WinStreamVirtualDisplayManager.TryApplyDisplayDpiScale(_requestedDisplay, _clientScalePercent, out var fallbackDpiChanged, msg => _logger.LogInformation("{Msg}", msg)))
+                                {
+                                    _dpiScaleAdapted = true;
+                                    if (fallbackDpiChanged) { _qualityChanged = true; _idrRequested = true; }
+                                    _ = SendControlJsonAsync(new { t = "notice", msg = $"物理显示器不支持 {normW} × {normH}，已保留原生分辨率并将缩放设为 {_clientScalePercent}%" });
                                 }
                                 else
                                 {
@@ -1585,23 +1624,28 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
                             }
                             else if (canApplyDirect)
                             {
-                                if (_dpiScaleAdapted)
-                                {
-                                    _dpiScaleAdapted = false;
-                                    restoredAny |= WinStreamVirtualDisplayManager.RestoreDisplayDpiScale(msg => _logger.LogInformation("{Msg}", msg));
-                                }
-                                if (_physicalDisplayAdapted)
-                                {
-                                    _physicalDisplayAdapted = false;
-                                    restoredAny |= WinStreamVirtualDisplayManager.RestorePhysicalDisplayResolution(msg => _logger.LogInformation("{Msg}", msg));
-                                }
+                                // 正确顺序：先回收虚拟屏让物理显示器重新上线，再还原物理分辨率与系统 DPI。
                                 if (_virtualDisplayActivatedForAdapt || WinStreamVirtualDisplayManager.IsVirtualDisplayEnabled())
                                 {
                                     _virtualDisplayActivatedForAdapt = false;
                                     virtualDisplayRequested = false;
                                     _virtualDisplayResizePending = false;
                                     restoredAny = true;
-                                    if (connectedBroker is not null) connectedBroker.DeactivateVirtualDisplay();
+                                    if (connectedBroker is not null)
+                                    {
+                                        connectedBroker.DeactivateVirtualDisplay();
+                                        Thread.Sleep(350);
+                                    }
+                                }
+                                if (_physicalDisplayAdapted)
+                                {
+                                    _physicalDisplayAdapted = false;
+                                    restoredAny |= WinStreamVirtualDisplayManager.RestorePhysicalDisplayResolution(msg => _logger.LogInformation("{Msg}", msg));
+                                }
+                                if (_dpiScaleAdapted)
+                                {
+                                    _dpiScaleAdapted = false;
+                                    restoredAny |= WinStreamVirtualDisplayManager.RestoreDisplayDpiScale(msg => _logger.LogInformation("{Msg}", msg));
                                 }
                                 if (restoredAny)
                                 {
@@ -2255,9 +2299,12 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
                             : (lastCpuFrameForPatch is { } c && (snap = c).BgraBuffer.Length > 0);
                         if (hasSnap)
                         {
-                            // 拷贝快照给后台压缩任务，避免与下一帧采集缓冲竞争。
-                            var snapCopy = new byte[snap.Height * snap.Stride];
-                            Buffer.BlockCopy(snap.BgraBuffer, 0, snapCopy, 0, snapCopy.Length);
+                            // 复用持久快照缓冲（因外层已确保上一轮 patchSendTask 已完成，无并发读写竞争），消除每次静屏 8~33MB LOH 分配。
+                            var snapBytes = snap.Height * snap.Stride;
+                            if (_patchSnapBuf is null || _patchSnapBuf.Length < snapBytes)
+                                _patchSnapBuf = new byte[snapBytes];
+                            var snapCopy = _patchSnapBuf;
+                            Buffer.BlockCopy(snap.BgraBuffer, 0, snapCopy, 0, snapBytes);
                             var snapW = snap.Width;
                             var snapH = snap.Height;
                             var snapStride = snap.Stride;
@@ -2510,11 +2557,6 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
                 catch (Exception ex) { _logger.LogDebug(ex, "WinStream 遥测发送失败"); }
                 encoder?.Dispose();
                 capture?.Dispose();
-                if (_physicalDisplayAdapted)
-                {
-                    _physicalDisplayAdapted = false;
-                    try { WinStreamVirtualDisplayManager.RestorePhysicalDisplayResolution(msg => _logger.LogInformation("{Msg}", msg)); } catch { }
-                }
                 var brokerToDispose = _broker;
                 _broker = null;
                 if (brokerToDispose is not null)
@@ -2528,6 +2570,20 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
                     }
                     try { brokerToDispose.ReleaseAllInputs(); } catch { }
                     brokerToDispose.Dispose();
+                    if (virtualDisplayRequested && (_physicalDisplayAdapted || _dpiScaleAdapted))
+                    {
+                        try { Thread.Sleep(250); } catch { }
+                    }
+                }
+                if (_physicalDisplayAdapted)
+                {
+                    _physicalDisplayAdapted = false;
+                    try { WinStreamVirtualDisplayManager.RestorePhysicalDisplayResolution(msg => _logger.LogInformation("{Msg}", msg)); } catch { }
+                }
+                if (_dpiScaleAdapted)
+                {
+                    _dpiScaleAdapted = false;
+                    try { WinStreamVirtualDisplayManager.RestoreDisplayDpiScale(msg => _logger.LogInformation("{Msg}", msg)); } catch { }
                 }
                 _injector.ReleaseAllInputs();
                 _clipFileReceiver.Dispose();
@@ -2820,6 +2876,32 @@ public sealed class WinStreamHostSessionFactory(ILoggerFactory loggerFactory) : 
 
         [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
         private static extern IntPtr OpenInputDesktop(uint dwFlags, bool fInherit, uint dwDesiredAccess);
+
+        private byte[]? _patchSnapBuf;
+        private long _cachedWtsCheckTicks;
+        private bool _cachedWtsDisconnected;
+        private long _cachedDesktopCheckTicks;
+        private bool _cachedDesktopInaccessible;
+
+        private bool IsCurrentWtsSessionDisconnectedCached()
+        {
+            var now = Environment.TickCount64;
+            if (_cachedWtsCheckTicks != 0 && now - _cachedWtsCheckTicks < 200)
+                return _cachedWtsDisconnected;
+            _cachedWtsDisconnected = IsCurrentWtsSessionDisconnected();
+            _cachedWtsCheckTicks = now;
+            return _cachedWtsDisconnected;
+        }
+
+        private bool IsInputDesktopInaccessibleCached()
+        {
+            var now = Environment.TickCount64;
+            if (_cachedDesktopCheckTicks != 0 && now - _cachedDesktopCheckTicks < 200)
+                return _cachedDesktopInaccessible;
+            _cachedDesktopInaccessible = IsInputDesktopInaccessible();
+            _cachedDesktopCheckTicks = now;
+            return _cachedDesktopInaccessible;
+        }
 
         private int _cachedMonitorRefreshHz = 60;
         private string? _cachedMonitorRefreshDevice;

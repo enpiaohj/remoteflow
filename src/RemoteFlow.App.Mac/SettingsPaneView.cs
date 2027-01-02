@@ -167,6 +167,20 @@ public sealed class SettingsPaneView : NSView
         }
     }
 
+    private static readonly SettingsTab[] TabMapping =
+    [
+        SettingsTab.General,
+        SettingsTab.Rdp,
+        SettingsTab.Ssh,
+        SettingsTab.Vnc,
+        SettingsTab.Proxy,
+        SettingsTab.P2p,
+        SettingsTab.Security,
+        SettingsTab.Cloud,
+        SettingsTab.Data,
+        SettingsTab.About,
+    ];
+
     private void Select(int index)
     {
         foreach (var v in _content.Subviews.ToArray())
@@ -177,6 +191,11 @@ public sealed class SettingsPaneView : NSView
         for (var i = 0; i < _tabButtons.Count; i++)
         {
             _tabButtons[i].SetActive(i == index);
+        }
+
+        if (index >= 0 && index < TabMapping.Length)
+        {
+            _vm.ActiveTab = TabMapping[index];
         }
 
         var page = _pages[index].Value;

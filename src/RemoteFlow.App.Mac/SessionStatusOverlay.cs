@@ -195,6 +195,19 @@ internal sealed class SessionStatusOverlay : NSView
         Hidden = true;
     }
 
+    public override void ViewWillMoveToWindow(NSWindow? newWindow)
+    {
+        if (newWindow is null)
+            _spinner.StopAnimation(this);
+        base.ViewWillMoveToWindow(newWindow);
+    }
+
+    // 遮罩可见时截断指针/滚轮事件，避免点击状态页透传到下方会话视图触发远端输入。
+    public override void MouseDown(NSEvent theEvent) { if (Hidden) base.MouseDown(theEvent); }
+    public override void RightMouseDown(NSEvent theEvent) { if (Hidden) base.RightMouseDown(theEvent); }
+    public override void OtherMouseDown(NSEvent theEvent) { if (Hidden) base.OtherMouseDown(theEvent); }
+    public override void ScrollWheel(NSEvent theEvent) { if (Hidden) base.ScrollWheel(theEvent); }
+
     public override void ViewDidChangeEffectiveAppearance()
     {
         base.ViewDidChangeEffectiveAppearance();
@@ -204,6 +217,9 @@ internal sealed class SessionStatusOverlay : NSView
     public void RefreshTheme() => Palette.With(this, () =>
     {
         Layer!.BackgroundColor = Palette.PageGround(this).CGColor;
+        _titleLabel.TextColor = Palette.TextPrimary(this);
+        _subtitleLabel.TextColor = Palette.TextSecondary(this);
+        _messageLabel.TextColor = Palette.TextSecondary(this);
         var accent = _isError ? Palette.StatusDanger(this) : Palette.BrandDefault(this);
         _iconBadge.Layer!.BackgroundColor = accent.ColorWithAlphaComponent(0.12f).CGColor;
         _iconBadge.Layer.BorderColor = accent.ColorWithAlphaComponent(0.24f).CGColor;

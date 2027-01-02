@@ -939,26 +939,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         try
         {
             SelectedTab = WorkspaceTab;
-
-        _settingsPage.PropertyChanged += (_, e) =>
-        {
-            if (e.PropertyName is nameof(SettingsPageViewModel.ShowAccelerationStatus)
-                or nameof(SettingsPageViewModel.AccelerationStatusBrushKey)
-                or nameof(SettingsPageViewModel.IsAccelerationTransitioning)
-                or nameof(SettingsPageViewModel.CanStopAcceleration)
-                or nameof(SettingsPageViewModel.AccelerationStatusLabel)
-                or nameof(SettingsPageViewModel.AccelerationStatusDetail)
-                or nameof(SettingsPageViewModel.AccelerationStatusTooltip))
-            {
-                OnPropertyChanged(nameof(ShowAccelerationStatus));
-                OnPropertyChanged(nameof(AccelerationStatusBrushKey));
-                OnPropertyChanged(nameof(IsAccelerationTransitioning));
-                OnPropertyChanged(nameof(CanStopAcceleration));
-                OnPropertyChanged(nameof(AccelerationStatusLabel));
-                OnPropertyChanged(nameof(AccelerationStatusDetail));
-                OnPropertyChanged(nameof(AccelerationStatusTooltip));
-            }
-        };
         }
         finally
         {
@@ -1547,7 +1527,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         var wasSelected = ReferenceEquals(SelectedTab, tab);
 
-        tab.ActionRequested -= OnSessionActionRequested;
+        DetachSessionTabEvents(tab);
         tab.Dispose();
         Tabs.Remove(tab);
         if (ReferenceEquals(ReturnTab, tab))
@@ -2668,13 +2648,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         foreach (var tab in Tabs.OfType<SessionTabViewModel>())
         {
-            tab.ActionRequested -= OnSessionActionRequested;
-            tab.FullScreenHudExpandedChanged -= OnFullScreenHudExpandedChanged;
-            tab.StreamQualityPersisted -= OnStreamQualityPersisted;
-            tab.StreamRefreshRatePersisted -= OnStreamRefreshRatePersisted;
-            tab.StreamSingleLayerPersisted -= OnStreamSingleLayerPersisted;
-            tab.StreamAdaptResolutionPersisted -= OnStreamAdaptResolutionPersisted;
-            tab.StreamDefaultQualityRequested -= OnStreamDefaultQualityRequested;
+            DetachSessionTabEvents(tab);
             tab.Dispose();
         }
 
@@ -2682,5 +2656,18 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             tab.Dispose();
         }
+    }
+
+    private void DetachSessionTabEvents(SessionTabViewModel tab)
+    {
+        tab.ActionRequested -= OnSessionActionRequested;
+        tab.FullScreenHudExpandedChanged -= OnFullScreenHudExpandedChanged;
+        tab.StreamQualityPersisted -= OnStreamQualityPersisted;
+        tab.StreamRefreshRatePersisted -= OnStreamRefreshRatePersisted;
+        tab.StreamSingleLayerPersisted -= OnStreamSingleLayerPersisted;
+        tab.StreamAdaptResolutionPersisted -= OnStreamAdaptResolutionPersisted;
+        tab.StreamResolutionPresetPersisted -= OnStreamResolutionPresetPersisted;
+        tab.StreamDisplayScalePersisted -= OnStreamDisplayScalePersisted;
+        tab.StreamDefaultQualityRequested -= OnStreamDefaultQualityRequested;
     }
 }

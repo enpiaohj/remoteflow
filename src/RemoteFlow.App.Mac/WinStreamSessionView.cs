@@ -32,6 +32,10 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
     private readonly StreamClipboardSyncTracker _clipboardSync = new();
     private readonly SemaphoreSlim _clipFileSendGate = new(1, 1);
     private CancellationTokenSource? _clipFileSendCts;
+    private CancellationTokenSource? _clipboardRead;
+    private bool _pendingPaste;
+    private long _retryClipboardAfter;
+    private int _clipboardHelperFailCount;
     private NSTimer? _clipboardTimer;
     private NSTimer? _firstFrameTimer;
     private NSTimer? _resizeTimer;
@@ -97,6 +101,8 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
     public int DisplayScalePercent => _displayScalePercent;
     public int ResolvedAutoDisplayScalePercent => _resolvedAutoScalePercent;
     public event Action<bool>? AdaptResolutionToggled;
+    public event Action<string>? ResolutionPresetChanged;
+    public event Action<int>? DisplayScalePercentChanged;
     public bool HasMultipleDisplays => _session.DisplayCount > 1;
     public bool SupportsCtrlAltDel => true;
     public string FallbackStandardLabel => "标准 RDP";
@@ -305,6 +311,8 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
         RemoteFlow.Presentation.ViewModels.SettingsPageViewModel.SettingsSaved -= OnGlobalSettingsSaved;
         _clipboardTimer?.Invalidate();
         _clipboardTimer = null;
+        _clipboardRead?.Cancel();
+        _pendingPaste = false;
         _firstFrameTimer?.Invalidate();
         _firstFrameTimer = null;
         _resizeTimer?.Invalidate();
@@ -387,6 +395,8 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
                 : $"正在匹配客户端窗口分辨率，缩放 {scaleLabel}…");
         }
         AdaptResolutionToggled?.Invoke(adaptResolution);
+        ResolutionPresetChanged?.Invoke(normPreset);
+        if (!adaptResolution) DisplayScalePercentChanged?.Invoke(0);
         SessionChromeUpdated?.Invoke();
     }
 
@@ -395,20 +405,20 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
         var norm = RemoteFlow.Core.MacStream.MacStreamProtocol.NormalizeDisplayScalePercent(percent);
         _displayScalePercent = norm;
         _session.Profile.Rdp.WinStreamDisplayScalePercent = norm;
+        DisplayScalePercentChanged?.Invoke(norm);
         if (!_session.AdaptResolution)
         {
-            // 保持「远程默认」分辨率不变，仅调整远程 Windows 系统缩放比例
-            var backingScale = Math.Min((double)(Window?.BackingScaleFactor ?? 1), 2.0);
-            var physW = ((int)Math.Floor(_host.Bounds.Width * backingScale)) & ~1;
-            var physH = ((int)Math.Floor(_host.Bounds.Height * backingScale)) & ~1;
-            var remoteW = _session.RemoteWidth > 0 ? _session.RemoteWidth : physW;
-            var remoteH = _session.RemoteHeight > 0 ? _session.RemoteHeight : physH;
-            var autoScalePct = RemoteFlow.Core.MacStream.MacStreamProtocol.ResolveOptimalDisplayScalePercent(
-                remoteW, remoteH, physW, physH, backingScale);
-            _resolvedAutoScalePercent = autoScalePct;
-            var effectivePct = norm > 0 ? norm : autoScalePct;
-            _ = _session.SetDisplayScaleOnlyAsync(effectivePct / 100.0);
-            ShowToast(norm > 0 ? $"正在将远程缩放设为 {norm}%…" : $"正在将远程缩放设为自动（{autoScalePct}%）…");
+            // 保持「远程默认」分辨率不变，仅调整或还原远程 Windows 系统缩放比例（对齐 Windows 客户端语义）。
+            if (norm == 0)
+            {
+                _ = _session.SetDisplayScaleOnlyAsync(0);
+                ShowToast("已恢复远程默认缩放…");
+            }
+            else
+            {
+                _ = _session.SetDisplayScaleOnlyAsync(norm / 100.0);
+                ShowToast($"正在将远程缩放设为 {norm}%…");
+            }
             SessionChromeUpdated?.Invoke();
             return;
         }
@@ -443,7 +453,7 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
         var (targetW, targetH) = RemoteFlow.Core.MacStream.MacStreamProtocol.TryParseResolutionPreset(_resolutionPreset, out var pw, out var ph)
             ? (pw, ph)
             : (physW, physH);
-        if (targetW < 320 || targetH < 240) return;
+        if (targetW < 640 || targetH < 480) return;
 
         var autoScalePct = RemoteFlow.Core.MacStream.MacStreamProtocol.ResolveOptimalDisplayScalePercent(
             targetW, targetH, physW, physH, backingScale);
@@ -801,13 +811,84 @@ public sealed class WinStreamSessionView : NSView, IFastStreamSessionController
 
     private void OnFileTransferNotice(string message) => ShowToast(message);
 
+    private bool CanPushClipboard(bool force) =>
+        !_detached && !Hidden && Window is { } window && (force || window.IsKeyWindow)
+        && _session.State == ConnectionState.Connected && !_session.Profile.Vnc.ViewOnly;
+
     private void TryPushLocalClipboard(bool force = false)
     {
-        if (_detached || Hidden || Window is null || (!force && !Window.IsKeyWindow)
-            || _session.State != ConnectionState.Connected || _session.Profile.Vnc.ViewOnly)
+        if (!CanPushClipboard(force)) return;
+        if (_clipboardRead is not null)
+        {
+            _pendingPaste |= force;
             return;
+        }
+        if (!force && Environment.TickCount64 < _retryClipboardAfter) return;
+        var app = NSApplication.SharedApplication;
+        var count = NSPasteboard.GeneralPasteboard.ChangeCount;
+        if (!_clipboardSync.ShouldRead(count, force, app.Active)) return;
 
-        var (text, png, files) = _clipboardSync.TryTakeLocalUpdate(force);
+        if (!ClipboardReader.IsAvailable())
+        {
+            if (_clipboardHelperFailCount == 0)
+                _logger?.LogWarning("WinStream 未找到独立剪贴板读取进程 {Path}，回退到进程内同步读取", ClipboardReader.HelperPath);
+            _clipboardHelperFailCount = Math.Min(_clipboardHelperFailCount + 1, 8);
+            PushClipboardUpdate(force, count, snapshot: null);
+            return;
+        }
+
+        var read = _clipboardRead = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        _ = Task.Run(async () =>
+        {
+            StreamClipboardSyncTracker.Payload? result = null;
+            var launchFailed = false;
+            try { result = await ClipboardReader.ReadAsync(count, read.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                launchFailed = true;
+                if (_clipboardHelperFailCount == 0)
+                    _logger?.LogWarning(ex, "WinStream 剪贴板读取进程启动失败，将退避重试");
+                else
+                    _logger?.LogDebug("WinStream 剪贴板读取失败：{Type}", ex.GetType().Name);
+            }
+            app.BeginInvokeOnMainThread(() =>
+            {
+                var cancelled = read.IsCancellationRequested;
+                read.Dispose();
+                _clipboardRead = null;
+                var retry = _pendingPaste;
+                _pendingPaste = false;
+                if (_detached) return;
+                if (cancelled || result is null)
+                {
+                    if (launchFailed)
+                    {
+                        _clipboardHelperFailCount = Math.Min(_clipboardHelperFailCount + 1, 6);
+                        _retryClipboardAfter = Environment.TickCount64 + (1000L << _clipboardHelperFailCount);
+                    }
+                    else
+                    {
+                        _retryClipboardAfter = Environment.TickCount64 + (cancelled ? 3000 : 500);
+                    }
+                    if (cancelled) _logger?.LogInformation("WinStream 剪贴板读取超时，本次同步已跳过");
+                }
+                else if (CanPushClipboard(force))
+                {
+                    _clipboardHelperFailCount = 0;
+                    _retryClipboardAfter = 0;
+                    PushClipboardUpdate(force, count, result);
+                }
+                if (retry && CanPushClipboard(true)) TryPushLocalClipboard(force: true);
+            });
+        });
+    }
+
+    private void PushClipboardUpdate(bool force, nint count, StreamClipboardSyncTracker.Payload? snapshot)
+    {
+        var (text, png, files) = snapshot is not null
+            ? _clipboardSync.TryTakeLocalUpdate(force, snapshot: snapshot, expectedCount: count)
+            : _clipboardSync.TryTakeLocalUpdate(force);
         if (files is { Count: > 0 })
         {
             StartClipboardFileSend(files);

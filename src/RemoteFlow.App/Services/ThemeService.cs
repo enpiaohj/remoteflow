@@ -74,22 +74,32 @@ public sealed class ThemeService : RemoteFlow.Presentation.Host.IThemeService
             return;
         }
 
+        var wasApplied = _applied;
         IsDark = shouldUseDark;
         _applied = true;
 
         var dictionaries = System.Windows.Application.Current.Resources.MergedDictionaries;
-        var palette = new ResourceDictionary
-        {
-            Source = new Uri(shouldUseDark ? DarkThemeUri : LightThemeUri, UriKind.Relative)
-        };
+        // App.xaml 启动时已预合并 Theme.Light.xaml 在索引 0：首次应用浅色主题时直接复用，
+        // 避免重复解析同一份 XAML 并触发整棵可视化树的 DynamicResource 失效重算。
+        var reusePreloadedLight = !wasApplied && !shouldUseDark
+            && dictionaries.Count > PaletteIndex
+            && dictionaries[PaletteIndex].Source?.OriginalString.EndsWith("Theme.Light.xaml", StringComparison.OrdinalIgnoreCase) == true;
 
-        if (dictionaries.Count > PaletteIndex)
+        if (!reusePreloadedLight)
         {
-            dictionaries[PaletteIndex] = palette;
-        }
-        else
-        {
-            dictionaries.Insert(PaletteIndex, palette);
+            var palette = new ResourceDictionary
+            {
+                Source = new Uri(shouldUseDark ? DarkThemeUri : LightThemeUri, UriKind.Relative)
+            };
+
+            if (dictionaries.Count > PaletteIndex)
+            {
+                dictionaries[PaletteIndex] = palette;
+            }
+            else
+            {
+                dictionaries.Insert(PaletteIndex, palette);
+            }
         }
 
         ApplyGlassOverlay();

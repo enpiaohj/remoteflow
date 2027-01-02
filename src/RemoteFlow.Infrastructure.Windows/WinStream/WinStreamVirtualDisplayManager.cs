@@ -368,12 +368,13 @@ public static class WinStreamVirtualDisplayManager
                     return false;
                 }
 
-                // 关键顺序：先在虚拟屏仍在线时切回物理屏拓扑，让 DWM 无缝迁移到物理显示器！
-                var rc = SetDisplayConfig(0, IntPtr.Zero, 0, IntPtr.Zero, SdcApply | SdcTopologyInternal);
+                // 关键顺序：先在虚拟屏仍在线时恢复物理屏拓扑，让 DWM 无缝迁移到物理显示器！
+                // 优先尝试 SDC_TOPOLOGY_EXTEND（兼顾笔记本外接屏与多屏台式机，随后禁用虚拟屏即自然回到原有物理屏组合），
+                // 若失败再回退 SDC_TOPOLOGY_INTERNAL。
+                var rc = SetDisplayConfig(0, IntPtr.Zero, 0, IntPtr.Zero, SdcApply | SdcTopologyExtend);
                 if (rc != 0)
                 {
-                    // 台式机仅接外接 HDMI/DP 屏时 SDC_TOPOLOGY_INTERNAL 可能返回非 0，尝试切回默认拓扑。
-                    _ = SetDisplayConfig(0, IntPtr.Zero, 0, IntPtr.Zero, SdcApply | SdcTopologyExtend);
+                    rc = SetDisplayConfig(0, IntPtr.Zero, 0, IntPtr.Zero, SdcApply | SdcTopologyInternal);
                 }
                 Thread.Sleep(300);
 
@@ -1097,17 +1098,20 @@ public static class WinStreamVirtualDisplayManager
             if (_savedPhysicalMode is not { } saved)
                 return false;
 
-            _savedPhysicalMode = null;
             try
             {
                 var dm = new DEVMODE { dmSize = (ushort)Marshal.SizeOf<DEVMODE>() };
                 if (!EnumDisplaySettingsExW(saved.DeviceName, EnumCurrentSettings, ref dm, 0))
+                {
+                    log?.Invoke($"物理显示器 {saved.DeviceName} 暂不可读，保留原始分辨率快照待稍后还原。");
                     return false;
+                }
 
                 if (dm.dmPelsWidth == saved.Width
                     && dm.dmPelsHeight == saved.Height
                     && dm.dmDisplayFrequency == saved.Frequency)
                 {
+                    _savedPhysicalMode = null;
                     return false;
                 }
 
@@ -1121,6 +1125,8 @@ public static class WinStreamVirtualDisplayManager
                     dm.dmFields = DmPelsWidth | DmPelsHeight;
                     rc = ChangeDisplaySettingsExW(saved.DeviceName, ref dm, IntPtr.Zero, 0, IntPtr.Zero);
                 }
+                if (rc == 0)
+                    _savedPhysicalMode = null;
                 log?.Invoke($"已还原物理显示器 {saved.DeviceName} 原始分辨率 {saved.Width}×{saved.Height}@{saved.Frequency}Hz（rc={rc}）。");
                 return rc == 0;
             }
@@ -1135,25 +1141,28 @@ public static class WinStreamVirtualDisplayManager
     private static bool TryFindPhysicalDisplayDevice(int displayIndex, out string deviceName)
     {
         deviceName = string.Empty;
-        var list = new List<string>();
-        string? primary = null;
+        var list = new List<(string Name, bool IsPrimary, int Left, int Top)>();
         for (uint i = 0; i < 128; i++)
         {
             var dd = new DISPLAY_DEVICE { cb = Marshal.SizeOf<DISPLAY_DEVICE>() };
             if (!EnumDisplayDevicesW(null, i, ref dd, 0)) break;
             if ((dd.StateFlags & 1 /* DISPLAY_DEVICE_ATTACHED_TO_DESKTOP */) == 0) continue;
             if (IsVirtualDisplayDeviceString(dd.DeviceString)) continue;
-            if ((dd.StateFlags & 4 /* DISPLAY_DEVICE_PRIMARY_DEVICE */) != 0)
-                primary = dd.DeviceName;
-            list.Add(dd.DeviceName);
+            var isPrimary = (dd.StateFlags & 4 /* DISPLAY_DEVICE_PRIMARY_DEVICE */) != 0;
+            var dm = new DEVMODE { dmSize = (ushort)Marshal.SizeOf<DEVMODE>() };
+            var hasPos = EnumDisplaySettingsExW(dd.DeviceName, EnumCurrentSettings, ref dm, 0);
+            list.Add((dd.DeviceName, isPrimary, hasPos ? dm.dmPositionX : int.MaxValue, hasPos ? dm.dmPositionY : int.MaxValue));
         }
         if (list.Count == 0) return false;
-        if (displayIndex == 0 && !string.IsNullOrEmpty(primary))
+        // 与 DxgiScreenCapture.EnumerateMonitors() 保持一致的排序（主屏优先，再按左上坐标），避免多屏索引错位。
+        list.Sort((a, b) =>
         {
-            deviceName = primary;
-            return true;
-        }
-        deviceName = list[Math.Clamp(displayIndex, 0, list.Count - 1)];
+            var p = b.IsPrimary.CompareTo(a.IsPrimary);
+            if (p != 0) return p;
+            var x = a.Left.CompareTo(b.Left);
+            return x != 0 ? x : a.Top.CompareTo(b.Top);
+        });
+        deviceName = list[Math.Clamp(displayIndex, 0, list.Count - 1)].Name;
         return true;
     }
 
@@ -1364,13 +1373,18 @@ public static class WinStreamVirtualDisplayManager
 
     /// <summary>为当前活动的 MttVDD 虚拟显示器应用目标系统 DPI 缩放比例（虚拟屏销毁时随设备消失，不污染物理屏）。</summary>
     public static bool TryApplyVirtualDisplayDpiScale(int targetScalePercent, Action<string>? log = null)
+        => TryApplyVirtualDisplayDpiScale(targetScalePercent, out _, log);
+
+    /// <summary>为当前活动的 MttVDD 虚拟显示器应用目标系统 DPI 缩放比例，并返回是否实际发生了变化。</summary>
+    public static bool TryApplyVirtualDisplayDpiScale(int targetScalePercent, out bool changed, Action<string>? log = null)
     {
+        changed = false;
         if (targetScalePercent < 100) return false;
         lock (OpLock)
         {
             if (!IsVirtualDisplayEnabled() || !TryFindActiveVirtualDisplayDevice(out var deviceName))
                 return false;
-            return TryApplyDpiScaleForDeviceLocked(deviceName, targetScalePercent, saveForRestore: false, out _, log);
+            return TryApplyDpiScaleForDeviceLocked(deviceName, targetScalePercent, saveForRestore: false, out changed, log);
         }
     }
 
@@ -1380,21 +1394,30 @@ public static class WinStreamVirtualDisplayManager
         lock (OpLock)
         {
             if (_savedDisplayDpi is not { } saved) return false;
-            _savedDisplayDpi = null;
             try
             {
+                // 虚拟屏切换拓扑后物理源 ID 可能变更，先按设备名重新解析当前活动源；仅当还原成功才清除快照。
+                var adapterId = saved.AdapterId;
+                var sourceId = saved.SourceId;
+                if (TryResolveDisplayConfigSource(saved.DeviceName, out var liveAdapter, out var liveSource))
+                {
+                    adapterId = liveAdapter;
+                    sourceId = liveSource;
+                }
                 var setInfo = new DISPLAYCONFIG_SOURCE_DPI_SCALE_SET
                 {
                     header = new DISPLAYCONFIG_DEVICE_INFO_HEADER
                     {
                         type = DisplayConfigDeviceInfoSetDpiScale,
                         size = (uint)Marshal.SizeOf<DISPLAYCONFIG_SOURCE_DPI_SCALE_SET>(),
-                        adapterId = saved.AdapterId,
-                        id = saved.SourceId,
+                        adapterId = adapterId,
+                        id = sourceId,
                     },
                     scaleRel = saved.OriginalScaleRel,
                 };
                 var rc = DisplayConfigSetDeviceInfo(ref setInfo);
+                if (rc == 0)
+                    _savedDisplayDpi = null;
                 log?.Invoke($"已还原物理显示器 {saved.DeviceName} 原始 DPI 缩放（rel={saved.OriginalScaleRel}, rc={rc}）。");
                 return rc == 0;
             }
@@ -1519,12 +1542,7 @@ public static class WinStreamVirtualDisplayManager
         {
             // 使用 QDC_ALL_PATHS：即使 MttVDD 刚被重新启用、尚未附加到桌面（被旧拓扑记住为未连接），
             // 只要驱动已上报 targetAvailable != 0，就能精确找到并激活它为唯一主屏！
-            if (GetDisplayConfigBufferSizes(QdcAllPaths, out var pathCount, out var modeCount) != 0 || pathCount == 0)
-                return false;
-
-            var paths = new DISPLAYCONFIG_PATH_INFO[pathCount];
-            var modes = new DISPLAYCONFIG_MODE_INFO[modeCount];
-            if (QueryDisplayConfig(QdcAllPaths, ref pathCount, paths, ref modeCount, modes, IntPtr.Zero) != 0)
+            if (!TryQueryDisplayConfigWithRetry(QdcAllPaths, out var paths, out var pathCount))
                 return false;
 
             for (int i = 0; i < pathCount; i++)
@@ -1572,17 +1590,30 @@ public static class WinStreamVirtualDisplayManager
         return false;
     }
 
+    private static bool TryQueryDisplayConfigWithRetry(uint flags, out DISPLAYCONFIG_PATH_INFO[] paths, out uint pathCount)
+    {
+        const int ErrorInsufficientBuffer = 122;
+        paths = [];
+        pathCount = 0;
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            if (GetDisplayConfigBufferSizes(flags, out pathCount, out var modeCount) != 0 || pathCount == 0)
+                return false;
+            paths = new DISPLAYCONFIG_PATH_INFO[pathCount];
+            var modes = new DISPLAYCONFIG_MODE_INFO[modeCount];
+            var rc = QueryDisplayConfig(flags, ref pathCount, paths, ref modeCount, modes, IntPtr.Zero);
+            if (rc == 0) return true;
+            if (rc != ErrorInsufficientBuffer) return false;
+        }
+        return false;
+    }
+
     private static bool TryResolveDisplayConfigSource(string gdiDeviceName, out LUID adapterId, out uint sourceId)
     {
         adapterId = default;
         sourceId = 0;
         const uint QdcOnlyActivePaths = 0x00000002;
-        if (GetDisplayConfigBufferSizes(QdcOnlyActivePaths, out var pathCount, out var modeCount) != 0 || pathCount == 0)
-            return false;
-
-        var paths = new DISPLAYCONFIG_PATH_INFO[pathCount];
-        var modes = new DISPLAYCONFIG_MODE_INFO[modeCount];
-        if (QueryDisplayConfig(QdcOnlyActivePaths, ref pathCount, paths, ref modeCount, modes, IntPtr.Zero) != 0)
+        if (!TryQueryDisplayConfigWithRetry(QdcOnlyActivePaths, out var paths, out var pathCount))
             return false;
 
         for (int i = 0; i < pathCount; i++)

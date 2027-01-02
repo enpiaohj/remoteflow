@@ -1057,18 +1057,35 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl,
     {
         var buf = new byte[8192];
         using var ms = new MemoryStream();
+        var discardUntilNewline = false;
+        var closeReason = "unknown";
+        Exception? readEx = null;
         try
         {
             while (!ct.IsCancellationRequested && !_closing)
             {
                 int n;
                 try { n = await stream.ReadAsync(buf.AsMemory(), ct).ConfigureAwait(false); }
-                catch (OperationCanceledException) { break; }
-                catch (ObjectDisposedException) { break; }
-                catch (IOException) { break; }
-                if (n <= 0) break;
+                catch (OperationCanceledException ex) { closeReason = "cancelled"; readEx = ex; break; }
+                catch (ObjectDisposedException ex) { closeReason = "disposed"; readEx = ex; break; }
+                catch (IOException ex) { closeReason = $"io_error({ex.InnerException?.GetType().Name ?? ex.GetType().Name}: {ex.Message})"; readEx = ex; break; }
+                if (n <= 0)
+                {
+                    closeReason = "eof";
+                    break;
+                }
 
-                ms.Write(buf, 0, n);
+                var offset = 0;
+                if (discardUntilNewline)
+                {
+                    var nlInBuf = Array.IndexOf(buf, (byte)'\n', 0, n);
+                    if (nlInBuf < 0) continue;
+                    discardUntilNewline = false;
+                    offset = nlInBuf + 1;
+                }
+                if (offset < n)
+                    ms.Write(buf, offset, n - offset);
+
                 var arr = ms.GetBuffer();
                 var len = (int)ms.Length;
                 while (true)
@@ -1086,17 +1103,26 @@ public sealed class MacStreamSession : IRemoteSession, IMacStreamSessionControl,
                     ms.SetLength(remain);
                     len = remain;
                 }
-                if (ms.Length > 4 * 1024 * 1024) ms.SetLength(0);
+                if (ms.Length > 4 * 1024 * 1024)
+                {
+                    _logger.LogWarning("MacStream P2P 控制消息单行超过 4MB，已丢弃当前超长帧");
+                    ms.SetLength(0);
+                    discardUntilNewline = true;
+                }
             }
         }
         catch (Exception ex) when (!_closing && !_disposed)
         {
-            _logger.LogDebug(ex, "MacStream P2P 控制流读取结束");
+            closeReason = $"exception({ex.GetType().Name}: {ex.Message})";
+            readEx = ex;
         }
 
         if (!_closing && !_disposed && State == ConnectionState.Connected)
         {
-            Fail(ConnectionErrorCode.RemoteClosed, "与远端 Mac 的点对点控制连接已中断。");
+            _logger.LogWarning(readEx,
+                "MacStream P2P 控制连接异常结束：reason={Reason} transport={Transport} rtt={RttMs}ms",
+                closeReason, TransportMode, _lastRttMs);
+            Fail(ConnectionErrorCode.RemoteClosed, "与远端 Mac 的点对点控制连接已中断。", readEx);
         }
     }
 

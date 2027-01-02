@@ -449,7 +449,11 @@ public sealed partial class SessionTabViewModel
             Session.Profile.Rdp.WinStreamAdaptResolution = adaptResolution;
             Session.Profile.Rdp.WinStreamResolutionPreset = normPreset;
             if (!adaptResolution)
+            {
+                Session.Profile.Rdp.WinStreamDisplayScalePercent = 0;
                 _ = winCtrl.SetAdaptResolutionAsync(false, 0, 0, 1.0);
+                StreamDisplayScalePersisted?.Invoke(Session.Profile, 0);
+            }
             else if (viewportWidth >= 640 && viewportHeight >= 480 && StreamDisplaySettingsChanged is null)
                 _ = winCtrl.SetAdaptResolutionAsync(true, !string.IsNullOrEmpty(normPreset) ? pw : viewportWidth, !string.IsNullOrEmpty(normPreset) ? ph : viewportHeight, StreamDisplayScalePercent > 0 ? StreamDisplayScalePercent / 100.0 : scaleFactor);
             StreamAdaptResolutionPersisted?.Invoke(Session.Profile, adaptResolution);
@@ -460,7 +464,11 @@ public sealed partial class SessionTabViewModel
             Session.Profile.Vnc.MacStream.AdaptResolution = adaptResolution;
             Session.Profile.Vnc.MacStream.ResolutionPreset = normPreset;
             if (!adaptResolution)
+            {
+                Session.Profile.Vnc.MacStream.DisplayScalePercent = 0;
                 _ = macCtrl.SetAdaptResolutionAsync(false, 0, 0, 1.0);
+                StreamDisplayScalePersisted?.Invoke(Session.Profile, 0);
+            }
             else if (viewportWidth >= 640 && viewportHeight >= 480 && StreamDisplaySettingsChanged is null)
                 _ = macCtrl.SetAdaptResolutionAsync(true, !string.IsNullOrEmpty(normPreset) ? pw : viewportWidth, !string.IsNullOrEmpty(normPreset) ? ph : viewportHeight, StreamDisplayScalePercent > 0 ? StreamDisplayScalePercent / 100.0 : scaleFactor);
             StreamAdaptResolutionPersisted?.Invoke(Session.Profile, adaptResolution);

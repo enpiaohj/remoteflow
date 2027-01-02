@@ -86,6 +86,12 @@ public sealed partial class SettingsPageViewModel
     {
         if (GetWinStreamServiceStatus is null) return;
         var (installed, running) = GetWinStreamServiceStatus();
+        ApplyWinStreamServiceStatus(installed, running);
+    }
+
+    /// <summary>由宿主在后台线程查询服务状态后于 UI 线程回填，避免启动阶段在 UI 线程同步调用 SCM。</summary>
+    public void ApplyWinStreamServiceStatus(bool installed, bool running)
+    {
         IsWinStreamServiceInstalled = installed;
         IsWinStreamServiceRunning = running;
         OnPropertyChanged(nameof(ShowWinStreamServiceRow));
@@ -219,7 +225,6 @@ public sealed partial class SettingsPageViewModel
         {
             _p2p.StatusChanged += (_, _) => DispatchP2pStatusRefresh();
             RefreshP2pStatusDisplay();
-            _ = RefreshP2pRelayStatusAsync();
         }
     }
 
@@ -401,10 +406,25 @@ public sealed partial class SettingsPageViewModel
             }
             _ = RefreshP2pRelayStatusAsync();
             _ = RefreshSshDeployTargetsAsync();
+            if (GetWinStreamServiceStatus is { } queryStatus)
+            {
+                _ = Task.Run(() =>
+                {
+                    try
+                    {
+                        var (installed, running) = queryStatus();
+                        if (_uiDispatcher is not null)
+                            _uiDispatcher.Post(() => ApplyWinStreamServiceStatus(installed, running));
+                        else
+                            ApplyWinStreamServiceStatus(installed, running);
+                    }
+                    catch { }
+                });
+            }
         }
         else if (value == SettingsTab.Proxy)
         {
-            _ = RefreshSshDeployTargetsAsync();
+            _ = RefreshAccelerationListsCoreAsync(probeRemote: false);
         }
     }
 

@@ -254,52 +254,77 @@ public sealed class WinStreamTcpChannel : IAsyncDisposable
     private async ValueTask SendFrameAsync(byte kind, ReadOnlyMemory<byte> payload, CancellationToken ct)
     {
         if (_disposed || payload.IsEmpty) return;
-        var plain = new byte[1 + payload.Length];
-        plain[0] = kind;
-        payload.Span.CopyTo(plain.AsSpan(1));
-        var enc = _cipher.Encrypt(plain);
-
-        var frame = new byte[4 + enc.Length];
-        BinaryPrimitives.WriteInt32BigEndian(frame.AsSpan(0, 4), enc.Length);
-        enc.CopyTo(frame.AsSpan(4));
-
-        await _writeLock.WaitAsync(ct).ConfigureAwait(false);
+        var plainLen = 1 + payload.Length;
+        var encLen = P2pPacketCipher.OverheadBytes + plainLen;
+        var wireLen = 4 + encLen;
+        var plainRented = System.Buffers.ArrayPool<byte>.Shared.Rent(plainLen);
+        var wireRented = System.Buffers.ArrayPool<byte>.Shared.Rent(wireLen);
         try
         {
-            if (_disposed) return;
-            await _transport.WriteAsync(frame, ct).ConfigureAwait(false);
+            plainRented[0] = kind;
+            payload.Span.CopyTo(plainRented.AsSpan(1, payload.Length));
+            var written = _cipher.EncryptInto(plainRented.AsSpan(0, plainLen), wireRented.AsSpan(4, encLen));
+            BinaryPrimitives.WriteInt32BigEndian(wireRented.AsSpan(0, 4), written);
+
+            await _writeLock.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                if (_disposed) return;
+                await _transport.WriteAsync(wireRented.AsMemory(0, 4 + written), ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                _writeLock.Release();
+            }
         }
         finally
         {
-            _writeLock.Release();
+            System.Buffers.ArrayPool<byte>.Shared.Return(plainRented);
+            System.Buffers.ArrayPool<byte>.Shared.Return(wireRented);
         }
     }
 
     private async Task ReadLoopAsync(CancellationToken ct)
     {
+        var lenBuf = new byte[4];
+        var encBuf = new byte[4096];
+        var plainBuf = new byte[4096];
         try
         {
             while (!ct.IsCancellationRequested && !_disposed)
             {
-                var plain = await ReadEncryptedFrameAsync(_transport, _cipher, ct).ConfigureAwait(false);
-                if (plain is null) break;
-                if (plain.Length < 2) continue;
+                var gotHeader = await TryReadExactAsync(_transport, lenBuf.AsMemory(0, 4), ct).ConfigureAwait(false);
+                if (!gotHeader) break;
 
-                var kind = plain[0];
+                var frameLen = BinaryPrimitives.ReadInt32BigEndian(lenBuf);
+                if (frameLen < P2pPacketCipher.OverheadBytes || frameLen > MaxFrameBytes)
+                    throw new CryptographicException($"WinStream TCP 报文帧长越界：{frameLen}");
+
+                if (encBuf.Length < frameLen)
+                    encBuf = new byte[Math.Max(frameLen, encBuf.Length * 2)];
+                await ReadExactAsync(_transport, encBuf.AsMemory(0, frameLen), ct).ConfigureAwait(false);
+
+                var plainCapacity = frameLen - P2pPacketCipher.OverheadBytes;
+                if (plainBuf.Length < plainCapacity)
+                    plainBuf = new byte[Math.Max(plainCapacity, plainBuf.Length * 2)];
+                if (!_cipher.TryDecryptInto(encBuf.AsSpan(0, frameLen), plainBuf, out var plainLen))
+                    throw new CryptographicException("WinStream TCP 报文 AES-GCM 解密或防重放校验失败。");
+
+                if (plainLen < 2) continue;
+
+                var kind = plainBuf[0];
                 if (kind == KindRawDatagram)
                 {
-                    var datagram = new byte[plain.Length - 1];
-                    Buffer.BlockCopy(plain, 1, datagram, 0, datagram.Length);
                     try
                     {
-                        RawDatagramReceived?.Invoke(datagram[0], datagram);
+                        RawDatagramReceived?.Invoke(plainBuf[1], plainBuf.AsMemory(1, plainLen - 1));
                     }
                     catch { }
                 }
                 else if (kind == KindControlStream)
                 {
-                    var chunk = new byte[plain.Length - 1];
-                    Buffer.BlockCopy(plain, 1, chunk, 0, chunk.Length);
+                    var chunk = new byte[plainLen - 1];
+                    Buffer.BlockCopy(plainBuf, 1, chunk, 0, chunk.Length);
                     await _controlIncoming.Writer.WriteAsync(chunk, ct).ConfigureAwait(false);
                 }
             }
@@ -319,7 +344,7 @@ public sealed class WinStreamTcpChannel : IAsyncDisposable
     private static async Task<byte[]?> ReadEncryptedFrameAsync(Stream transport, P2pPacketCipher cipher, CancellationToken ct)
     {
         var lenBuf = new byte[4];
-        var gotHeader = await TryReadExactAsync(transport, lenBuf, ct).ConfigureAwait(false);
+        var gotHeader = await TryReadExactAsync(transport, lenBuf.AsMemory(0, 4), ct).ConfigureAwait(false);
         if (!gotHeader) return null;
 
         var frameLen = BinaryPrimitives.ReadInt32BigEndian(lenBuf);
@@ -327,24 +352,24 @@ public sealed class WinStreamTcpChannel : IAsyncDisposable
             throw new CryptographicException($"WinStream TCP 报文帧长越界：{frameLen}");
 
         var enc = new byte[frameLen];
-        await ReadExactAsync(transport, enc, ct).ConfigureAwait(false);
+        await ReadExactAsync(transport, enc.AsMemory(0, frameLen), ct).ConfigureAwait(false);
         if (!cipher.TryDecrypt(enc, out var plain))
             throw new CryptographicException("WinStream TCP 报文 AES-GCM 解密或防重放校验失败。");
         return plain;
     }
 
-    private static async Task ReadExactAsync(Stream stream, byte[] buffer, CancellationToken ct)
+    private static async Task ReadExactAsync(Stream stream, Memory<byte> buffer, CancellationToken ct)
     {
         if (!await TryReadExactAsync(stream, buffer, ct).ConfigureAwait(false))
             throw new EndOfStreamException("WinStream TCP 通道已由对端关闭。");
     }
 
-    private static async Task<bool> TryReadExactAsync(Stream stream, byte[] buffer, CancellationToken ct)
+    private static async Task<bool> TryReadExactAsync(Stream stream, Memory<byte> buffer, CancellationToken ct)
     {
         var offset = 0;
         while (offset < buffer.Length)
         {
-            var n = await stream.ReadAsync(buffer.AsMemory(offset, buffer.Length - offset), ct).ConfigureAwait(false);
+            var n = await stream.ReadAsync(buffer[offset..], ct).ConfigureAwait(false);
             if (n <= 0)
             {
                 return offset == 0 ? false : throw new EndOfStreamException("WinStream TCP 流在报文中间意外中断。");

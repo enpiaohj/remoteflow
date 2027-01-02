@@ -41,6 +41,7 @@ public static class WinStreamConsoleWorker
     // 线程池线程调用 OpenInputDesktop 判定桌面不可靠（无桌面关联时可能误判 Winlogon），故优先使用该缓存。
     private static volatile bool _workerDesktopKnown;
     private static volatile bool _workerInputSecure;
+    private static long _workerDesktopUpdatedTick;
 
     public static int Run(Action<string>? log = null)
     {
@@ -134,6 +135,7 @@ public static class WinStreamConsoleWorker
         using var sessionCts = new CancellationTokenSource();
         var writeLock = new SemaphoreSlim(1, 1);
         var inputQueue = new BlockingCollection<byte[]>(boundedCapacity: 512);
+        var displayQueue = new BlockingCollection<Action>(boundedCapacity: 64);
         var frameAckEvent = new AutoResetEvent(initialState: true);
 
         var captureActive = 0; // 0 = 仅接管输入，1 = 正在抓屏
@@ -175,16 +177,21 @@ public static class WinStreamConsoleWorker
                 log("FakerInput 虚拟 HID 驱动暂未就绪，键鼠注入将使用特权 SendInput 并在驱动就绪后自动切入 HID。");
             injector.UipiBlocked += () => log($"SendInput 键盘/鼠标注入返回 0（err={injector.LastSendInputError}，可能被目标安全策略或反作弊过滤）");
             var desktopState = new ThreadDesktopTracker(log);
+            long lastDesktopSyncMs = 0;
+            long lastMonitorsRefreshMs = 0;
+            int lastMonitorIdx = -1;
+            IReadOnlyList<WindowsMonitorInfo>? cachedMonitors = null;
             try
             {
                 foreach (var msg in inputQueue.GetConsumingEnumerable(sessionCts.Token))
                 {
                     if (msg.Length == 0) continue;
-                    desktopState.SyncToCurrentInputDesktop();
-                    var mon = DxgiScreenCapture.EnumerateMonitors().ElementAtOrDefault(Volatile.Read(ref requestedDisplay));
-                    if (mon.Width <= 0 || mon.Height <= 0)
+                    var nowInputMs = Environment.TickCount64;
+                    // 输入线程按 150ms 节流同步当前输入桌面（避免 1000Hz 鼠标每包执行 3 次 Win32 桌面调用）。
+                    if (lastDesktopSyncMs == 0 || nowInputMs - lastDesktopSyncMs >= 150)
                     {
-                        mon = new WindowsMonitorInfo(0, "PRIMARY", 0, 0, Math.Max(640, GetSystemMetrics(0)), Math.Max(480, GetSystemMetrics(1)), true);
+                        desktopState.SyncToCurrentInputDesktop();
+                        lastDesktopSyncMs = nowInputMs;
                     }
 
                     switch (msg[0])
@@ -202,6 +209,22 @@ public static class WinStreamConsoleWorker
                         }
                         case WinStreamBrokerProtocol.MsgInjectAbsoluteMouse when msg.Length >= 10:
                         {
+                            var reqIdx = Volatile.Read(ref requestedDisplay);
+                            if (cachedMonitors is null || reqIdx != lastMonitorIdx || nowInputMs - lastMonitorsRefreshMs >= 1000)
+                            {
+                                cachedMonitors = DxgiScreenCapture.EnumerateMonitors();
+                                lastMonitorIdx = reqIdx;
+                                lastMonitorsRefreshMs = nowInputMs;
+                            }
+                            var mon = reqIdx >= 0 && reqIdx < cachedMonitors.Count
+                                ? cachedMonitors[reqIdx]
+                                : (cachedMonitors.Count > 0
+                                    ? cachedMonitors[0]
+                                    : new WindowsMonitorInfo(0, "PRIMARY", 0, 0, Math.Max(640, GetSystemMetrics(0)), Math.Max(480, GetSystemMetrics(1)), true));
+                            if (mon.Width <= 0 || mon.Height <= 0)
+                            {
+                                mon = new WindowsMonitorInfo(0, "PRIMARY", 0, 0, Math.Max(640, GetSystemMetrics(0)), Math.Max(480, GetSystemMetrics(1)), true);
+                            }
                             var nx = BinaryPrimitives.ReadInt16LittleEndian(msg.AsSpan(1, 2));
                             var ny = BinaryPrimitives.ReadInt16LittleEndian(msg.AsSpan(3, 2));
                             var mask = msg[5];
@@ -290,6 +313,24 @@ public static class WinStreamConsoleWorker
         { IsBackground = true, Name = "WinStream-Broker-Input" };
         inputThread.Start();
 
+        // 独立串行显示管理线程：确保虚拟屏启停、分辨率与 DPI 调整严格按接收顺序执行，
+        // 且会话断开时等待在途显示操作排空后再做最终还原与资源释放，彻底杜绝乱序竞态与释放后写入。
+        var displayThread = new Thread(() =>
+        {
+            try
+            {
+                foreach (var work in displayQueue.GetConsumingEnumerable(sessionCts.Token))
+                {
+                    if (sessionCts.IsCancellationRequested) break;
+                    try { work(); }
+                    catch (Exception ex) { log($"显示设置任务异常：{ex.Message}"); }
+                }
+            }
+            catch (OperationCanceledException) { }
+        })
+        { IsBackground = true, Name = "WinStream-Broker-Display" };
+        displayThread.Start();
+
         // 独立剪贴板监测线程（运行在用户控制台会话桌面中，解决 Session 0 服务无法访问用户桌面剪贴板的问题）
         var clipThread = new Thread(() =>
         {
@@ -343,7 +384,6 @@ public static class WinStreamConsoleWorker
         {
             var desktopState = new ThreadDesktopTracker(log);
             DxgiScreenCapture? capture = null;
-            byte[] secureGdiBuf = [];
             var frameSeq = 0;
             var lastHeartbeatMs = 0L;
             var sw = Stopwatch.StartNew();
@@ -387,16 +427,28 @@ public static class WinStreamConsoleWorker
                     if (desktopState.IsSecureDesktop)
                     {
                         // 关键防 LSM 死锁设计：在 Winlogon 锁屏 / UAC 安全桌面下绝不创建 D3D11/DXGI 设备！
-                        // 使用纯无状态单帧 GDI GetDC -> BitBlt -> ReleaseDC（每帧结束即刻归还桌面 DC，不持有任何 GPU/窗口站句柄），
-                        // 确保输入密码触发会话切换时 Windows 本地会话管理器 0ms 无阻塞完成切换。
+                        // 使用纯无状态单帧 GDI GetDC -> BitBlt -> 直写共享内存 -> ReleaseDC（省去 33MB 中间数组与二次拷贝）。
                         if (capture is not null)
                         {
                             capture.Dispose();
                             capture = null;
                         }
-                        frame = CaptureSecureDesktopStatelessGdi(ref secureGdiBuf);
-                        dispCount = 1;
-                        activeDisp = 0;
+                        if (CaptureSecureDesktopDirectToShm(shm, frameAckEvent, out var secW, out var secH, out var secStride))
+                        {
+                            var secHeader = new byte[4 + 27];
+                            BinaryPrimitives.WriteInt32LittleEndian(secHeader.AsSpan(0, 4), 27);
+                            WinStreamBrokerProtocol.WriteFrameHeader(
+                                secHeader.AsSpan(4, 27),
+                                secW, secH, secStride,
+                                displayCount: 1, activeDisplay: 0,
+                                cursorHidden: false, isSecureDesktop: true,
+                                frameSeq: ++frameSeq);
+                            SendPacket(secHeader);
+                        }
+                        var secElapsed = (int)(sw.ElapsedMilliseconds - tickStart);
+                        var secSleep = intervalMs - secElapsed;
+                        if (secSleep > 1) Thread.Sleep(secSleep);
+                        continue;
                     }
                     else
                     {
@@ -508,7 +560,7 @@ public static class WinStreamConsoleWorker
                         var prefW = BinaryPrimitives.ReadInt32LittleEndian(msg.AsSpan(1, 4));
                         var prefH = BinaryPrimitives.ReadInt32LittleEndian(msg.AsSpan(5, 4));
                         var prefHz = msg.Length >= 13 ? BinaryPrimitives.ReadInt32LittleEndian(msg.AsSpan(9, 4)) : 60;
-                        _ = Task.Run(() =>
+                        displayQueue.TryAdd(() =>
                         {
                             // 安全红线：绝不在 Winlogon 锁屏/登录切换期间改动 PnP 显示驱动，防止触发 Windows LSM 4 分钟登录阻塞。
                             if (IsCurrentInputDesktopWinlogon())
@@ -530,7 +582,7 @@ public static class WinStreamConsoleWorker
                         if (Interlocked.Exchange(ref virtualDisplayActive, 0) != 0
                             || WinStreamVirtualDisplayManager.IsVirtualDisplayEnabled())
                         {
-                            _ = Task.Run(() => WinStreamVirtualDisplayManager.DeactivateAfterRemoteSession(Volatile.Read(ref _lidState), log));
+                            displayQueue.TryAdd(() => WinStreamVirtualDisplayManager.DeactivateAfterRemoteSession(Volatile.Read(ref _lidState), log));
                         }
                         break;
 
@@ -539,7 +591,7 @@ public static class WinStreamConsoleWorker
                         var rw = BinaryPrimitives.ReadInt32LittleEndian(msg.AsSpan(1, 4));
                         var rh = BinaryPrimitives.ReadInt32LittleEndian(msg.AsSpan(5, 4));
                         var rhz = msg.Length >= 13 ? BinaryPrimitives.ReadInt32LittleEndian(msg.AsSpan(9, 4)) : 60;
-                        _ = Task.Run(() => WinStreamVirtualDisplayManager.TryResizeActiveVirtualDisplay(rw, rh, log, rhz));
+                        displayQueue.TryAdd(() => WinStreamVirtualDisplayManager.TryResizeActiveVirtualDisplay(rw, rh, log, rhz));
                         break;
                     }
 
@@ -550,7 +602,7 @@ public static class WinStreamConsoleWorker
                         var dhz = BinaryPrimitives.ReadInt32LittleEndian(msg.AsSpan(9, 4));
                         var dscale = BinaryPrimitives.ReadInt32LittleEndian(msg.AsSpan(13, 4));
                         var didx = BinaryPrimitives.ReadInt32LittleEndian(msg.AsSpan(17, 4));
-                        _ = Task.Run(() =>
+                        displayQueue.TryAdd(() =>
                         {
                             void ReplyDisplayResult(bool ok, bool changed, string summary)
                             {
@@ -582,11 +634,10 @@ public static class WinStreamConsoleWorker
                                 }
 
                                 bool dpiOk;
-                                bool dpiChanged = false;
+                                bool dpiChanged;
                                 if (WinStreamVirtualDisplayManager.IsVirtualDisplayEnabled())
                                 {
-                                    dpiOk = WinStreamVirtualDisplayManager.TryApplyVirtualDisplayDpiScale(dscale, log);
-                                    dpiChanged = dpiOk;
+                                    dpiOk = WinStreamVirtualDisplayManager.TryApplyVirtualDisplayDpiScale(dscale, out dpiChanged, log);
                                 }
                                 else
                                 {
@@ -601,13 +652,14 @@ public static class WinStreamConsoleWorker
                             {
                                 var resized = WinStreamVirtualDisplayManager.TryResizeActiveVirtualDisplay(dw, dh, log, dhz);
                                 var dpiApplied = false;
+                                var dpiChanged = false;
                                 if (dscale >= 100)
                                 {
                                     Thread.Sleep(250);
-                                    dpiApplied = WinStreamVirtualDisplayManager.TryApplyVirtualDisplayDpiScale(dscale, log);
+                                    dpiApplied = WinStreamVirtualDisplayManager.TryApplyVirtualDisplayDpiScale(dscale, out dpiChanged, log);
                                 }
                                 var scaleSuffix = dpiApplied ? $"，缩放 {dscale}%" : string.Empty;
-                                ReplyDisplayResult(resized || dpiApplied, resized || dpiApplied,
+                                ReplyDisplayResult(resized || dpiApplied, resized || dpiChanged,
                                     resized
                                         ? $"远程显示分辨率已设为 {dw} × {dh}{scaleSuffix}"
                                         : (dpiApplied ? $"远程缩放已设为 {dscale}%" : $"无法将虚拟显示器切换为 {dw} × {dh}"));
@@ -636,9 +688,9 @@ public static class WinStreamConsoleWorker
                                     if (dscale >= 100)
                                     {
                                         Thread.Sleep(450);
-                                        dpiOk = WinStreamVirtualDisplayManager.TryApplyVirtualDisplayDpiScale(dscale, log);
+                                        dpiOk = WinStreamVirtualDisplayManager.TryApplyVirtualDisplayDpiScale(dscale, out _, log);
                                     }
-                                    SendPacket(WinStreamBrokerProtocol.BuildMessage(WinStreamBrokerProtocol.MsgVirtualDisplayResult, [1]));
+                                    // 仅回复一次 MsgDisplaySettingsResult(changed=true) 触发主进程单次 DXGI 重置，避免叠加 MsgVirtualDisplayResult 造成双次重建。
                                     var scaleSuffix = dpiOk ? $"，缩放 {dscale}%" : string.Empty;
                                     ReplyDisplayResult(true, true, $"远程显示分辨率已设为 {dw} × {dh}{scaleSuffix}（虚拟显示器）");
                                 }
@@ -661,7 +713,7 @@ public static class WinStreamConsoleWorker
                         break;
 
                     case WinStreamBrokerProtocol.MsgRestoreDisplaySettings:
-                        _ = Task.Run(() =>
+                        displayQueue.TryAdd(() =>
                         {
                             if (IsCurrentInputDesktopWinlogon())
                             {
@@ -674,15 +726,16 @@ public static class WinStreamConsoleWorker
                                 SendPacket(WinStreamBrokerProtocol.BuildMessage(WinStreamBrokerProtocol.MsgDisplaySettingsResult, deferredPayload));
                                 return;
                             }
-                            var r1 = WinStreamVirtualDisplayManager.RestoreDisplayDpiScale(log);
-                            var r2 = WinStreamVirtualDisplayManager.RestorePhysicalDisplayResolution(log);
+                            // 正确恢复顺序：必须先回收独占虚拟屏让物理屏重新上线，再还原物理分辨率与 DPI（否则物理源非活动会还原失败并丢快照）。
                             var r3 = false;
                             if (Interlocked.Exchange(ref virtualDisplayActive, 0) != 0
                                 || WinStreamVirtualDisplayManager.IsVirtualDisplayEnabled())
                             {
-                                // 适配本机分辨率期间按需启用的虚拟屏随「远程默认」一并回收（合盖/无头时内部会自动保留，防 LSM 死锁）。
                                 r3 = WinStreamVirtualDisplayManager.DeactivateAfterRemoteSession(Volatile.Read(ref _lidState), log);
+                                if (r3) Thread.Sleep(200);
                             }
+                            var r2 = WinStreamVirtualDisplayManager.RestorePhysicalDisplayResolution(log);
+                            var r1 = WinStreamVirtualDisplayManager.RestoreDisplayDpiScale(log);
                             var textBytes = System.Text.Encoding.UTF8.GetBytes("已恢复远程默认显示设置");
                             var payload = new byte[2 + textBytes.Length];
                             payload[0] = 1;
@@ -713,18 +766,24 @@ public static class WinStreamConsoleWorker
             sessionCts.Cancel();
             frameAckEvent.Set();
             inputQueue.CompleteAdding();
+            displayQueue.CompleteAdding();
             try { captureThread.Join(1500); } catch { }
             try { inputThread.Join(1500); } catch { }
-            WinStreamVirtualDisplayManager.RestoreDisplayDpiScale(log);
-            WinStreamVirtualDisplayManager.RestorePhysicalDisplayResolution(log);
+            try { clipThread.Join(1500); } catch { }
+            try { displayThread.Join(3500); } catch { }
+            // 先回收独占虚拟屏让物理屏重新上线，再还原物理分辨率与 DPI。
             if (Interlocked.Exchange(ref virtualDisplayActive, 0) != 0
                 || WinStreamVirtualDisplayManager.IsVirtualDisplayEnabled())
             {
                 // 稍等主进程释放 DXGI/D3D11 句柄避免 dxgkrnl 竞态；
                 // 仅在物理屏已开盖/在线时才安全休眠虚拟屏，合盖时保持虚拟屏在线以根治 LSM 0xD0000001 4 分钟登录死锁。
                 Thread.Sleep(150);
-                WinStreamVirtualDisplayManager.DeactivateAfterRemoteSession(Volatile.Read(ref _lidState), log);
+                if (WinStreamVirtualDisplayManager.DeactivateAfterRemoteSession(Volatile.Read(ref _lidState), log))
+                    Thread.Sleep(200);
             }
+            WinStreamVirtualDisplayManager.RestorePhysicalDisplayResolution(log);
+            WinStreamVirtualDisplayManager.RestoreDisplayDpiScale(log);
+            displayQueue.Dispose();
             inputQueue.Dispose();
             frameAckEvent.Dispose();
             writeLock.Dispose();
@@ -755,6 +814,76 @@ public static class WinStreamConsoleWorker
     /// 不创建 D3D11/DXGI 设备，且每帧 BitBlt 完成后立刻 ReleaseDC / DeleteDC / DeleteObject，
     /// 绝不在临时登录会话上持有任何显卡或窗口站持久句柄（根治本地会话管理器 LSM 阻止登录）。
     /// </summary>
+    /// <summary>
+    /// 锁屏 / UAC 安全桌面专用无状态 GDI 单帧直写共享内存：
+    /// 不持有持久化 DC/GPU 句柄（零 LSM 阻塞），并直接将 DIB 像素写入共享内存，避免 33MB LOH 分配与二次拷贝。
+    /// </summary>
+    private static bool CaptureSecureDesktopDirectToShm(
+        WinStreamSharedMemory shm,
+        AutoResetEvent frameAckEvent,
+        out int width,
+        out int height,
+        out int stride)
+    {
+        width = 0;
+        height = 0;
+        stride = 0;
+        IntPtr screenDc = IntPtr.Zero;
+        IntPtr memDc = IntPtr.Zero;
+        IntPtr dib = IntPtr.Zero;
+        try
+        {
+            screenDc = GetDC(IntPtr.Zero);
+            if (screenDc == IntPtr.Zero) return false;
+
+            var physW = GetDeviceCaps(screenDc, 118 /* DESKTOPHORZRES */);
+            var physH = GetDeviceCaps(screenDc, 117 /* DESKTOPVERTRES */);
+            var w = physW >= 640 ? physW : Math.Max(640, GetSystemMetrics(0));
+            var h = physH >= 480 ? physH : Math.Max(480, GetSystemMetrics(1));
+            var st = w * 4;
+            var totalBytes = st * h;
+            if (totalBytes <= 0 || totalBytes > WinStreamBrokerProtocol.MaxFrameBytes) return false;
+
+            memDc = CreateCompatibleDC(screenDc);
+            if (memDc == IntPtr.Zero) return false;
+
+            var bmi = new BITMAPINFOHEADER
+            {
+                Size = (uint)Marshal.SizeOf<BITMAPINFOHEADER>(),
+                Width = w,
+                Height = -h,
+                Planes = 1,
+                BitCount = 32,
+                Compression = 0,
+            };
+            dib = CreateDIBSection(memDc, ref bmi, 0, out var bits, IntPtr.Zero, 0);
+            if (dib == IntPtr.Zero || bits == IntPtr.Zero) return false;
+
+            var old = SelectObject(memDc, dib);
+            try
+            {
+                if (!BitBlt(memDc, 0, 0, w, h, screenDc, 0, 0, Srccopy | Captureblt))
+                    return false;
+                frameAckEvent.WaitOne(120);
+                shm.WriteFrameBytes(bits, totalBytes);
+                width = w;
+                height = h;
+                stride = st;
+                return true;
+            }
+            finally
+            {
+                if (old != IntPtr.Zero) SelectObject(memDc, old);
+            }
+        }
+        finally
+        {
+            if (dib != IntPtr.Zero) DeleteObject(dib);
+            if (memDc != IntPtr.Zero) DeleteDC(memDc);
+            if (screenDc != IntPtr.Zero) ReleaseDC(IntPtr.Zero, screenDc);
+        }
+    }
+
     private static CapturedFrame? CaptureSecureDesktopStatelessGdi(ref byte[] buffer)
     {
         IntPtr screenDc = IntPtr.Zero;
@@ -836,9 +965,9 @@ public static class WinStreamConsoleWorker
 
     private static bool IsCurrentInputDesktopWinlogon()
     {
-        // 优先使用采集/输入线程持续同步的桌面状态：本方法常在线程池线程执行，
-        // 其 OpenInputDesktop 结果不可靠（可能误判为 Winlogon 或失败）。
-        if (_workerDesktopKnown) return _workerInputSecure;
+        // 优先使用采集/输入线程近期同步的桌面状态（超过 1.5s 视为过期，改走实时探测，避免切屏瞬态滞留）。
+        if (_workerDesktopKnown && Environment.TickCount64 - Volatile.Read(ref _workerDesktopUpdatedTick) <= 1500)
+            return _workerInputSecure;
         var hDesk = OpenInputDesktop(0, false, DesktopAllAccess);
         if (hDesk == IntPtr.Zero) return true;
         try
@@ -982,13 +1111,24 @@ public static class WinStreamConsoleWorker
         public bool SyncToCurrentInputDesktop()
         {
             var hDesk = OpenInputDesktop(0, false, DesktopAllAccess);
-            if (hDesk == IntPtr.Zero) return false;
+            if (hDesk == IntPtr.Zero)
+            {
+                // 锁屏/UAC 切换瞬间 OpenInputDesktop 可能短暂失败，立即保守标为安全桌面防止误动 PnP 驱动。
+                _workerDesktopKnown = true;
+                _workerInputSecure = true;
+                Volatile.Write(ref _workerDesktopUpdatedTick, Environment.TickCount64);
+                return false;
+            }
 
             var name = GetDesktopName(hDesk);
+            var isSec = string.Equals(name, "Winlogon", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, "Screen-saver", StringComparison.OrdinalIgnoreCase);
+            _workerDesktopKnown = true;
+            _workerInputSecure = isSec;
+            Volatile.Write(ref _workerDesktopUpdatedTick, Environment.TickCount64);
+
             if (!string.IsNullOrEmpty(name) && string.Equals(name, _currentName, StringComparison.OrdinalIgnoreCase))
             {
-                _workerDesktopKnown = true;
-                _workerInputSecure = IsSecureDesktop;
                 CloseDesktop(hDesk);
                 return false;
             }
@@ -1002,8 +1142,6 @@ public static class WinStreamConsoleWorker
             var prev = _currentDesktop;
             _currentDesktop = hDesk;
             _currentName = name;
-            _workerDesktopKnown = true;
-            _workerInputSecure = IsSecureDesktop;
             if (prev != IntPtr.Zero) CloseDesktop(prev);
             var prevGlobal = Interlocked.Exchange(ref _lastLoggedGlobalDesktop, name);
             if (!string.Equals(prevGlobal, name, StringComparison.OrdinalIgnoreCase))

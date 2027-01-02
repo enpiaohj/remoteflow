@@ -586,11 +586,15 @@ public sealed class WinStreamSession : IRemoteSession, IWinStreamSessionControl,
         }, ct);
     }
 
-    /// <summary>在保持远程默认分辨率不变的前提下，仅调整远程 Windows 系统 DPI 缩放比例。</summary>
+    /// <summary>在保持远程默认分辨率不变的前提下，仅调整远程 Windows 系统 DPI 缩放比例（传 0 表示还原原始缩放）。</summary>
     public Task SetDisplayScaleOnlyAsync(double scaleFactor, CancellationToken ct = default)
     {
+        var sendScale = 0.0;
         if (scaleFactor >= 0.5 && scaleFactor <= 4.0)
+        {
             ClientScaleFactor = scaleFactor;
+            sendScale = Math.Round(ClientScaleFactor, 2);
+        }
         if (State != ConnectionState.Connected) return Task.CompletedTask;
         return SendControlJsonAsync(new
         {
@@ -599,7 +603,7 @@ public sealed class WinStreamSession : IRemoteSession, IWinStreamSessionControl,
             scaleOnly = true,
             w = 0,
             h = 0,
-            scale = Math.Round(ClientScaleFactor, 2),
+            scale = sendScale,
         }, ct);
     }
 

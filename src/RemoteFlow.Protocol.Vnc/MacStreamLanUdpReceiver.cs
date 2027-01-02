@@ -147,29 +147,30 @@ internal sealed class MacStreamLanUdpReceiver : IAsyncDisposable
     private async Task ReceiveLoopAsync(CancellationToken ct)
     {
         using var aes = new AesGcm(_key, 16);
+        var recvBuf = ArrayPool<byte>.Shared.Rent(4096);
         var plainBuf = ArrayPool<byte>.Shared.Rent(2048);
         try
         {
             while (!ct.IsCancellationRequested && !_disposed)
             {
-                var res = await _udp.ReceiveAsync(ct).ConfigureAwait(false);
-                var buf = res.Buffer;
-                if (buf.Length < 33) continue; // 4 sid + 12 nonce + >=1 ct + 16 tag
+                int recvLen = await _udp.Client.ReceiveAsync(recvBuf.AsMemory(), SocketFlags.None, ct).ConfigureAwait(false);
+                if (recvLen < 33) continue; // 4 sid + 12 nonce + >=1 ct + 16 tag
 
-                uint sid = BinaryPrimitives.ReadUInt32BigEndian(buf.AsSpan(0, 4));
+                var buf = recvBuf.AsSpan(0, recvLen);
+                uint sid = BinaryPrimitives.ReadUInt32BigEndian(buf.Slice(0, 4));
                 if (sid != _sessionId) continue;
 
-                int ctLen = buf.Length - 32;
+                int ctLen = recvLen - 32;
                 if (ctLen <= 0 || ctLen > plainBuf.Length) continue;
 
                 try
                 {
                     aes.Decrypt(
-                        nonce: buf.AsSpan(4, 12),
-                        ciphertext: buf.AsSpan(16, ctLen),
-                        tag: buf.AsSpan(buf.Length - 16, 16),
+                        nonce: buf.Slice(4, 12),
+                        ciphertext: buf.Slice(16, ctLen),
+                        tag: buf.Slice(recvLen - 16, 16),
                         plaintext: plainBuf.AsSpan(0, ctLen),
-                        associatedData: buf.AsSpan(0, 4));
+                        associatedData: buf.Slice(0, 4));
                 }
                 catch (CryptographicException)
                 {
@@ -203,6 +204,7 @@ internal sealed class MacStreamLanUdpReceiver : IAsyncDisposable
         catch { /* 忽略套接字关闭异常 */ }
         finally
         {
+            ArrayPool<byte>.Shared.Return(recvBuf);
             ArrayPool<byte>.Shared.Return(plainBuf);
         }
     }
@@ -477,9 +479,7 @@ internal sealed class MacStreamUdpFrameAssembler
         for (int i = 0; i < bucket.DataCount; i++)
         {
             if (i == missingIdx) continue;
-            var s = bucket.Shards[i]!;
-            int n = Math.Min(recoveredLen, s.Length);
-            for (int j = 0; j < n; j++) recovered[j] ^= s[j];
+            RemoteFlow.P2p.WinStreamWireCodec.XorInto(recovered, bucket.Shards[i]!);
         }
         bucket.Shards[missingIdx] = recovered;
         bucket.ReceivedData++;
@@ -522,9 +522,7 @@ internal sealed class MacStreamUdpFrameAssembler
             for (int i = g; i < bucket.DataCount; i += pCount)
             {
                 if (i == missingIdx) continue;
-                var s = bucket.Shards[i]!;
-                int n = Math.Min(recoveredLen, s.Length);
-                for (int j = 0; j < n; j++) recovered[j] ^= s[j];
+                RemoteFlow.P2p.WinStreamWireCodec.XorInto(recovered, bucket.Shards[i]!);
             }
             bucket.Shards[missingIdx] = recovered;
             bucket.ReceivedData++;

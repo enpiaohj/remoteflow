@@ -81,3 +81,63 @@ test('Intel Mac 帧间隔日志排除静屏，只记录额外延迟并限制频�
   assert.equal(logs.length, 1);
   assert.match(logs[0], /源=20ms 收=20ms 画=280ms/);
 });
+
+test('非 Intel 平台队列过载丢 P 帧后进入 waitingForKey，不向解码器喂后续依赖帧', () => {
+  const context = worker();
+  const decoded = [];
+  const msgs = [];
+  context.self.postMessage = m => msgs.push(m);
+  context.mockDecoder = { state: 'configured', decodeQueueSize: 13, decode: chunk => decoded.push(chunk.type) };
+  vm.runInContext(`
+    intelMac = false;
+    decoder = mockDecoder;
+    waitingForKey = false;
+  `, context);
+  context.feedFrame(false, 1, new Uint8Array(1));
+  context.mockDecoder.decodeQueueSize = 1;
+  context.feedFrame(false, 2, new Uint8Array(1));
+  assert.deepEqual(decoded, []);
+  assert.equal(vm.runInContext('waitingForKey', context), true);
+  assert.ok(msgs.some(m => m.type === 'requestIdr'));
+});
+
+test('Worker rAF 停滞进入兜底后，定期探测恢复 VSync 且取消过期 rAF', () => {
+  let nowMs = 1000;
+  let nextRafId = 1;
+  const rafs = new Map();
+  let watchdogCb = null;
+  const cancelled = [];
+  const drawn = [];
+  const context = vm.createContext({
+    self: {
+      postMessage() {},
+      requestAnimationFrame(fn) { const id = nextRafId++; rafs.set(id, fn); return id; },
+      cancelAnimationFrame(id) { cancelled.push(id); rafs.delete(id); },
+    },
+    performance: { now: () => nowMs },
+    Uint8Array,
+    setTimeout(fn) { watchdogCb = fn; return 99; },
+    clearTimeout() { watchdogCb = null; },
+    EncodedVideoChunk: class { constructor(data) { Object.assign(this, data); } },
+  });
+  vm.runInContext(source, context);
+  context.drawVideoFrame = frame => drawn.push(frame.timestamp);
+  const mk = ts => ({ timestamp: ts, close() {} });
+
+  // 连续 2 次 watchdog 超时进入兜底模式，并取消过期的 rAF 回调
+  context.enqueueRenderFrame(mk(1));
+  watchdogCb();
+  context.enqueueRenderFrame(mk(2));
+  watchdogCb();
+  assert.equal(vm.runInContext('rafStallCount', context), 2);
+  assert.deepEqual(cancelled, [1, 2]);
+  assert.deepEqual(drawn, [1, 2]);
+
+  // 3 秒后触发探测 rAF，当浏览器恢复 rAF 回调时清零 rafStallCount 恢复 VSync
+  nowMs += 3100;
+  context.enqueueRenderFrame(mk(3));
+  assert.equal(rafs.size, 1);
+  const probeFn = [...rafs.values()][0];
+  probeFn();
+  assert.equal(vm.runInContext('rafStallCount', context), 0);
+});
