@@ -60,8 +60,9 @@ public sealed class MacScanCodeMapperTests
         Assert.True(MacStreamProtocol.IsAgentBuildOutdated("0.2.8"));
         Assert.True(MacStreamProtocol.IsAgentBuildOutdated("0.2.9"));
         Assert.True(MacStreamProtocol.IsAgentBuildOutdated("0.2.10"));
+        Assert.True(MacStreamProtocol.IsAgentBuildOutdated("0.2.11"));
         Assert.False(MacStreamProtocol.IsAgentBuildOutdated(MacStreamProtocol.CurrentAgentBuild));
-        Assert.False(MacStreamProtocol.IsAgentBuildOutdated("0.2.11"));
+        Assert.False(MacStreamProtocol.IsAgentBuildOutdated("0.2.12"));
         Assert.False(MacStreamProtocol.IsAgentBuildOutdated("0.3.0"));
         Assert.False(MacStreamProtocol.IsAgentBuildOutdated(""));
     }
