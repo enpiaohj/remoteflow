@@ -23,6 +23,9 @@ public sealed class DetailView : NSView
     /// <summary>首页空态的「新建连接」。</summary>
     public event EventHandler? NewConnectionRequested;
 
+    /// <summary>系统外观（浅色/深色）变化通知，用于同步 <see cref="Host.AppKitThemeService"/>。</summary>
+    public event EventHandler? EffectiveAppearanceChanged;
+
     private ConnectionsPageViewModel? _detailVm;
     private bool _wiredDetailVm;
     private bool _showingDetail;
@@ -58,6 +61,33 @@ public sealed class DetailView : NSView
     {
         base.ViewDidChangeEffectiveAppearance();
         RefreshGround();
+        EffectiveAppearanceChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public override void ViewDidMoveToWindow()
+    {
+        base.ViewDidMoveToWindow();
+        if (Window is null)
+        {
+            _homeClockTimer?.Invalidate();
+            _homeClockTimer = null;
+        }
+        else if (_showingHome)
+        {
+            StartHomeClock();
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _homeClockTimer?.Invalidate();
+            _homeClockTimer = null;
+            _credentialListSource?.Dispose();
+            _credentialListSource = null;
+        }
+        base.Dispose(disposing);
     }
 
     /// <summary>页面底衬 —— 卡片之外那片区域。用调色板的近白底，别让卡片糊在灰里。</summary>
@@ -96,8 +126,7 @@ public sealed class DetailView : NSView
             or nameof(ConnectionsPageViewModel.SelectedConnectionStatusText)
             or nameof(ConnectionsPageViewModel.SelectedLastConnectedText)
             or nameof(ConnectionsPageViewModel.SelectedLastDurationText)
-            or nameof(ConnectionsPageViewModel.SelectedTotalConnectionsText)
-            or nameof(ConnectionsPageViewModel.WorkbenchSubtitle)))
+            or nameof(ConnectionsPageViewModel.SelectedTotalConnectionsText)))
         {
             return;
         }
@@ -250,7 +279,17 @@ public sealed class DetailView : NSView
         }
     }
 
-    public void ShowCredentials(CredentialsPageViewModel vm) => Swap(BuildCredentials(vm));
+    public void ShowCredentials(CredentialsPageViewModel vm)
+    {
+        if (_credentialsView is null || !ReferenceEquals(_credentialsVm, vm))
+        {
+            _credentialListSource?.Dispose();
+            _credentialListSource = null;
+            _credentialsVm = vm;
+            _credentialsView = BuildCredentials(vm);
+        }
+        SafeSwap(() => _credentialsView, "凭据");
+    }
 
     /// <summary>设置页（内嵌主窗口，不再是独立偏好窗口）。只建一次，切走再切回保留分页选择。</summary>
     public void ShowSettings(SettingsPageViewModel vm, UpdateViewModel? updateVm = null)
@@ -288,6 +327,9 @@ public sealed class DetailView : NSView
     private TunnelsPaneView? _tunnels;
     private HelpPaneView? _help;
     private AboutPaneView? _about;
+    private NSView? _credentialsView;
+    private CredentialsPageViewModel? _credentialsVm;
+    private CredentialListSource? _credentialListSource;
 
     // ── 连接详情（右侧检查器，1:1 对齐 v3.0 原型 & Windows 0.52.2）──
 
@@ -1477,9 +1519,7 @@ public sealed class DetailView : NSView
 
     private NSView HomeFavRow(ConnectionItemViewModel c)
     {
-        var tile = IconTile(c.Profile.Protocol, c.IsConnected, c.IsConnecting, c.DeviceIconKey);
-        tile.WidthAnchor.ConstraintEqualTo(30).Active = true;
-        tile.HeightAnchor.ConstraintEqualTo(30).Active = true;
+        var tile = IconTile(c.Profile.Protocol, c.IsConnected, c.IsConnecting, 30, c.DeviceIconKey);
 
         var name = Plain(c.Name, 12);
         name.LineBreakMode = NSLineBreakMode.TruncatingTail;
@@ -1519,9 +1559,7 @@ public sealed class DetailView : NSView
 
     private static NSView HomeActivityRow(HistoryItemViewModel h)
     {
-        var tile = IconTile(h.Protocol, false, false, h.DeviceIconKey);
-        tile.WidthAnchor.ConstraintEqualTo(30).Active = true;
-        tile.HeightAnchor.ConstraintEqualTo(30).Active = true;
+        var tile = IconTile(h.Protocol, false, false, 30, h.DeviceIconKey);
 
         var title = Plain(h.ActivityText, 12);
         title.LineBreakMode = NSLineBreakMode.TruncatingTail;
@@ -1706,7 +1744,7 @@ public sealed class DetailView : NSView
     /// 凭据页（对齐 Windows 版）：标题 + 数量徽章 + 新建；搜索框 + 类型筛选；
     /// 一行加密说明；带列头的表格（名称 / 类型 / 用户名 / 保险库 / 引用 / 操作）。
     /// </summary>
-    private static NSView BuildCredentials(CredentialsPageViewModel vm)
+    private NSView BuildCredentials(CredentialsPageViewModel vm)
     {
         _ = vm.LoadAsync();
 
@@ -1810,7 +1848,7 @@ public sealed class DetailView : NSView
         // 右键菜单：与「我的连接」保持一致的操作习惯，不用非得双击或去点行内小图标。
         table.Menu = new NSMenu { Delegate = new CredentialRowMenu(table, vm) };
 
-        var src = new CredentialListSource(table, vm.Items,
+        _credentialListSource = new CredentialListSource(table, vm.Items,
             onSelect: item => vm.SelectedItem = item,
             onActivate: item => _ = vm.EditCommand.ExecuteAsync(item),
             onDelete: item =>
@@ -1818,7 +1856,6 @@ public sealed class DetailView : NSView
                 vm.SelectedItem = item;
                 _ = vm.DeleteCommand.ExecuteAsync(item);
             });
-        _ = src;
 
         void SyncCount()
         {

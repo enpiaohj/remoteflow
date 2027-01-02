@@ -123,7 +123,6 @@ public sealed class AppKitDialogService : IDialogService, ITunnelDialogService
         var credentialList = await _credentials.GetAllAsync();
         var groups = await _connections.GetGroupsAsync();
         var tags = await _connections.GetTagsAsync();
-        var allConnections = await _connections.GetAllAsync();
         var defaultGroupId = existing is null ? await _defaultGroup.ResolveDefaultAsync() : (Guid?)null;
 
         var tcs = new TaskCompletionSource<ConnectionEditorResult?>();
@@ -655,8 +654,10 @@ public sealed class AppKitDialogService : IDialogService, ITunnelDialogService
                     BorderType = NSBorderType.BezelBorder,
                 };
 
+                var closed = false;
                 void Render()
                 {
+                    if (closed) return;
                     subtitle.StringValue = viewModel.Subtitle;
                     listView.Value = viewModel.Users.Count == 0
                         ? "（暂无用户或正在加载…）"
@@ -664,8 +665,12 @@ public sealed class AppKitDialogService : IDialogService, ITunnelDialogService
                             $"• {u.Name}  {(u.IsAdmin ? "[管理员]" : "")}  {u.OnlineText}"));
                 }
 
-                viewModel.PropertyChanged += (_, _) => NSApplication.SharedApplication.BeginInvokeOnMainThread(Render);
-                viewModel.Users.CollectionChanged += (_, _) => NSApplication.SharedApplication.BeginInvokeOnMainThread(Render);
+                System.ComponentModel.PropertyChangedEventHandler onProp = (_, _) =>
+                    NSApplication.SharedApplication.BeginInvokeOnMainThread(Render);
+                System.Collections.Specialized.NotifyCollectionChangedEventHandler onCol = (_, _) =>
+                    NSApplication.SharedApplication.BeginInvokeOnMainThread(Render);
+                viewModel.PropertyChanged += onProp;
+                viewModel.Users.CollectionChanged += onCol;
 
                 var userInput = new NSTextField(new CGRect(20, 62, 260, 24)) { PlaceholderString = "新设备/用户名" };
                 var addBtn = NSButton.CreateButton("添加用户", () =>
@@ -697,15 +702,23 @@ public sealed class AppKitDialogService : IDialogService, ITunnelDialogService
                 win.Center();
 
                 _ = viewModel.LoadAsync();
-                NSApplication.SharedApplication.RunModalForWindow(win);
-                win.OrderOut(null);
-                viewModel.Dispose();
+                try
+                {
+                    RunModalPanel(win);
+                }
+                finally
+                {
+                    closed = true;
+                    viewModel.PropertyChanged -= onProp;
+                    viewModel.Users.CollectionChanged -= onCol;
+                    viewModel.Dispose();
+                }
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "代理用户管理窗口异常");
             }
-            tcs.SetResult();
+            tcs.TrySetResult();
         });
         return tcs.Task;
     }
@@ -749,111 +762,132 @@ public sealed class AppKitDialogService : IDialogService, ITunnelDialogService
         NSApplication.SharedApplication.InvokeOnMainThread(() =>
         {
             var saved = false;
-            var win = new NSPanel(
-                new CGRect(0, 0, 480, 380),
-                NSWindowStyle.Titled | NSWindowStyle.Closable,
-                NSBackingStore.Buffered,
-                false)
+            var closed = false;
+            try
             {
-                Title = editor.Title,
-            };
+                var win = new NSPanel(
+                    new CGRect(0, 0, 480, 380),
+                    NSWindowStyle.Titled | NSWindowStyle.Closable,
+                    NSBackingStore.Buffered,
+                    false)
+                {
+                    Title = editor.Title,
+                };
 
-            var nameField = new NSTextField(new CGRect(110, 326, 340, 24)) { StringValue = editor.Name };
-            var hostField = new NSTextField(new CGRect(110, 290, 230, 24)) { StringValue = editor.Host };
-            var portField = new NSTextField(new CGRect(350, 290, 100, 24)) { StringValue = editor.Port };
+                var nameField = new NSTextField(new CGRect(110, 326, 340, 24)) { StringValue = editor.Name };
+                var hostField = new NSTextField(new CGRect(110, 290, 230, 24)) { StringValue = editor.Host };
+                var portField = new NSTextField(new CGRect(350, 290, 100, 24)) { StringValue = editor.Port };
 
-            var credPopup = new NSPopUpButton(new CGRect(110, 252, 340, 26), pullsDown: false);
-            foreach (var c in editor.CredentialChoices) credPopup.AddItem(c.Label);
-            var selIdx = editor.CredentialChoices.IndexOf(editor.SelectedCredential);
-            if (selIdx >= 0) credPopup.SelectItem(selIdx);
+                var credPopup = new NSPopUpButton(new CGRect(110, 252, 340, 26), pullsDown: false);
+                foreach (var c in editor.CredentialChoices) credPopup.AddItem(c.Label);
+                var selIdx = editor.CredentialChoices.IndexOf(editor.SelectedCredential);
+                if (selIdx >= 0) credPopup.SelectItem(selIdx);
 
-            var userField = new NSTextField(new CGRect(110, 216, 340, 24)) { StringValue = editor.UserName, PlaceholderString = "administrator@vsphere.local / root" };
-            var passField = new NSSecureTextField(new CGRect(110, 180, 340, 24)) { PlaceholderString = "密码（仅验证保存，不回填）" };
+                var userField = new NSTextField(new CGRect(110, 216, 340, 24)) { StringValue = editor.UserName, PlaceholderString = "administrator@vsphere.local / root" };
+                var passField = new NSSecureTextField(new CGRect(110, 180, 340, 24)) { PlaceholderString = "密码（仅验证保存，不回填）" };
 
-            var pinLabel = new NSTextField(new CGRect(110, 126, 340, 44))
-            {
-                StringValue = string.IsNullOrEmpty(editor.CertPinDisplay) ? "尚未获取证书指纹" : editor.CertPinDisplay,
-                Bordered = false, Editable = false, Selectable = true, DrawsBackground = false,
-                Font = NSFont.UserFixedPitchFontOfSize(10.5f),
-                LineBreakMode = NSLineBreakMode.ByWordWrapping,
-            };
+                var pinLabel = new NSTextField(new CGRect(110, 126, 340, 44))
+                {
+                    StringValue = string.IsNullOrEmpty(editor.CertPinDisplay) ? "尚未获取证书指纹" : editor.CertPinDisplay,
+                    Bordered = false, Editable = false, Selectable = true, DrawsBackground = false,
+                    Font = NSFont.UserFixedPitchFontOfSize(10.5f),
+                    LineBreakMode = NSLineBreakMode.ByWordWrapping,
+                };
 
-            var fetchBtn = NSButton.CreateButton("获取证书指纹", () =>
-            {
-                editor.Name = nameField.StringValue.Trim();
-                editor.Host = hostField.StringValue.Trim();
-                editor.Port = portField.StringValue.Trim();
-                editor.FetchPinCommand.Execute(null);
-            });
-            fetchBtn.Frame = new CGRect(110, 92, 124, 28);
-            fetchBtn.BezelStyle = NSBezelStyle.Rounded;
+                var fetchBtn = NSButton.CreateButton("获取证书指纹", () =>
+                {
+                    editor.Name = nameField.StringValue.Trim();
+                    editor.Host = hostField.StringValue.Trim();
+                    editor.Port = portField.StringValue.Trim();
+                    editor.FetchPinCommand.Execute(null);
+                });
+                fetchBtn.Frame = new CGRect(110, 92, 124, 28);
+                fetchBtn.BezelStyle = NSBezelStyle.Rounded;
 
-            var statusLabel = new NSTextField(new CGRect(20, 54, 440, 32))
-            {
-                StringValue = editor.StatusText,
-                Bordered = false, Editable = false, DrawsBackground = false,
-                Font = NSFont.SystemFontOfSize(11.5f),
-                TextColor = NSColor.SecondaryLabel,
-            };
+                var statusLabel = new NSTextField(new CGRect(20, 54, 440, 32))
+                {
+                    StringValue = editor.StatusText,
+                    Bordered = false, Editable = false, DrawsBackground = false,
+                    Font = NSFont.SystemFontOfSize(11.5f),
+                    TextColor = NSColor.SecondaryLabel,
+                };
 
-            var saveBtn = NSButton.CreateButton("验证并保存", () =>
-            {
-                editor.Name = nameField.StringValue.Trim();
-                editor.Host = hostField.StringValue.Trim();
-                editor.Port = portField.StringValue.Trim();
-                if (credPopup.IndexOfSelectedItem >= 0)
-                    editor.SelectedCredential = editor.CredentialChoices[(int)credPopup.IndexOfSelectedItem];
-                editor.UserName = userField.StringValue.Trim();
-                _ = editor.SaveAsync(passField.StringValue);
-            });
-            saveBtn.Frame = new CGRect(356, 16, 104, 28);
-            saveBtn.BezelStyle = NSBezelStyle.Rounded;
-            saveBtn.KeyEquivalent = "\r";
+                var saveBtn = NSButton.CreateButton("验证并保存", () =>
+                {
+                    editor.Name = nameField.StringValue.Trim();
+                    editor.Host = hostField.StringValue.Trim();
+                    editor.Port = portField.StringValue.Trim();
+                    if (credPopup.IndexOfSelectedItem >= 0)
+                        editor.SelectedCredential = editor.CredentialChoices[(int)credPopup.IndexOfSelectedItem];
+                    editor.UserName = userField.StringValue.Trim();
+                    _ = editor.SaveAsync(passField.StringValue);
+                });
+                saveBtn.Frame = new CGRect(356, 16, 104, 28);
+                saveBtn.BezelStyle = NSBezelStyle.Rounded;
+                saveBtn.KeyEquivalent = "\r";
 
-            var cancelBtn = NSButton.CreateButton("取消", () => NSApplication.SharedApplication.StopModal());
-            cancelBtn.Frame = new CGRect(274, 16, 74, 28);
-            cancelBtn.BezelStyle = NSBezelStyle.Rounded;
+                var cancelBtn = NSButton.CreateButton("取消", () => NSApplication.SharedApplication.StopModal());
+                cancelBtn.Frame = new CGRect(274, 16, 74, 28);
+                cancelBtn.BezelStyle = NSBezelStyle.Rounded;
 
-            void SyncUi()
-            {
-                pinLabel.StringValue = string.IsNullOrEmpty(editor.CertPinDisplay) ? "尚未获取证书指纹" : editor.CertPinDisplay;
-                statusLabel.StringValue = editor.StatusText;
-                statusLabel.TextColor = editor.IsStatusError ? NSColor.SystemRed : NSColor.SecondaryLabel;
-                saveBtn.Enabled = editor.CanSaveNow;
-                fetchBtn.Enabled = !editor.IsBusy;
+                void SyncUi()
+                {
+                    if (closed) return;
+                    pinLabel.StringValue = string.IsNullOrEmpty(editor.CertPinDisplay) ? "尚未获取证书指纹" : editor.CertPinDisplay;
+                    statusLabel.StringValue = editor.StatusText;
+                    statusLabel.TextColor = editor.IsStatusError ? NSColor.SystemRed : NSColor.SecondaryLabel;
+                    saveBtn.Enabled = editor.CanSaveNow;
+                    fetchBtn.Enabled = !editor.IsBusy;
+                }
+
+                System.ComponentModel.PropertyChangedEventHandler onProp = (_, _) =>
+                    NSApplication.SharedApplication.BeginInvokeOnMainThread(SyncUi);
+                EventHandler onSaved = (_, _) => NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+                {
+                    if (closed) return;
+                    saved = true;
+                    NSApplication.SharedApplication.StopModal();
+                });
+                editor.PropertyChanged += onProp;
+                editor.SaveCompleted += onSaved;
+                SyncUi();
+
+                var content = win.ContentView!;
+                content.AddSubview(FixedLabel("名称", 20, 328, 82));
+                content.AddSubview(nameField);
+                content.AddSubview(FixedLabel("主机 / 端口", 20, 292, 82));
+                content.AddSubview(hostField);
+                content.AddSubview(portField);
+                content.AddSubview(FixedLabel("凭据", 20, 254, 82));
+                content.AddSubview(credPopup);
+                content.AddSubview(FixedLabel("用户名", 20, 218, 82));
+                content.AddSubview(userField);
+                content.AddSubview(FixedLabel("密码", 20, 182, 82));
+                content.AddSubview(passField);
+                content.AddSubview(FixedLabel("证书指纹", 20, 148, 82));
+                content.AddSubview(pinLabel);
+                content.AddSubview(fetchBtn);
+                content.AddSubview(statusLabel);
+                content.AddSubview(cancelBtn);
+                content.AddSubview(saveBtn);
+
+                win.Center();
+                try
+                {
+                    RunModalPanel(win);
+                }
+                finally
+                {
+                    closed = true;
+                    editor.PropertyChanged -= onProp;
+                    editor.SaveCompleted -= onSaved;
+                }
             }
-
-            editor.PropertyChanged += (_, _) => NSApplication.SharedApplication.BeginInvokeOnMainThread(SyncUi);
-            editor.SaveCompleted += (_, _) => NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+            catch (Exception ex)
             {
-                saved = true;
-                NSApplication.SharedApplication.StopModal();
-            });
-            SyncUi();
-
-            var content = win.ContentView!;
-            content.AddSubview(FixedLabel("名称", 20, 328, 82));
-            content.AddSubview(nameField);
-            content.AddSubview(FixedLabel("主机 / 端口", 20, 292, 82));
-            content.AddSubview(hostField);
-            content.AddSubview(portField);
-            content.AddSubview(FixedLabel("凭据", 20, 254, 82));
-            content.AddSubview(credPopup);
-            content.AddSubview(FixedLabel("用户名", 20, 218, 82));
-            content.AddSubview(userField);
-            content.AddSubview(FixedLabel("密码", 20, 182, 82));
-            content.AddSubview(passField);
-            content.AddSubview(FixedLabel("证书指纹", 20, 148, 82));
-            content.AddSubview(pinLabel);
-            content.AddSubview(fetchBtn);
-            content.AddSubview(statusLabel);
-            content.AddSubview(cancelBtn);
-            content.AddSubview(saveBtn);
-
-            win.Center();
-            NSApplication.SharedApplication.RunModalForWindow(win);
-            win.OrderOut(null);
-            tcs.SetResult(saved);
+                _logger.LogError(ex, "VMware 数据源编辑窗口异常");
+            }
+            tcs.TrySetResult(saved);
         });
         return tcs.Task;
     }
@@ -863,100 +897,121 @@ public sealed class AppKitDialogService : IDialogService, ITunnelDialogService
         var tcs = new TaskCompletionSource();
         NSApplication.SharedApplication.InvokeOnMainThread(() =>
         {
-            var win = new NSPanel(
-                new CGRect(0, 0, 560, 420),
-                NSWindowStyle.Titled | NSWindowStyle.Closable,
-                NSBackingStore.Buffered,
-                false)
+            var closed = false;
+            try
             {
-                Title = manager.Title,
-            };
-
-            var subtitle = new NSTextField(new CGRect(20, 378, 520, 20))
-            {
-                StringValue = manager.Subtitle,
-                Bordered = false, Editable = false, DrawsBackground = false,
-                Font = NSFont.SystemFontOfSize(12),
-                TextColor = NSColor.SecondaryLabel,
-            };
-
-            var table = new NSTableView { HeaderView = null, RowHeight = 28 };
-            table.AddColumn(new NSTableColumn("c") { Width = 500 });
-            var src = new SimpleSnapshotTableSource(manager);
-            table.DataSource = src;
-            table.Delegate = src;
-            var scroll = new NSScrollView(new CGRect(20, 134, 520, 236))
-            {
-                DocumentView = table,
-                HasVerticalScroller = true,
-                BorderType = NSBorderType.BezelBorder,
-            };
-
-            var newName = new NSTextField(new CGRect(20, 92, 220, 24)) { PlaceholderString = "新快照名称" };
-            var newDesc = new NSTextField(new CGRect(248, 92, 190, 24)) { PlaceholderString = "说明（可选）" };
-            var createBtn = NSButton.CreateButton("创建快照", () =>
-            {
-                manager.NewName = newName.StringValue.Trim();
-                manager.NewDescription = newDesc.StringValue.Trim();
-                if (manager.CreateCommand.CanExecute(null))
+                var win = new NSPanel(
+                    new CGRect(0, 0, 560, 420),
+                    NSWindowStyle.Titled | NSWindowStyle.Closable,
+                    NSBackingStore.Buffered,
+                    false)
                 {
-                    manager.CreateCommand.Execute(null);
-                    newName.StringValue = string.Empty;
-                    newDesc.StringValue = string.Empty;
+                    Title = manager.Title,
+                };
+
+                var subtitle = new NSTextField(new CGRect(20, 378, 520, 20))
+                {
+                    StringValue = manager.Subtitle,
+                    Bordered = false, Editable = false, DrawsBackground = false,
+                    Font = NSFont.SystemFontOfSize(12),
+                    TextColor = NSColor.SecondaryLabel,
+                };
+
+                var table = new NSTableView { HeaderView = null, RowHeight = 28 };
+                table.AddColumn(new NSTableColumn("c") { Width = 500 });
+                var src = new SimpleSnapshotTableSource(manager);
+                table.DataSource = src;
+                table.Delegate = src;
+                var scroll = new NSScrollView(new CGRect(20, 134, 520, 236))
+                {
+                    DocumentView = table,
+                    HasVerticalScroller = true,
+                    BorderType = NSBorderType.BezelBorder,
+                };
+
+                var newName = new NSTextField(new CGRect(20, 92, 220, 24)) { PlaceholderString = "新快照名称" };
+                var newDesc = new NSTextField(new CGRect(248, 92, 190, 24)) { PlaceholderString = "说明（可选）" };
+                var createBtn = NSButton.CreateButton("创建快照", () =>
+                {
+                    manager.NewName = newName.StringValue.Trim();
+                    manager.NewDescription = newDesc.StringValue.Trim();
+                    if (manager.CreateCommand.CanExecute(null))
+                    {
+                        manager.CreateCommand.Execute(null);
+                        newName.StringValue = string.Empty;
+                        newDesc.StringValue = string.Empty;
+                    }
+                });
+                createBtn.Frame = new CGRect(446, 90, 94, 28);
+                createBtn.BezelStyle = NSBezelStyle.Rounded;
+
+                var revertBtn = NSButton.CreateButton("恢复到选中快照", () => manager.RevertCommand.Execute(null));
+                revertBtn.Frame = new CGRect(20, 52, 136, 28);
+                revertBtn.BezelStyle = NSBezelStyle.Rounded;
+
+                var removeBtn = NSButton.CreateButton("删除选中快照", () => manager.RemoveCommand.Execute(null));
+                removeBtn.Frame = new CGRect(164, 52, 118, 28);
+                removeBtn.BezelStyle = NSBezelStyle.Rounded;
+
+                var statusLabel = new NSTextField(new CGRect(20, 18, 430, 22))
+                {
+                    StringValue = manager.StatusText,
+                    Bordered = false, Editable = false, DrawsBackground = false,
+                    Font = NSFont.SystemFontOfSize(11.5f),
+                    TextColor = NSColor.SecondaryLabel,
+                };
+
+                var closeBtn = NSButton.CreateButton("关闭", () => NSApplication.SharedApplication.StopModal());
+                closeBtn.Frame = new CGRect(466, 14, 74, 28);
+                closeBtn.BezelStyle = NSBezelStyle.Rounded;
+
+                void SyncUi()
+                {
+                    if (closed) return;
+                    table.ReloadData();
+                    statusLabel.StringValue = manager.StatusText;
+                    statusLabel.TextColor = manager.IsStatusError ? NSColor.SystemRed : NSColor.SecondaryLabel;
+                    revertBtn.Enabled = manager.RevertCommand.CanExecute(null);
+                    removeBtn.Enabled = manager.RemoveCommand.CanExecute(null);
+                    createBtn.Enabled = !manager.IsBusy;
                 }
-            });
-            createBtn.Frame = new CGRect(446, 90, 94, 28);
-            createBtn.BezelStyle = NSBezelStyle.Rounded;
 
-            var revertBtn = NSButton.CreateButton("恢复到选中快照", () => manager.RevertCommand.Execute(null));
-            revertBtn.Frame = new CGRect(20, 52, 136, 28);
-            revertBtn.BezelStyle = NSBezelStyle.Rounded;
+                System.ComponentModel.PropertyChangedEventHandler onProp = (_, _) =>
+                    NSApplication.SharedApplication.BeginInvokeOnMainThread(SyncUi);
+                System.Collections.Specialized.NotifyCollectionChangedEventHandler onCol = (_, _) =>
+                    NSApplication.SharedApplication.BeginInvokeOnMainThread(SyncUi);
+                manager.PropertyChanged += onProp;
+                manager.Items.CollectionChanged += onCol;
 
-            var removeBtn = NSButton.CreateButton("删除选中快照", () => manager.RemoveCommand.Execute(null));
-            removeBtn.Frame = new CGRect(164, 52, 118, 28);
-            removeBtn.BezelStyle = NSBezelStyle.Rounded;
+                var content = win.ContentView!;
+                content.AddSubview(subtitle);
+                content.AddSubview(scroll);
+                content.AddSubview(newName);
+                content.AddSubview(newDesc);
+                content.AddSubview(createBtn);
+                content.AddSubview(revertBtn);
+                content.AddSubview(removeBtn);
+                content.AddSubview(statusLabel);
+                content.AddSubview(closeBtn);
 
-            var statusLabel = new NSTextField(new CGRect(20, 18, 430, 22))
-            {
-                StringValue = manager.StatusText,
-                Bordered = false, Editable = false, DrawsBackground = false,
-                Font = NSFont.SystemFontOfSize(11.5f),
-                TextColor = NSColor.SecondaryLabel,
-            };
-
-            var closeBtn = NSButton.CreateButton("关闭", () => NSApplication.SharedApplication.StopModal());
-            closeBtn.Frame = new CGRect(466, 14, 74, 28);
-            closeBtn.BezelStyle = NSBezelStyle.Rounded;
-
-            void SyncUi()
-            {
-                table.ReloadData();
-                statusLabel.StringValue = manager.StatusText;
-                statusLabel.TextColor = manager.IsStatusError ? NSColor.SystemRed : NSColor.SecondaryLabel;
-                revertBtn.Enabled = manager.RevertCommand.CanExecute(null);
-                removeBtn.Enabled = manager.RemoveCommand.CanExecute(null);
-                createBtn.Enabled = !manager.IsBusy;
+                _ = manager.LoadAsync();
+                win.Center();
+                try
+                {
+                    RunModalPanel(win);
+                }
+                finally
+                {
+                    closed = true;
+                    manager.PropertyChanged -= onProp;
+                    manager.Items.CollectionChanged -= onCol;
+                }
             }
-
-            manager.PropertyChanged += (_, _) => NSApplication.SharedApplication.BeginInvokeOnMainThread(SyncUi);
-            manager.Items.CollectionChanged += (_, _) => NSApplication.SharedApplication.BeginInvokeOnMainThread(SyncUi);
-
-            var content = win.ContentView!;
-            content.AddSubview(subtitle);
-            content.AddSubview(scroll);
-            content.AddSubview(newName);
-            content.AddSubview(newDesc);
-            content.AddSubview(createBtn);
-            content.AddSubview(revertBtn);
-            content.AddSubview(removeBtn);
-            content.AddSubview(statusLabel);
-            content.AddSubview(closeBtn);
-
-            _ = manager.LoadAsync();
-            win.Center();
-            NSApplication.SharedApplication.RunModalForWindow(win);
-            win.OrderOut(null);
-            tcs.SetResult();
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "VMware 快照管理窗口异常");
+            }
+            tcs.TrySetResult();
         });
         return tcs.Task;
     }
@@ -1139,9 +1194,15 @@ public sealed class AppKitDialogService : IDialogService, ITunnelDialogService
             content.AddSubview(saveBtn);
 
             win.Center();
-            NSApplication.SharedApplication.RunModalForWindow(win);
-            win.OrderOut(null);
-            tcs.SetResult(result);
+            try
+            {
+                RunModalPanel(win);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "反向隧道编辑窗口异常");
+            }
+            tcs.TrySetResult(result);
         });
         return tcs.Task;
     }
@@ -1277,22 +1338,53 @@ public sealed class AppKitDialogService : IDialogService, ITunnelDialogService
         return $"#{(int)Math.Round(r * 255):X2}{(int)Math.Round(g * 255):X2}{(int)Math.Round(b * 255):X2}";
     }
 
+    /// <summary>运行可关闭的模态面板，监听标题栏红叉关闭以防 RunModalForWindow 永久卡死。</summary>
+    private static void RunModalPanel(NSPanel win)
+    {
+        var closeObserver = NSNotificationCenter.DefaultCenter.AddObserver(
+            NSWindow.WillCloseNotification,
+            _ => NSApplication.SharedApplication.StopModal(),
+            win);
+        try
+        {
+            NSApplication.SharedApplication.RunModalForWindow(win);
+        }
+        finally
+        {
+            NSNotificationCenter.DefaultCenter.RemoveObserver(closeObserver);
+            win.OrderOut(null);
+        }
+    }
+
     private sealed class SimpleSnapshotTableSource(VmwareSnapshotManagerViewModel manager) : NSTableViewDataSource, INSTableViewDelegate
     {
+        private const string CellId = "rf.snap.cell";
+
         public override nint GetRowCount(NSTableView tableView) => manager.Items.Count;
 
         [Export("tableView:viewForTableColumn:row:")]
         public NSView GetViewForItem(NSTableView tableView, NSTableColumn? tableColumn, nint row)
         {
-            var item = manager.Items[(int)row];
-            var cell = new NSTableCellView();
-            var tf = new NSTextField(new CGRect(6, 4, 490, 20))
+            var idx = (int)row;
+            if (idx < 0 || idx >= manager.Items.Count)
             {
-                StringValue = $"{item.DisplayName}   ({item.CreatedText})",
-                Bordered = false, Editable = false, DrawsBackground = false,
-                Font = NSFont.SystemFontOfSize(12.5f),
-            };
-            cell.AddSubview(tf);
+                return new NSTableCellView();
+            }
+
+            var item = manager.Items[idx];
+            var cell = tableView.MakeView(CellId, this) as NSTableCellView;
+            if (cell is null)
+            {
+                cell = new NSTableCellView { Identifier = CellId };
+                var tf = new NSTextField(new CGRect(6, 4, 490, 20))
+                {
+                    Bordered = false, Editable = false, DrawsBackground = false,
+                    Font = NSFont.SystemFontOfSize(12.5f),
+                };
+                cell.AddSubview(tf);
+                cell.TextField = tf;
+            }
+            cell.TextField!.StringValue = $"{item.DisplayName}   ({item.CreatedText})";
             return cell;
         }
 

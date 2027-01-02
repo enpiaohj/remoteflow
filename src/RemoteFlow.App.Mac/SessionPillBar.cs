@@ -59,9 +59,9 @@ public sealed class SessionPillBar : NSView
         WantsLayer = true;
         Hidden = true;
 
-        // 顶角切平、底角圆 —— 「从屏幕顶沿拉出」的观感（与 Windows 版一致）。
+        // 顶角切平、底角圆 —— 非翻转 NSView 中 MinY 为底沿、MaxY 为顶沿（与 Windows 版一致）。
         Layer!.CornerRadius = 11;
-        Layer.MaskedCorners = CACornerMask.MinXMaxYCorner | CACornerMask.MaxXMaxYCorner;
+        Layer.MaskedCorners = CACornerMask.MinXMinYCorner | CACornerMask.MaxXMinYCorner;
         Layer.BorderWidth = 1;
         Layer.ShadowOpacity = 0.28f;
         Layer.ShadowRadius = 12;
@@ -428,7 +428,13 @@ public sealed class SessionPillBar : NSView
             }
 
             var x = Window.ConvertPointToScreen(theEvent.LocationInWindow).X;
-            c.Constant = _startOffset + (x - _startX);
+            var raw = _startOffset + (x - _startX);
+            if (_owner.Superview is { } host)
+            {
+                var maxOffset = (nfloat)Math.Max(0.0, (double)(host.Bounds.Width - _owner.Bounds.Width) / 2.0);
+                raw = (nfloat)Math.Clamp((double)raw, -(double)maxOffset, (double)maxOffset);
+            }
+            c.Constant = raw;
         }
     }
 }

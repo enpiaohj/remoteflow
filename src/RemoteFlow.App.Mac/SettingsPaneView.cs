@@ -783,8 +783,17 @@ public sealed class SettingsPaneView : NSView
             if (idx >= 0 && idx < _vm.AccelerationNodes.Count)
                 _vm.SelectedAccelerationNode = _vm.AccelerationNodes[idx];
         };
-        _vm.AccelerationNodes.CollectionChanged += (_, _) =>
-            NSApplication.SharedApplication.BeginInvokeOnMainThread(RefreshNodes);
+        var refreshNodesQueued = 0;
+        void QueueRefreshNodes()
+        {
+            if (System.Threading.Interlocked.Exchange(ref refreshNodesQueued, 1) != 0) return;
+            NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+            {
+                System.Threading.Interlocked.Exchange(ref refreshNodesQueued, 0);
+                RefreshNodes();
+            });
+        }
+        _vm.AccelerationNodes.CollectionChanged += (_, _) => QueueRefreshNodes();
 
         void SyncHero()
         {
@@ -806,8 +815,10 @@ public sealed class SettingsPaneView : NSView
             importBtn.Enabled = notBusy;
             emptyImportBtn.Enabled = notBusy;
             delBtn.Enabled = notBusy;
-            RefreshNodes();
+            hasNodesCtrl.Hidden = !_vm.HasAccelerationNodes;
+            noNodesCtrl.Hidden = !_vm.HasNoAccelerationNodes;
         }
+        RefreshNodes();
         SyncHero();
 
         var statusCard = Card(
@@ -837,8 +848,16 @@ public sealed class SettingsPaneView : NSView
             }
         }
         RefreshSsh();
+        var refreshSshQueued = 0;
         _vm.SshDeployTargets.CollectionChanged += (_, _) =>
-            NSApplication.SharedApplication.BeginInvokeOnMainThread(RefreshSsh);
+        {
+            if (System.Threading.Interlocked.Exchange(ref refreshSshQueued, 1) != 0) return;
+            NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+            {
+                System.Threading.Interlocked.Exchange(ref refreshSshQueued, 0);
+                RefreshSsh();
+            });
+        };
         sshPopup.Activated += (_, _) =>
         {
             var idx = (int)sshPopup.IndexOfSelectedItem;
@@ -888,11 +907,36 @@ public sealed class SettingsPaneView : NSView
         }
         SyncDeploy();
 
-        _vm.PropertyChanged += (_, _) => NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+        var proxySyncQueued = 0;
+        _vm.PropertyChanged += (_, e) =>
         {
-            SyncHero();
-            SyncDeploy();
-        });
+            var name = e.PropertyName;
+            if (!string.IsNullOrEmpty(name)
+                && !name.Contains("Acceleration", StringComparison.Ordinal)
+                && !name.Contains("Deploy", StringComparison.Ordinal)
+                && !name.Contains("Remote", StringComparison.Ordinal)
+                && !name.Contains("Bbr", StringComparison.Ordinal)
+                && !name.Contains("SelectedNode", StringComparison.Ordinal)
+                && !name.Contains("SelectedSsh", StringComparison.Ordinal)
+                && !name.Contains("Adopt", StringComparison.Ordinal)
+                && !name.Contains("AdminOnline", StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            if (name == nameof(_vm.SelectedAccelerationNode))
+            {
+                QueueRefreshNodes();
+            }
+
+            if (System.Threading.Interlocked.Exchange(ref proxySyncQueued, 1) != 0) return;
+            NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+            {
+                System.Threading.Interlocked.Exchange(ref proxySyncQueued, 0);
+                SyncHero();
+                SyncDeploy();
+            });
+        };
 
         var deployCard = Card(
             CardHeader("远程部署与 BBR 优化", "Id.RouteJump", "terminal"),
@@ -1026,8 +1070,16 @@ public sealed class SettingsPaneView : NSView
             }
         }
         RefreshRelaySsh();
+        var refreshRelaySshQueued = 0;
         _vm.SshDeployTargets.CollectionChanged += (_, _) =>
-            NSApplication.SharedApplication.BeginInvokeOnMainThread(RefreshRelaySsh);
+        {
+            if (System.Threading.Interlocked.Exchange(ref refreshRelaySshQueued, 1) != 0) return;
+            NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+            {
+                System.Threading.Interlocked.Exchange(ref refreshRelaySshQueued, 0);
+                RefreshRelaySsh();
+            });
+        };
         sshPopup.Activated += (_, _) =>
         {
             var idx = (int)sshPopup.IndexOfSelectedItem;
@@ -1122,8 +1174,16 @@ public sealed class SettingsPaneView : NSView
         }
 
         Rebuild();
+        var hostKeysRebuildQueued = 0;
         _vm.TrustedHostKeys.CollectionChanged += (_, _) =>
-            NSApplication.SharedApplication.BeginInvokeOnMainThread(Rebuild);
+        {
+            if (System.Threading.Interlocked.Exchange(ref hostKeysRebuildQueued, 1) != 0) return;
+            NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+            {
+                System.Threading.Interlocked.Exchange(ref hostKeysRebuildQueued, 0);
+                Rebuild();
+            });
+        };
 
         var secSub = CaptionLabel("首次连接时记录指纹；若指纹发生变化，连接会被中止并明确警告。移除记录后下次连接将重新确认。");
         var secLeft = VStack(3, CardHeader("已信任的 SSH / RDP 主机指纹", "Id.Encryption", "lock.shield"), secSub);
@@ -1461,7 +1521,7 @@ public sealed class SettingsPaneView : NSView
     private static NSView CloudDangerCard(CloudSyncViewModel c)
     {
         var phrase = TextInput(c.DangerPhrase, v => c.DangerPhrase = v, width: 220, placeholder: "输入“清除”以启用按钮");
-        Binder.TwoWayText(phrase, c, nameof(c.DangerPhrase), () => c.DangerPhrase, v => c.DangerPhrase = v);
+        Binder.Text(phrase, c, nameof(c.DangerPhrase), () => c.DangerPhrase);
 
         var wipe = new WinStyle.Button("清除此设备云数据", () => c.DisconnectAndWipeCommand.Execute(null), WinStyle.ButtonKind.Danger);
         var restore = new WinStyle.Button("清空本机数据并从云端恢复", () => c.RestoreFromCloudCommand.Execute(null), WinStyle.ButtonKind.Danger);
@@ -1608,8 +1668,16 @@ public sealed class SettingsPaneView : NSView
         }
 
         Sync();
+        var importSyncQueued = 0;
         _vm.ImportMessages.CollectionChanged += (_, _) =>
-            NSApplication.SharedApplication.BeginInvokeOnMainThread(Sync);
+        {
+            if (System.Threading.Interlocked.Exchange(ref importSyncQueued, 1) != 0) return;
+            NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+            {
+                System.Threading.Interlocked.Exchange(ref importSyncQueued, 0);
+                Sync();
+            });
+        };
         Binder.On(_vm, nameof(SettingsPageViewModel.HasMessages), Sync);
         return card;
     }
@@ -2148,7 +2216,7 @@ public sealed class SettingsPaneView : NSView
         CloudSyncViewModel c, string property, Func<string> getter, Action<string> setter, string placeholder)
     {
         var f = TextInput(getter(), setter, width: 420, placeholder: placeholder);
-        Binder.TwoWayText(f, c, property, getter, setter);
+        Binder.Text(f, c, property, getter);
         return f;
     }
 
@@ -2236,7 +2304,16 @@ public sealed class SettingsPaneView : NSView
             }
         }
         Rebuild();
-        items.CollectionChanged += (_, _) => NSApplication.SharedApplication.BeginInvokeOnMainThread(Rebuild);
+        var rebuildQueued = 0;
+        items.CollectionChanged += (_, _) =>
+        {
+            if (System.Threading.Interlocked.Exchange(ref rebuildQueued, 1) != 0) return;
+            NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+            {
+                System.Threading.Interlocked.Exchange(ref rebuildQueued, 0);
+                Rebuild();
+            });
+        };
         return col;
     }
 

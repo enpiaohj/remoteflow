@@ -56,9 +56,11 @@ typedef struct
 	void* user;
 	volatile int running;
 	volatile int closing;
+	int connected;
 	int handoff_free;
 	int thread_done;
 	pthread_mutex_t life_mu;
+	pthread_mutex_t send_mu;
 	HANDLE thread;
 	/* Display Control 动态通道：真正把新分辨率发给服务端的唯一通路。
 	   只改 settings 里的 DesktopWidth/Height 服务端根本收不到。 */
@@ -161,26 +163,24 @@ static int rf_send_monitor_layout(rfContext* rf, int width, int height, int desk
 
 static void rf_flush_pending_layout(rfContext* rf)
 {
-	if (!rf->disp_ready || !rf->disp)
-		return;
 	pthread_mutex_lock(&rf->life_mu);
+	int ready = rf->disp_ready && rf->disp != NULL;
 	int dirty = rf->layout_dirty;
 	int w = rf->pending_w;
 	int h = rf->pending_h;
 	int dscale = rf->desktop_scale;
-	pthread_mutex_unlock(&rf->life_mu);
-	if (!dirty || w <= 0 || h <= 0)
-		return;
-	if (rf_send_monitor_layout(rf, w, h, dscale))
+	if (!ready || !dirty || w <= 0 || h <= 0)
 	{
-		pthread_mutex_lock(&rf->life_mu);
-		if (rf->pending_w == w && rf->pending_h == h && rf->desktop_scale == dscale)
-			rf->layout_dirty = 0;
 		pthread_mutex_unlock(&rf->life_mu);
+		return;
 	}
+	int sent = rf_send_monitor_layout(rf, w, h, dscale);
+	if (sent && rf->pending_w == w && rf->pending_h == h && rf->desktop_scale == dscale)
+		rf->layout_dirty = 0;
+	pthread_mutex_unlock(&rf->life_mu);
 }
 
-/* 服务端 DISPLAY_CONTROL_CAPS：收到才说明通道真正可用，此时把待发尺寸补上。 */
+/* 服务端 DISPLAY_CONTROL_CAPS：收到才说明通道真正可用；仅置位标记，由 rf_thread 事件循环安全发送，杜绝 DVC 线程与 rf_thread 并发调 SendMonitorLayout。 */
 static UINT rf_disp_caps(DispClientContext* ctx, UINT32 maxNumMonitors, UINT32 maxAreaA,
                          UINT32 maxAreaB)
 {
@@ -188,22 +188,21 @@ static UINT rf_disp_caps(DispClientContext* ctx, UINT32 maxNumMonitors, UINT32 m
 	if (!rf)
 		return CHANNEL_RC_OK;
 
+	pthread_mutex_lock(&rf->life_mu);
 	rf->disp_ready = 1;
 	rf->disp_max_mon = maxNumMonitors;
-	fprintf(stderr, "[RDP/native] DisplayControl 就绪：最多 %u 个显示器（area %ux%u）\n",
-	        (unsigned)maxNumMonitors, (unsigned)maxAreaA, (unsigned)maxAreaB);
-
-	pthread_mutex_lock(&rf->life_mu);
 	if (rf->pending_w > 0 && rf->pending_h > 0)
 		rf->layout_dirty = 1;
 	pthread_mutex_unlock(&rf->life_mu);
-	rf_flush_pending_layout(rf);
+	fprintf(stderr, "[RDP/native] DisplayControl 就绪：最多 %u 个显示器（area %ux%u）\n",
+	        (unsigned)maxNumMonitors, (unsigned)maxAreaA, (unsigned)maxAreaB);
 	return CHANNEL_RC_OK;
 }
 
 /* rdpgfx 通道就绪 + gdi 已 init → 把图形管线接上。两个条件哪个后到都在这里补。 */
 static void rf_try_init_gfx(rfContext* rf)
 {
+	pthread_mutex_lock(&rf->life_mu);
 	rdpGdi* gdi = ((rdpContext*)rf)->gdi;
 	if (rf->gfx && gdi && !rf->gfx_pipeline_up)
 	{
@@ -215,6 +214,7 @@ static void rf_try_init_gfx(rfContext* rf)
 		else
 			fprintf(stderr, "[RDP/native] gdi_graphics_pipeline_init 失败，退化传统位图路径\n");
 	}
+	pthread_mutex_unlock(&rf->life_mu);
 }
 
 static void rf_on_channel_connected(void* ctx, const ChannelConnectedEventArgs* e)
@@ -223,14 +223,18 @@ static void rf_on_channel_connected(void* ctx, const ChannelConnectedEventArgs* 
 	fprintf(stderr, "[RDP/native] 通道已连接: %s\n", e->name);
 	if (strcmp(e->name, DISP_DVC_CHANNEL_NAME) == 0)
 	{
+		pthread_mutex_lock(&rf->life_mu);
 		rf->disp = (DispClientContext*)e->pInterface;
 		rf->disp->custom = rf;
 		rf->disp->DisplayControlCaps = rf_disp_caps;
+		pthread_mutex_unlock(&rf->life_mu);
 		/* 真正可发要等服务端回 CAPS（见 rf_disp_caps），这里只挂钩子。 */
 	}
 	else if (strcmp(e->name, RDPGFX_DVC_CHANNEL_NAME) == 0)
 	{
+		pthread_mutex_lock(&rf->life_mu);
 		rf->gfx = (RdpgfxClientContext*)e->pInterface;
+		pthread_mutex_unlock(&rf->life_mu);
 		rf_try_init_gfx(rf);
 	}
 }
@@ -240,16 +244,20 @@ static void rf_on_channel_disconnected(void* ctx, const ChannelDisconnectedEvent
 	rfContext* rf = (rfContext*)ctx;
 	if (strcmp(e->name, DISP_DVC_CHANNEL_NAME) == 0)
 	{
+		pthread_mutex_lock(&rf->life_mu);
 		rf->disp = NULL;
 		rf->disp_ready = 0;
+		pthread_mutex_unlock(&rf->life_mu);
 	}
 	else if (strcmp(e->name, RDPGFX_DVC_CHANNEL_NAME) == 0)
 	{
+		pthread_mutex_lock(&rf->life_mu);
 		rdpGdi* gdi = ((rdpContext*)rf)->gdi;
 		if (rf->gfx && gdi && rf->gfx_pipeline_up)
 			gdi_graphics_pipeline_uninit(gdi, rf->gfx);
 		rf->gfx = NULL;
 		rf->gfx_pipeline_up = 0;
+		pthread_mutex_unlock(&rf->life_mu);
 	}
 }
 
@@ -517,6 +525,10 @@ static BOOL rf_post_connect(freerdp* instance)
 	/* rdpgfx 通道可能已在 gdi_init 之前就绪，这里补接一次（rf_try_init_gfx 幂等）。 */
 	rf_try_init_gfx(rf);
 
+	pthread_mutex_lock(&rf->send_mu);
+	rf->connected = 1;
+	pthread_mutex_unlock(&rf->send_mu);
+
 	rf_emit_state(rf, 1, NULL);
 	rf_push_frame(rf, instance->context->gdi, 0, 0, instance->context->gdi->width,
 	              instance->context->gdi->height); /* 首帧整幅 */
@@ -526,11 +538,16 @@ static BOOL rf_post_connect(freerdp* instance)
 static void rf_post_disconnect(freerdp* instance)
 {
 	rfContext* rf = (rfContext*)instance->context;
+	pthread_mutex_lock(&rf->send_mu);
+	rf->connected = 0;
+	pthread_mutex_unlock(&rf->send_mu);
 	/* 正常情况下通道断开事件已 uninit；这里兜底，避免 gdi_free 时管线还挂着。 */
+	pthread_mutex_lock(&rf->life_mu);
 	if (rf->gfx && instance->context->gdi && rf->gfx_pipeline_up)
 		gdi_graphics_pipeline_uninit(instance->context->gdi, rf->gfx);
 	rf->gfx = NULL;
 	rf->gfx_pipeline_up = 0;
+	pthread_mutex_unlock(&rf->life_mu);
 	gdi_free(instance);
 }
 
@@ -595,8 +612,13 @@ static DWORD WINAPI rf_thread(LPVOID arg)
 	else
 	{
 		HANDLE handles[64];
-		while (rf->running && !rf->closing && !freerdp_shall_disconnect_context(instance->context))
+		while (!freerdp_shall_disconnect_context(instance->context))
 		{
+			pthread_mutex_lock(&rf->life_mu);
+			int keep_running = rf->running && !rf->closing;
+			pthread_mutex_unlock(&rf->life_mu);
+			if (!keep_running)
+				break;
 			DWORD n = freerdp_get_event_handles(instance->context, handles, 64);
 			if (n == 0)
 				break;
@@ -607,6 +629,11 @@ static DWORD WINAPI rf_thread(LPVOID arg)
 				break;
 			rf_flush_pending_layout(rf);
 		}
+
+		/* 先在 send_mu 下摘除 connected 并等待在途输入调用退出，再调用 freerdp_disconnect 拆掉 transport/input。 */
+		pthread_mutex_lock(&rf->send_mu);
+		rf->connected = 0;
+		pthread_mutex_unlock(&rf->send_mu);
 
 		freerdp_disconnect(instance);
 		rf_emit_state(rf, 2, NULL);
@@ -626,6 +653,7 @@ static DWORD WINAPI rf_thread(LPVOID arg)
 	{
 		if (self_thread)
 			CloseHandle(self_thread);
+		pthread_mutex_destroy(&rf->send_mu);
 		pthread_mutex_destroy(&rf->life_mu);
 		freerdp_context_free(instance);
 		freerdp_free(instance);
@@ -637,12 +665,8 @@ static DWORD WINAPI rf_thread(LPVOID arg)
 
 void* rf_rdp_create(void* user, rf_frame_cb fcb, rf_state_cb scb, rf_cert_cb ccb, rf_cursor_cb curcb)
 {
-	/* 尽早清代理 env —— FreeRDP 在 context_new / connect 各处都可能读 */
-	unsetenv("HTTP_PROXY");  unsetenv("http_proxy");
-	unsetenv("HTTPS_PROXY"); unsetenv("https_proxy");
-	unsetenv("ALL_PROXY");   unsetenv("all_proxy");
-	unsetenv("RDP_PROXY");
-
+	/* 绝不在多线程进程内调用 unsetenv() 修改全局 environ（POSIX 下非线程安全，并发 getenv 可能 SIGSEGV）；
+	   每会话通过 FreeRDP_ProxyType = PROXY_TYPE_NONE 与 FreeRDP_ProxyHostname = NULL 显式禁用代理。 */
 	freerdp* instance = freerdp_new();
 	if (!instance)
 		return NULL;
@@ -660,6 +684,7 @@ void* rf_rdp_create(void* user, rf_frame_cb fcb, rf_state_cb scb, rf_cert_cb ccb
 	}
 	rfContext* rf = (rfContext*)instance->context;
 	pthread_mutex_init(&rf->life_mu, NULL);
+	pthread_mutex_init(&rf->send_mu, NULL);
 	rf->user = user;
 	rf->frame_cb = fcb;
 	rf->state_cb = scb;
@@ -667,6 +692,7 @@ void* rf_rdp_create(void* user, rf_frame_cb fcb, rf_state_cb scb, rf_cert_cb ccb
 	rf->cursor_cb = curcb;
 	rf->running = 1;
 	rf->closing = 0;
+	rf->connected = 0;
 	rf->handoff_free = 0;
 	rf->thread_done = 0;
 	rf->desktop_scale = 100;
@@ -676,7 +702,11 @@ void* rf_rdp_create(void* user, rf_frame_cb fcb, rf_state_cb scb, rf_cert_cb ccb
 int rf_rdp_connect(void* h, const char* host, int port, const char* username, const char* domain,
                    const char* password, int width, int height)
 {
+	if (!h || !host)
+		return -1;
 	freerdp* instance = (freerdp*)h;
+	if (!instance->context || !instance->context->settings)
+		return -1;
 	rdpSettings* s = instance->context->settings;
 
 	freerdp_settings_set_string(s, FreeRDP_ServerHostname, host);
@@ -696,10 +726,7 @@ int rf_rdp_connect(void* h, const char* host, int port, const char* username, co
 	freerdp_settings_set_uint32(s, FreeRDP_DeviceScaleFactor, rf_device_scale_for(dscale));
 	freerdp_settings_set_uint32(s, FreeRDP_ColorDepth, 32);
 	freerdp_settings_set_uint32(s, FreeRDP_TcpConnectTimeout, 8000);
-	/* RDP 直连内网 IP，不走本机 HTTP(S)_PROXY：清 env（进程内嵌，FreeRDP 会读）+ 显式无代理 */
-	unsetenv("HTTP_PROXY");  unsetenv("http_proxy");
-	unsetenv("HTTPS_PROXY"); unsetenv("https_proxy");
-	unsetenv("ALL_PROXY");   unsetenv("all_proxy");
+	/* RDP 直连目标地址，显式禁用 FreeRDP 会话级代理（不修改进程全局环境变量） */
 	freerdp_settings_set_uint32(s, FreeRDP_ProxyType, PROXY_TYPE_NONE);
 	freerdp_settings_set_string(s, FreeRDP_ProxyHostname, NULL);
 	freerdp_settings_set_bool(s, FreeRDP_SoftwareGdi, TRUE);
@@ -767,7 +794,11 @@ void rf_rdp_send_pointer(void* h, int x, int y, int ptr_flags)
 	if (!h)
 		return;
 	freerdp* instance = (freerdp*)h;
-	freerdp_input_send_mouse_event(instance->context->input, (UINT16)ptr_flags, (UINT16)x, (UINT16)y);
+	rfContext* rf = (rfContext*)instance->context;
+	pthread_mutex_lock(&rf->send_mu);
+	if (rf->connected && !rf->closing && instance->context && instance->context->input)
+		freerdp_input_send_mouse_event(instance->context->input, (UINT16)ptr_flags, (UINT16)x, (UINT16)y);
+	pthread_mutex_unlock(&rf->send_mu);
 }
 
 void rf_rdp_send_wheel(void* h, int x, int y, int delta)
@@ -775,6 +806,7 @@ void rf_rdp_send_wheel(void* h, int x, int y, int delta)
 	if (!h)
 		return;
 	freerdp* instance = (freerdp*)h;
+	rfContext* rf = (rfContext*)instance->context;
 	UINT16 flags = PTR_FLAGS_WHEEL;
 	int mag = delta < 0 ? -delta : delta;
 	if (mag > 0xFF)
@@ -783,7 +815,10 @@ void rf_rdp_send_wheel(void* h, int x, int y, int delta)
 		flags |= PTR_FLAGS_WHEEL_NEGATIVE | (UINT16)(0x100 - mag);
 	else
 		flags |= (UINT16)mag;
-	freerdp_input_send_mouse_event(instance->context->input, flags, (UINT16)x, (UINT16)y);
+	pthread_mutex_lock(&rf->send_mu);
+	if (rf->connected && !rf->closing && instance->context && instance->context->input)
+		freerdp_input_send_mouse_event(instance->context->input, flags, (UINT16)x, (UINT16)y);
+	pthread_mutex_unlock(&rf->send_mu);
 }
 
 void rf_rdp_send_key(void* h, int scancode, int down, int extended)
@@ -791,10 +826,14 @@ void rf_rdp_send_key(void* h, int scancode, int down, int extended)
 	if (!h)
 		return;
 	freerdp* instance = (freerdp*)h;
+	rfContext* rf = (rfContext*)instance->context;
 	UINT16 flags = down ? KBD_FLAGS_DOWN : KBD_FLAGS_RELEASE;
 	if (extended)
 		flags |= KBD_FLAGS_EXTENDED;
-	freerdp_input_send_keyboard_event(instance->context->input, flags, (UINT8)scancode);
+	pthread_mutex_lock(&rf->send_mu);
+	if (rf->connected && !rf->closing && instance->context && instance->context->input)
+		freerdp_input_send_keyboard_event(instance->context->input, flags, (UINT8)scancode);
+	pthread_mutex_unlock(&rf->send_mu);
 }
 
 void rf_rdp_send_unicode(void* h, uint16_t code, int down)
@@ -802,8 +841,12 @@ void rf_rdp_send_unicode(void* h, uint16_t code, int down)
 	if (!h)
 		return;
 	freerdp* instance = (freerdp*)h;
+	rfContext* rf = (rfContext*)instance->context;
 	UINT16 flags = down ? KBD_FLAGS_DOWN : KBD_FLAGS_RELEASE;
-	freerdp_input_send_unicode_keyboard_event(instance->context->input, flags, code);
+	pthread_mutex_lock(&rf->send_mu);
+	if (rf->connected && !rf->closing && instance->context && instance->context->input)
+		freerdp_input_send_unicode_keyboard_event(instance->context->input, flags, code);
+	pthread_mutex_unlock(&rf->send_mu);
 }
 
 void rf_rdp_resize(void* h, int width, int height)
@@ -827,7 +870,9 @@ void rf_rdp_disconnect(void* h)
 		return;
 	freerdp* instance = (freerdp*)h;
 	rfContext* rf = (rfContext*)instance->context;
+	pthread_mutex_lock(&rf->life_mu);
 	rf->running = 0;
+	pthread_mutex_unlock(&rf->life_mu);
 	freerdp_abort_connect_context(instance->context);
 }
 
@@ -837,6 +882,10 @@ void rf_rdp_destroy(void* h)
 		return;
 	freerdp* instance = (freerdp*)h;
 	rfContext* rf = (rfContext*)instance->context;
+
+	pthread_mutex_lock(&rf->send_mu);
+	rf->connected = 0;
+	pthread_mutex_unlock(&rf->send_mu);
 
 	pthread_mutex_lock(&rf->life_mu);
 	rf->running = 0;
@@ -876,6 +925,7 @@ void rf_rdp_destroy(void* h)
 	{
 		if (close_th)
 			CloseHandle(close_th);
+		pthread_mutex_destroy(&rf->send_mu);
 		pthread_mutex_destroy(&rf->life_mu);
 		freerdp_context_free(instance);
 		freerdp_free(instance);

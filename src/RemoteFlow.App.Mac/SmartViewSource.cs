@@ -19,6 +19,7 @@ public sealed class SmartViewSource : NSTableViewDelegate
     private readonly ConnectionsPageViewModel _vm;
     private readonly Func<bool> _isActivePage;
     private bool _suppressNotify;
+    private int _reloadQueued;
 
     public SmartViewSource(NSTableView table, ConnectionsPageViewModel vm, Func<bool>? isActivePage = null)
     {
@@ -48,14 +49,19 @@ public sealed class SmartViewSource : NSTableViewDelegate
     /// 比外部补高亮更晚——不在这里自己补，进入工作台时「所有设备」就会没有高亮
     /// （真实事故）。分组被选中时智能视图本就该是空选中，故只在没选分组时补。
     /// </para></summary>
-    public void Reload() => NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+    public void Reload()
     {
-        _table.ReloadData();
-        if (_isActivePage() && _vm.SelectedGroupNode is null)
+        if (Interlocked.Exchange(ref _reloadQueued, 1) != 0) return;
+        NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
         {
-            SelectRowFor(_vm.SelectedSmartView);
-        }
-    });
+            Volatile.Write(ref _reloadQueued, 0);
+            _table.ReloadData();
+            if (_isActivePage() && _vm.SelectedGroupNode is null)
+            {
+                SelectRowFor(_vm.SelectedSmartView);
+            }
+        });
+    }
 
     /// <summary>由外部（VM.SelectedSmartView 变化）同步高亮，不重新触发 SelectionChanged。</summary>
     public void SelectRowFor(ConnectionsPageViewModel.SmartViewOption? option)
@@ -83,7 +89,14 @@ public sealed class SmartViewSource : NSTableViewDelegate
     public override nfloat GetRowHeight(NSTableView tableView, nint row) => RowHeight;
 
     public override NSTableRowView CoreGetRowView(NSTableView tableView, nint row)
-        => new WinStyle.SoftTableRowView(insetX: 0, insetY: 1, cornerRadius: 6);
+    {
+        const string rowId = "rf.smart.row";
+        if (tableView.MakeView(rowId, this) is NSTableRowView reused) return reused;
+        return new WinStyle.SoftTableRowView(insetX: 0, insetY: 1, cornerRadius: 6)
+        {
+            Identifier = rowId,
+        };
+    }
 
     public override NSView GetViewForItem(NSTableView tableView, NSTableColumn? tableColumn, nint row)
     {

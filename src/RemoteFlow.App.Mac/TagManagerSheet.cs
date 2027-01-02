@@ -86,8 +86,20 @@ public sealed class TagManagerSheet : NSWindowController
     {
         Window.Center();
         Window.MakeKeyAndOrderFront(null);
-        NSApplication.SharedApplication.RunModalForWindow(Window);
-        _vm.Tags.CollectionChanged -= OnTagsChanged;
+        var closeObserver = Foundation.NSNotificationCenter.DefaultCenter.AddObserver(
+            NSWindow.WillCloseNotification,
+            _ => NSApplication.SharedApplication.StopModal(),
+            Window);
+        try
+        {
+            NSApplication.SharedApplication.RunModalForWindow(Window);
+        }
+        finally
+        {
+            Foundation.NSNotificationCenter.DefaultCenter.RemoveObserver(closeObserver);
+            Window.OrderOut(null);
+            _vm.Tags.CollectionChanged -= OnTagsChanged;
+        }
     }
 
     private void OnTagsChanged(object? sender, NotifyCollectionChangedEventArgs e)

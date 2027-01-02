@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
 using AppKit;
 using RemoteFlow.Presentation.ViewModels;
 
@@ -10,11 +11,21 @@ namespace RemoteFlow.App.Mac;
 /// </summary>
 public sealed class CredentialListSource : NSTableViewDelegate
 {
+    private const string RowViewId = "rf.cred.row";
+    private const string NameCellId = "rf.cred.name";
+    private const string TypeCellId = "rf.cred.type";
+    private const string VaultCellId = "rf.cred.vault";
+    private const string OpsCellId = "rf.cred.ops";
+    private const string PlainCellId = "rf.cred.plain";
+    private const string MonoCellId = "rf.cred.mono";
+
     private readonly NSTableView _table;
     private readonly ObservableCollection<CredentialItemViewModel> _items;
     private readonly Action<CredentialItemViewModel?>? _onSelect;
     private readonly Action<CredentialItemViewModel>? _onActivate;
     private readonly Action<CredentialItemViewModel>? _onDelete;
+    private int _reloadQueued;
+    private bool _disposed;
 
     public CredentialListSource(
         NSTableView table,
@@ -30,20 +41,52 @@ public sealed class CredentialListSource : NSTableViewDelegate
         _onDelete = onDelete;
         _table.DataSource = new RowCount(this);
         _table.Delegate = this;
-        _items.CollectionChanged += (_, _) =>
-            NSApplication.SharedApplication.BeginInvokeOnMainThread(_table.ReloadData);
+        _items.CollectionChanged += OnCollectionChanged;
         if (_onActivate is not null)
         {
-            _table.DoubleClick += (_, _) =>
-            {
-                var r = (int)_table.ClickedRow;
-                if (r >= 0 && r < _items.Count)
-                {
-                    _onActivate(_items[r]);
-                }
-            };
+            _table.DoubleClick += OnDoubleClick;
         }
         _table.ReloadData();
+    }
+
+    private void OnCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (_disposed || System.Threading.Interlocked.Exchange(ref _reloadQueued, 1) != 0)
+        {
+            return;
+        }
+
+        NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+        {
+            System.Threading.Interlocked.Exchange(ref _reloadQueued, 0);
+            if (!_disposed)
+            {
+                _table.ReloadData();
+            }
+        });
+    }
+
+    private void OnDoubleClick(object? sender, EventArgs e)
+    {
+        var r = (int)_table.ClickedRow;
+        if (r >= 0 && r < _items.Count)
+        {
+            _onActivate?.Invoke(_items[r]);
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (!_disposed && disposing)
+        {
+            _disposed = true;
+            _items.CollectionChanged -= OnCollectionChanged;
+            if (_onActivate is not null)
+            {
+                _table.DoubleClick -= OnDoubleClick;
+            }
+        }
+        base.Dispose(disposing);
     }
 
     public override void SelectionDidChange(Foundation.NSNotification notification)
@@ -53,159 +96,303 @@ public sealed class CredentialListSource : NSTableViewDelegate
     }
 
     public override NSTableRowView CoreGetRowView(NSTableView tableView, nint row)
-        => new WinStyle.SoftTableRowView(insetX: 6, insetY: 1, cornerRadius: 6, drawBottomSeparator: true);
+    {
+        if (tableView.MakeView(RowViewId, this) is WinStyle.SoftTableRowView reused)
+        {
+            return reused;
+        }
+
+        var rowView = new WinStyle.SoftTableRowView(insetX: 6, insetY: 1, cornerRadius: 6, drawBottomSeparator: true);
+        rowView.Identifier = RowViewId;
+        return rowView;
+    }
 
     public override NSView GetViewForItem(NSTableView tableView, NSTableColumn? tableColumn, nint row)
     {
-        var item = _items[(int)row];
+        var idx = (int)row;
+        if (idx < 0 || idx >= _items.Count)
+        {
+            return new NSTableCellView();
+        }
+
+        var item = _items[idx];
         return (tableColumn?.Identifier ?? "name") switch
         {
-            "type" => TypeBadge(item),
-            "user" => Mono(item.Username),
-            "vault" => VaultCell(item),
-            "usage" => Plain(item.UsageDisplay, item.UsageCount == 0 ? NSColor.TertiaryLabel : NSColor.SecondaryLabel),
-            "ops" => OpsCell(item),
-            _ => NameCell(item),
+            "type" => TypeBadge(tableView, item),
+            "user" => Mono(tableView, item.Username),
+            "vault" => VaultCell(tableView, item),
+            "usage" => Plain(tableView, item.UsageDisplay, item.UsageCount == 0 ? NSColor.TertiaryLabel : NSColor.SecondaryLabel),
+            "ops" => OpsCell(tableView, item),
+            _ => NameCell(tableView, item),
         };
     }
 
     /// <summary>名称列：头像（按类型区分）+ 名称。彩色身份图标自带渐变底和投影，
     /// 直接铺满头像位；没有对应图标时回落 SF Symbol + 染色圆底。</summary>
-    private static NSView NameCell(CredentialItemViewModel item)
+    private NSView NameCell(NSTableView tableView, CredentialItemViewModel item)
     {
-        NSView avatar;
-        if (IdentityIconCatalog.Get(item.TypeIconKey) is { } identityIcon)
+        var cell = tableView.MakeView(NameCellId, this) as NameCellView;
+        if (cell is null)
         {
-            avatar = new NSImageView
-            {
-                Image = identityIcon,
-                ImageScaling = NSImageScale.ProportionallyUpOrDown,
-                TranslatesAutoresizingMaskIntoConstraints = false,
-            };
+            cell = new NameCellView { Identifier = NameCellId };
         }
-        else
-        {
-            var tint = TypeTint(item);
-            var fallback = new RoundFill(tint.ColorWithAlphaComponent(0.16f));
-            var glyph = new NSImageView
-            {
-                Image = NSImage.GetSystemSymbol(TypeSymbol(item), null),
-                ContentTintColor = tint,
-                TranslatesAutoresizingMaskIntoConstraints = false,
-                SymbolConfiguration = NSImageSymbolConfiguration.Create(13, NSFontWeight.Regular),
-            };
-            fallback.AddSubview(glyph);
-            NSLayoutConstraint.ActivateConstraints(new[]
-            {
-                glyph.CenterXAnchor.ConstraintEqualTo(fallback.CenterXAnchor),
-                glyph.CenterYAnchor.ConstraintEqualTo(fallback.CenterYAnchor),
-            });
-            avatar = fallback;
-        }
-
-        var name = Lbl(13, NSColor.Label);
-        name.StringValue = item.Name;
-        name.ToolTip = string.IsNullOrEmpty(item.Description) ? item.Name : item.Description;
-
-        var cell = new NSTableCellView();
-        cell.AddSubview(avatar);
-        cell.AddSubview(name);
-        cell.TextField = name;
-        NSLayoutConstraint.ActivateConstraints(new[]
-        {
-            avatar.WidthAnchor.ConstraintEqualTo(28),
-            avatar.HeightAnchor.ConstraintEqualTo(28),
-            avatar.LeadingAnchor.ConstraintEqualTo(cell.LeadingAnchor, 4),
-            avatar.CenterYAnchor.ConstraintEqualTo(cell.CenterYAnchor),
-            name.LeadingAnchor.ConstraintEqualTo(avatar.TrailingAnchor, 10),
-            name.TrailingAnchor.ConstraintEqualTo(cell.TrailingAnchor, -6),
-            name.CenterYAnchor.ConstraintEqualTo(cell.CenterYAnchor),
-        });
+        cell.Bind(item);
         return cell;
     }
 
     /// <summary>类型列：彩色胶囊徽章（与协议色系一致，便于扫读）。</summary>
-    private static NSView TypeBadge(CredentialItemViewModel item)
+    private NSView TypeBadge(NSTableView tableView, CredentialItemViewModel item)
     {
-        var tint = TypeTint(item);
-        var pill = new RoundFill(tint.ColorWithAlphaComponent(0.14f), 5);
-        var text = Lbl(11, tint);
-        text.StringValue = item.TypeName;
-
-        pill.AddSubview(text);
-        var cell = new NSTableCellView();
-        cell.AddSubview(pill);
-        NSLayoutConstraint.ActivateConstraints(new[]
+        var cell = tableView.MakeView(TypeCellId, this) as TypeBadgeCellView;
+        if (cell is null)
         {
-            text.LeadingAnchor.ConstraintEqualTo(pill.LeadingAnchor, 8),
-            text.TrailingAnchor.ConstraintEqualTo(pill.TrailingAnchor, -8),
-            text.CenterYAnchor.ConstraintEqualTo(pill.CenterYAnchor),
-            pill.HeightAnchor.ConstraintEqualTo(20),
-            pill.LeadingAnchor.ConstraintEqualTo(cell.LeadingAnchor),
-            pill.TrailingAnchor.ConstraintLessThanOrEqualTo(cell.TrailingAnchor, -6),
-            pill.CenterYAnchor.ConstraintEqualTo(cell.CenterYAnchor),
-        });
+            cell = new TypeBadgeCellView { Identifier = TypeCellId };
+        }
+        cell.Bind(item);
         return cell;
     }
 
     /// <summary>保险库列：锁图标 + 「已保存密码 / 未保存密码」。只说有无，绝不显示内容。</summary>
-    private static NSView VaultCell(CredentialItemViewModel item)
+    private NSView VaultCell(NSTableView tableView, CredentialItemViewModel item)
     {
-        var lockIcon = new NSImageView
+        var cell = tableView.MakeView(VaultCellId, this) as VaultCellView;
+        if (cell is null)
         {
-            Image = NSImage.GetSystemSymbol(item.HasSecret ? "lock.fill" : "lock.open", null),
-            ContentTintColor = item.HasSecret ? NSColor.SystemGreen : NSColor.SystemOrange,
-            TranslatesAutoresizingMaskIntoConstraints = false,
-            SymbolConfiguration = NSImageSymbolConfiguration.Create(11, NSFontWeight.Regular),
-        };
-        var text = Lbl(11, NSColor.SecondaryLabel);
-        text.StringValue = item.SecretStateDisplay;
-
-        var row = new NSStackView
-        {
-            Orientation = NSUserInterfaceLayoutOrientation.Horizontal,
-            Alignment = NSLayoutAttribute.CenterY,
-            Spacing = 5,
-            TranslatesAutoresizingMaskIntoConstraints = false,
-        };
-        row.AddArrangedSubview(lockIcon);
-        row.AddArrangedSubview(text);
-
-        var cell = new NSTableCellView();
-        cell.AddSubview(row);
-        NSLayoutConstraint.ActivateConstraints(new[]
-        {
-            row.LeadingAnchor.ConstraintEqualTo(cell.LeadingAnchor),
-            row.CenterYAnchor.ConstraintEqualTo(cell.CenterYAnchor),
-        });
+            cell = new VaultCellView { Identifier = VaultCellId };
+        }
+        cell.Bind(item);
         return cell;
     }
 
     /// <summary>操作列：编辑 / 删除。</summary>
-    private NSView OpsCell(CredentialItemViewModel item)
+    private NSView OpsCell(NSTableView tableView, CredentialItemViewModel item)
     {
-        var edit = IconBtn("pencil", "编辑凭据", () => _onActivate?.Invoke(item));
-        var del = IconBtn("trash", "删除凭据", () => _onDelete?.Invoke(item));
-        del.ContentTintColor = NSColor.SystemRed;
-
-        var row = new NSStackView
+        var cell = tableView.MakeView(OpsCellId, this) as OpsCellView;
+        if (cell is null)
         {
-            Orientation = NSUserInterfaceLayoutOrientation.Horizontal,
-            Alignment = NSLayoutAttribute.CenterY,
-            Spacing = 2,
-            TranslatesAutoresizingMaskIntoConstraints = false,
-        };
-        row.AddArrangedSubview(edit);
-        row.AddArrangedSubview(del);
-
-        var cell = new NSTableCellView();
-        cell.AddSubview(row);
-        NSLayoutConstraint.ActivateConstraints(new[]
-        {
-            row.LeadingAnchor.ConstraintEqualTo(cell.LeadingAnchor),
-            row.CenterYAnchor.ConstraintEqualTo(cell.CenterYAnchor),
-        });
+            cell = new OpsCellView(
+                () => { if (cell!.BoundItem is { } it) _onActivate?.Invoke(it); },
+                () => { if (cell!.BoundItem is { } it) _onDelete?.Invoke(it); })
+            {
+                Identifier = OpsCellId,
+            };
+        }
+        cell.BoundItem = item;
         return cell;
+    }
+
+    private NSView Plain(NSTableView tableView, string text, NSColor color)
+    {
+        var cell = tableView.MakeView(PlainCellId, this) as NSTableCellView;
+        if (cell is null)
+        {
+            var l = Lbl(11, color);
+            cell = new NSTableCellView { Identifier = PlainCellId };
+            cell.AddSubview(l);
+            cell.TextField = l;
+            NSLayoutConstraint.ActivateConstraints(new[]
+            {
+                l.LeadingAnchor.ConstraintEqualTo(cell.LeadingAnchor),
+                l.TrailingAnchor.ConstraintEqualTo(cell.TrailingAnchor, -6),
+                l.CenterYAnchor.ConstraintEqualTo(cell.CenterYAnchor),
+            });
+        }
+        cell.TextField!.StringValue = text;
+        cell.TextField.TextColor = color;
+        return cell;
+    }
+
+    private NSView Mono(NSTableView tableView, string text)
+    {
+        var cell = tableView.MakeView(MonoCellId, this) as NSTableCellView;
+        if (cell is null)
+        {
+            var l = Lbl(11, NSColor.SecondaryLabel);
+            l.Font = NSFont.MonospacedSystemFont(11, NSFontWeight.Regular);
+            cell = new NSTableCellView { Identifier = MonoCellId };
+            cell.AddSubview(l);
+            cell.TextField = l;
+            NSLayoutConstraint.ActivateConstraints(new[]
+            {
+                l.LeadingAnchor.ConstraintEqualTo(cell.LeadingAnchor),
+                l.TrailingAnchor.ConstraintEqualTo(cell.TrailingAnchor, -6),
+                l.CenterYAnchor.ConstraintEqualTo(cell.CenterYAnchor),
+            });
+        }
+        cell.TextField!.StringValue = text;
+        return cell;
+    }
+
+    private sealed class NameCellView : NSTableCellView
+    {
+        private readonly NSImageView _identityImage;
+        private readonly RoundFill _fallbackBg;
+        private readonly NSImageView _fallbackGlyph;
+        private readonly NSTextField _name;
+
+        public NameCellView()
+        {
+            _identityImage = new NSImageView
+            {
+                ImageScaling = NSImageScale.ProportionallyUpOrDown,
+                TranslatesAutoresizingMaskIntoConstraints = false,
+            };
+            _fallbackBg = new RoundFill(NSColor.SystemGray.ColorWithAlphaComponent(0.16f));
+            _fallbackGlyph = new NSImageView
+            {
+                TranslatesAutoresizingMaskIntoConstraints = false,
+                SymbolConfiguration = NSImageSymbolConfiguration.Create(13, NSFontWeight.Regular),
+            };
+            _fallbackBg.AddSubview(_fallbackGlyph);
+            NSLayoutConstraint.ActivateConstraints(new[]
+            {
+                _fallbackGlyph.CenterXAnchor.ConstraintEqualTo(_fallbackBg.CenterXAnchor),
+                _fallbackGlyph.CenterYAnchor.ConstraintEqualTo(_fallbackBg.CenterYAnchor),
+            });
+
+            _name = Lbl(13, NSColor.Label);
+            AddSubview(_identityImage);
+            AddSubview(_fallbackBg);
+            AddSubview(_name);
+            TextField = _name;
+
+            NSLayoutConstraint.ActivateConstraints(new[]
+            {
+                _identityImage.WidthAnchor.ConstraintEqualTo(28),
+                _identityImage.HeightAnchor.ConstraintEqualTo(28),
+                _identityImage.LeadingAnchor.ConstraintEqualTo(LeadingAnchor, 4),
+                _identityImage.CenterYAnchor.ConstraintEqualTo(CenterYAnchor),
+
+                _fallbackBg.WidthAnchor.ConstraintEqualTo(28),
+                _fallbackBg.HeightAnchor.ConstraintEqualTo(28),
+                _fallbackBg.LeadingAnchor.ConstraintEqualTo(LeadingAnchor, 4),
+                _fallbackBg.CenterYAnchor.ConstraintEqualTo(CenterYAnchor),
+
+                _name.LeadingAnchor.ConstraintEqualTo(_identityImage.TrailingAnchor, 10),
+                _name.TrailingAnchor.ConstraintEqualTo(TrailingAnchor, -6),
+                _name.CenterYAnchor.ConstraintEqualTo(CenterYAnchor),
+            });
+        }
+
+        public void Bind(CredentialItemViewModel item)
+        {
+            if (IdentityIconCatalog.Get(item.TypeIconKey) is { } identityIcon)
+            {
+                _identityImage.Image = identityIcon;
+                _identityImage.Hidden = false;
+                _fallbackBg.Hidden = true;
+            }
+            else
+            {
+                var tint = TypeTint(item);
+                _fallbackBg.SetFill(tint.ColorWithAlphaComponent(0.16f));
+                _fallbackGlyph.Image = NSImage.GetSystemSymbol(TypeSymbol(item), null);
+                _fallbackGlyph.ContentTintColor = tint;
+                _identityImage.Hidden = true;
+                _fallbackBg.Hidden = false;
+            }
+
+            _name.StringValue = item.Name;
+            _name.ToolTip = string.IsNullOrEmpty(item.Description) ? item.Name : item.Description;
+        }
+    }
+
+    private sealed class TypeBadgeCellView : NSTableCellView
+    {
+        private readonly RoundFill _pill;
+        private readonly NSTextField _text;
+
+        public TypeBadgeCellView()
+        {
+            _pill = new RoundFill(NSColor.SystemGray.ColorWithAlphaComponent(0.14f), 5);
+            _text = Lbl(11, NSColor.SystemGray);
+            _pill.AddSubview(_text);
+            AddSubview(_pill);
+            NSLayoutConstraint.ActivateConstraints(new[]
+            {
+                _text.LeadingAnchor.ConstraintEqualTo(_pill.LeadingAnchor, 8),
+                _text.TrailingAnchor.ConstraintEqualTo(_pill.TrailingAnchor, -8),
+                _text.CenterYAnchor.ConstraintEqualTo(_pill.CenterYAnchor),
+                _pill.HeightAnchor.ConstraintEqualTo(20),
+                _pill.LeadingAnchor.ConstraintEqualTo(LeadingAnchor),
+                _pill.TrailingAnchor.ConstraintLessThanOrEqualTo(TrailingAnchor, -6),
+                _pill.CenterYAnchor.ConstraintEqualTo(CenterYAnchor),
+            });
+        }
+
+        public void Bind(CredentialItemViewModel item)
+        {
+            var tint = TypeTint(item);
+            _pill.SetFill(tint.ColorWithAlphaComponent(0.14f));
+            _text.TextColor = tint;
+            _text.StringValue = item.TypeName;
+        }
+    }
+
+    private sealed class VaultCellView : NSTableCellView
+    {
+        private readonly NSImageView _lockIcon;
+        private readonly NSTextField _text;
+
+        public VaultCellView()
+        {
+            _lockIcon = new NSImageView
+            {
+                TranslatesAutoresizingMaskIntoConstraints = false,
+                SymbolConfiguration = NSImageSymbolConfiguration.Create(11, NSFontWeight.Regular),
+            };
+            _text = Lbl(11, NSColor.SecondaryLabel);
+            var row = new NSStackView
+            {
+                Orientation = NSUserInterfaceLayoutOrientation.Horizontal,
+                Alignment = NSLayoutAttribute.CenterY,
+                Spacing = 5,
+                TranslatesAutoresizingMaskIntoConstraints = false,
+            };
+            row.AddArrangedSubview(_lockIcon);
+            row.AddArrangedSubview(_text);
+            AddSubview(row);
+            NSLayoutConstraint.ActivateConstraints(new[]
+            {
+                row.LeadingAnchor.ConstraintEqualTo(LeadingAnchor),
+                row.CenterYAnchor.ConstraintEqualTo(CenterYAnchor),
+            });
+        }
+
+        public void Bind(CredentialItemViewModel item)
+        {
+            _lockIcon.Image = NSImage.GetSystemSymbol(item.HasSecret ? "lock.fill" : "lock.open", null);
+            _lockIcon.ContentTintColor = item.HasSecret ? NSColor.SystemGreen : NSColor.SystemOrange;
+            _text.StringValue = item.SecretStateDisplay;
+        }
+    }
+
+    private sealed class OpsCellView : NSTableCellView
+    {
+        public CredentialItemViewModel? BoundItem { get; set; }
+
+        public OpsCellView(Action onEdit, Action onDelete)
+        {
+            var edit = IconBtn("pencil", "编辑凭据", onEdit);
+            var del = IconBtn("trash", "删除凭据", onDelete);
+            del.ContentTintColor = NSColor.SystemRed;
+
+            var row = new NSStackView
+            {
+                Orientation = NSUserInterfaceLayoutOrientation.Horizontal,
+                Alignment = NSLayoutAttribute.CenterY,
+                Spacing = 2,
+                TranslatesAutoresizingMaskIntoConstraints = false,
+            };
+            row.AddArrangedSubview(edit);
+            row.AddArrangedSubview(del);
+            AddSubview(row);
+            NSLayoutConstraint.ActivateConstraints(new[]
+            {
+                row.LeadingAnchor.ConstraintEqualTo(LeadingAnchor),
+                row.CenterYAnchor.ConstraintEqualTo(CenterYAnchor),
+            });
+        }
     }
 
     private static NSButton IconBtn(string symbol, string tip, Action onClick)
@@ -220,39 +407,6 @@ public sealed class CredentialListSource : NSTableViewDelegate
         b.WidthAnchor.ConstraintEqualTo(26).Active = true;
         b.HeightAnchor.ConstraintEqualTo(24).Active = true;
         return b;
-    }
-
-    private static NSView Plain(string text, NSColor color)
-    {
-        var l = Lbl(11, color);
-        l.StringValue = text;
-        var cell = new NSTableCellView();
-        cell.AddSubview(l);
-        cell.TextField = l;
-        NSLayoutConstraint.ActivateConstraints(new[]
-        {
-            l.LeadingAnchor.ConstraintEqualTo(cell.LeadingAnchor),
-            l.TrailingAnchor.ConstraintEqualTo(cell.TrailingAnchor, -6),
-            l.CenterYAnchor.ConstraintEqualTo(cell.CenterYAnchor),
-        });
-        return cell;
-    }
-
-    private static NSView Mono(string text)
-    {
-        var l = Lbl(11, NSColor.SecondaryLabel);
-        l.StringValue = text;
-        l.Font = NSFont.MonospacedSystemFont(11, NSFontWeight.Regular);
-        var cell = new NSTableCellView();
-        cell.AddSubview(l);
-        cell.TextField = l;
-        NSLayoutConstraint.ActivateConstraints(new[]
-        {
-            l.LeadingAnchor.ConstraintEqualTo(cell.LeadingAnchor),
-            l.TrailingAnchor.ConstraintEqualTo(cell.TrailingAnchor, -6),
-            l.CenterYAnchor.ConstraintEqualTo(cell.CenterYAnchor),
-        });
-        return cell;
     }
 
     private static NSColor TypeTint(CredentialItemViewModel item) => item.TypeAccentBrushKey switch
@@ -273,15 +427,21 @@ public sealed class CredentialListSource : NSTableViewDelegate
     /// <summary>圆角/圆形纯色底，跟随明暗重刷。</summary>
     private sealed class RoundFill : NSView
     {
-        private readonly Func<NSColor> _fill;
+        private NSColor _fill;
         private readonly nfloat? _radius;
 
         public RoundFill(NSColor fill, nfloat radius = default)
         {
-            _fill = () => fill;
+            _fill = fill;
             _radius = radius > 0 ? radius : null;
             WantsLayer = true;
             TranslatesAutoresizingMaskIntoConstraints = false;
+            Refresh();
+        }
+
+        public void SetFill(NSColor fill)
+        {
+            _fill = fill;
             Refresh();
         }
 
@@ -301,7 +461,7 @@ public sealed class CredentialListSource : NSTableViewDelegate
         {
             var prev = NSAppearance.CurrentAppearance;
             NSAppearance.CurrentAppearance = EffectiveAppearance;
-            Layer!.BackgroundColor = _fill().CGColor;
+            Layer!.BackgroundColor = _fill.CGColor;
             NSAppearance.CurrentAppearance = prev;
         }
     }

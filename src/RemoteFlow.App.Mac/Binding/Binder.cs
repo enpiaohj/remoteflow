@@ -14,17 +14,29 @@ namespace RemoteFlow.App.Mac.Binding;
 /// </summary>
 public static class Binder
 {
-    /// <summary>把 VM 的字符串属性单向绑到 <see cref="NSTextField.StringValue"/>。</summary>
+    /// <summary>把 VM 的字符串属性单向绑到 <see cref="NSTextField.StringValue"/>（值未变时跳过赋值，避免重置光标或打断中文输入法）。</summary>
     public static IDisposable Text(NSTextField field, ObservableObject vm, string property, Func<string> getter)
-        => On(vm, property, () => field.StringValue = getter() ?? string.Empty);
+        => On(vm, property, () =>
+        {
+            var next = getter() ?? string.Empty;
+            if (field.StringValue != next)
+            {
+                field.StringValue = next;
+            }
+        });
 
-    /// <summary>双向：VM 字符串属性 ↔ 可编辑 <see cref="NSTextField"/>。</summary>
+    /// <summary>双向：VM 字符串属性 ↔ 可编辑 <see cref="NSTextField"/>（释放时同时退订 field.Changed 与 PropertyChanged）。</summary>
     public static IDisposable TwoWayText(
         NSTextField field, ObservableObject vm, string property, Func<string> getter, Action<string> setter)
     {
         var sub = Text(field, vm, property, getter);
-        field.Changed += (_, _) => setter(field.StringValue);
-        return sub;
+        EventHandler onChanged = (_, _) => setter(field.StringValue);
+        field.Changed += onChanged;
+        return new Unsub(() =>
+        {
+            field.Changed -= onChanged;
+            sub.Dispose();
+        });
     }
 
     /// <summary>把 VM 的布尔属性单向绑到控件可见性（隐藏 = 折叠）。</summary>
@@ -33,20 +45,31 @@ public static class Binder
 
     /// <summary>
     /// 通用：<paramref name="property"/>（或整体刷新）变化时执行 <paramref name="apply"/>。
-    /// 立即同步执行一次；后续变更回调切回主线程。
+    /// 立即同步执行一次；后续变更回调切回主线程，释放后不再执行已入队回调。
     /// </summary>
     public static IDisposable On(ObservableObject vm, string property, Action apply)
     {
         apply();
+        var disposed = 0;
         PropertyChangedEventHandler handler = (_, e) =>
         {
+            if (Volatile.Read(ref disposed) != 0) return;
             if (e.PropertyName == property || string.IsNullOrEmpty(e.PropertyName))
             {
-                NSApplication.SharedApplication.BeginInvokeOnMainThread(apply);
+                NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+                {
+                    if (Volatile.Read(ref disposed) == 0) apply();
+                });
             }
         };
         vm.PropertyChanged += handler;
-        return new Unsub(() => vm.PropertyChanged -= handler);
+        return new Unsub(() =>
+        {
+            if (Interlocked.Exchange(ref disposed, 1) == 0)
+            {
+                vm.PropertyChanged -= handler;
+            }
+        });
     }
 
     private sealed class Unsub : IDisposable

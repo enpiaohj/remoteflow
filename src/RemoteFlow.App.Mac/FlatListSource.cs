@@ -16,6 +16,7 @@ public sealed class FlatListSource : NSTableViewDelegate
     private readonly ObservableCollection<ConnectionItemViewModel> _items;
     private Guid _selectedId;
     private bool _suppressSelection;
+    private int _reloadQueued;
 
     public FlatListSource(NSTableView table, ObservableCollection<ConnectionItemViewModel> items)
     {
@@ -63,19 +64,34 @@ public sealed class FlatListSource : NSTableViewDelegate
         NSApplication.SharedApplication.BeginInvokeOnMainThread(RestoreSelection);
     }
 
-    public void Reload() => NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+    public void Reload()
     {
-        _table.ReloadData();
-        RestoreSelection();
-    });
+        if (Interlocked.Exchange(ref _reloadQueued, 1) != 0) return;
+        NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+        {
+            Volatile.Write(ref _reloadQueued, 0);
+            _table.ReloadData();
+            RestoreSelection();
+        });
+    }
 
     private void RestoreSelection()
     {
         if (_items.Count == 0 || _table.RowCount == 0) return;
-        var idx = _selectedId != Guid.Empty
-            ? _items.ToList().FindIndex(x => x.Id == _selectedId)
-            : 0;
-        if (idx < 0) idx = 0;
+        var idx = 0;
+        if (_selectedId != Guid.Empty)
+        {
+            idx = -1;
+            for (var i = 0; i < _items.Count; i++)
+            {
+                if (_items[i].Id == _selectedId)
+                {
+                    idx = i;
+                    break;
+                }
+            }
+            if (idx < 0) idx = 0;
+        }
         if (_table.SelectedRow == idx) return;
 
         _suppressSelection = true;
@@ -103,7 +119,14 @@ public sealed class FlatListSource : NSTableViewDelegate
     public override nfloat GetRowHeight(NSTableView tableView, nint row) => 40;
 
     public override NSTableRowView CoreGetRowView(NSTableView tableView, nint row)
-        => new WinStyle.SoftTableRowView(insetX: 4, insetY: 1, cornerRadius: 6, drawBottomSeparator: true, useRowSelected: true);
+    {
+        const string rowId = "rf.flat.row";
+        if (tableView.MakeView(rowId, this) is NSTableRowView reused) return reused;
+        return new WinStyle.SoftTableRowView(insetX: 4, insetY: 1, cornerRadius: 6, drawBottomSeparator: true, useRowSelected: true)
+        {
+            Identifier = rowId,
+        };
+    }
 
     public override NSView GetViewForItem(NSTableView tableView, NSTableColumn? tableColumn, nint row)
     {

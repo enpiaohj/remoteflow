@@ -33,6 +33,7 @@ public sealed class RdpSession : RemoteSessionBase
 
     private readonly ReaderWriterLockSlim _handleLock = new();
     private nint _handle;
+    private bool _teardownStarted;
     private ResolvedCredential? _credential;
     private ISessionRoute? _route;
     private int _lastX;
@@ -108,10 +109,32 @@ public sealed class RdpSession : RemoteSessionBase
                 port = endpoint.Port;
             }
 
-            _handle = NativeRdp.rf_rdp_create(nint.Zero, _frameCbPtr, _stateCbPtr, _certCbPtr, _cursorCbPtr);
-            if (_handle == nint.Zero)
+            var created = NativeRdp.rf_rdp_create(nint.Zero, _frameCbPtr, _stateCbPtr, _certCbPtr, _cursorCbPtr);
+            if (created == nint.Zero)
             {
                 Fail(ConnectionErrorCode.ComponentUnavailable, "RDP 组件初始化失败（libremoteflow_rdp / FreeRDP 缺失？）");
+                return;
+            }
+
+            var abortedDuringCreate = false;
+            _handleLock.EnterWriteLock();
+            try
+            {
+                if (_teardownStarted || cancellationToken.IsCancellationRequested)
+                {
+                    abortedDuringCreate = true;
+                }
+                else
+                {
+                    _handle = created;
+                }
+            }
+            finally { _handleLock.ExitWriteLock(); }
+
+            if (abortedDuringCreate)
+            {
+                NativeRdp.rf_rdp_destroy(created);
+                Fail(ConnectionErrorCode.Cancelled, "RDP 连接已取消");
                 return;
             }
 
@@ -135,14 +158,28 @@ public sealed class RdpSession : RemoteSessionBase
 
             var rawDomain = string.IsNullOrEmpty(_credential?.Domain) ? p.Rdp.Domain : _credential!.Domain;
             var (username, domain) = SplitUsernameAndDomain(_credential?.Username, rawDomain);
-            if (PreferredScalePercent >= 100)
+            var password = _credential?.Password;
+            int rc;
+            _handleLock.EnterReadLock();
+            try
             {
-                NativeRdp.rf_rdp_set_scale(_handle, PreferredScalePercent);
+                var h = _handle;
+                if (h == nint.Zero)
+                {
+                    Fail(ConnectionErrorCode.Cancelled, "RDP 连接已取消");
+                    return;
+                }
+
+                if (PreferredScalePercent >= 100)
+                {
+                    NativeRdp.rf_rdp_set_scale(h, PreferredScalePercent);
+                }
+                rc = NativeRdp.rf_rdp_connect(
+                    h, host, port,
+                    username, domain, password,
+                    width, height);
             }
-            var rc = NativeRdp.rf_rdp_connect(
-                _handle, host, port,
-                username, domain, _credential?.Password,
-                width, height);
+            finally { _handleLock.ExitReadLock(); }
 
             // 凭据已交给 native，托管侧立即释放明文引用。
             _credential?.Dispose();
@@ -161,7 +198,10 @@ public sealed class RdpSession : RemoteSessionBase
                 DisconnectNativeHandleSafe();
                 _connectGate?.TrySetResult(false);
             });
-            var completed = await Task.WhenAny(_connectGate.Task, Task.Delay(TimeSpan.FromSeconds(45))).ConfigureAwait(false);
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var timeoutTask = Task.Delay(TimeSpan.FromSeconds(45), timeoutCts.Token);
+            var completed = await Task.WhenAny(_connectGate.Task, timeoutTask).ConfigureAwait(false);
+            timeoutCts.Cancel();
             if (completed != _connectGate.Task)
             {
                 DisconnectNativeHandleSafe();
@@ -256,6 +296,7 @@ public sealed class RdpSession : RemoteSessionBase
         _handleLock.EnterWriteLock();
         try
         {
+            _teardownStarted = true;
             h = _handle;
             _handle = nint.Zero;
         }
@@ -377,28 +418,41 @@ public sealed class RdpSession : RemoteSessionBase
         finally { _handleLock.ExitReadLock(); }
     }
 
-    // ── C 回调 ──────────────────────────────────────────────────
+    // ── C 回调（所有非托管回调一律吞掉托管异常，严禁跨越 C ABI 传播导致进程中止） ──
     private void OnFrame(nint user, nint bgrx, int width, int height, int stride,
         int dirtyX, int dirtyY, int dirtyWidth, int dirtyHeight)
-        => _frames.Ingest(bgrx, width, height, stride, dirtyX, dirtyY, dirtyWidth, dirtyHeight);
+    {
+        try
+        {
+            _frames.Ingest(bgrx, width, height, stride, dirtyX, dirtyY, dirtyWidth, dirtyHeight);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "RDP 帧回调处理失败");
+        }
+    }
 
     private void OnCursor(nint user, nint rgba, int w, int h, int hotX, int hotY)
     {
-        // 在 FreeRDP 线程上：rgba 缓冲随即可能被 C 侧 Pointer_Free 释放，必须同步拷出。
-        RdpCursor cursor;
-        if (rgba == nint.Zero)
-        {
-            cursor = w < 0 ? RdpCursor.Default : RdpCursor.Hidden;
-        }
-        else
-        {
-            var bytes = new byte[w * h * 4];
-            Marshal.Copy(rgba, bytes, 0, bytes.Length);
-            cursor = new RdpCursor(bytes, w, h, hotX, hotY);
-        }
-
         try
         {
+            // 在 FreeRDP 线程上：rgba 缓冲随即可能被 C 侧 Pointer_Free 释放，必须同步拷出。
+            RdpCursor cursor;
+            if (rgba == nint.Zero)
+            {
+                cursor = w < 0 ? RdpCursor.Default : RdpCursor.Hidden;
+            }
+            else
+            {
+                if (w <= 0 || h <= 0 || (long)w * h * 4 > 64L * 1024 * 1024)
+                {
+                    return;
+                }
+                var bytes = new byte[w * h * 4];
+                Marshal.Copy(rgba, bytes, 0, bytes.Length);
+                cursor = new RdpCursor(bytes, w, h, hotX, hotY);
+            }
+
             CursorChanged?.Invoke(cursor);
         }
         catch (Exception ex)
@@ -409,26 +463,33 @@ public sealed class RdpSession : RemoteSessionBase
 
     private void OnState(nint user, int state, nint message)
     {
-        switch (state)
+        try
         {
-            case 1:
-                SetState(ConnectionState.Connected);
-                _connectGate?.TrySetResult(true);
-                break;
-            case 2:
-                SetState(ConnectionState.Disconnected);
-                _connectGate?.TrySetResult(false);
-                break;
-            case 3:
-                // 证书校验已把 ErrorCode 设为 HostKeyMismatch 时不覆盖（否则会丢失中间人警告语义）。
-                if (ErrorCode == ConnectionErrorCode.None)
-                {
-                    var raw = message == nint.Zero ? "RDP 连接失败" : Marshal.PtrToStringUTF8(message) ?? "RDP 连接失败";
-                    var (code, friendly) = MapNativeError(raw);
-                    Fail(code, friendly);
-                }
-                _connectGate?.TrySetResult(false);
-                break;
+            switch (state)
+            {
+                case 1:
+                    SetState(ConnectionState.Connected);
+                    _connectGate?.TrySetResult(true);
+                    break;
+                case 2:
+                    SetState(ConnectionState.Disconnected);
+                    _connectGate?.TrySetResult(false);
+                    break;
+                case 3:
+                    // 证书校验已把 ErrorCode 设为 HostKeyMismatch 时不覆盖（否则会丢失中间人警告语义）。
+                    if (ErrorCode == ConnectionErrorCode.None)
+                    {
+                        var raw = message == nint.Zero ? "RDP 连接失败" : Marshal.PtrToStringUTF8(message) ?? "RDP 连接失败";
+                        var (code, friendly) = MapNativeError(raw);
+                        Fail(code, friendly);
+                    }
+                    _connectGate?.TrySetResult(false);
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "RDP 状态回调处理失败");
         }
     }
 

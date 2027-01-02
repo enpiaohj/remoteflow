@@ -70,6 +70,11 @@ public sealed class ConnectionListPane : NSViewController
     /// <summary>每次 LoadAsync 后回填连接的凭据名 / 分组名等外部元数据（VM 不直接依赖凭据服务）。</summary>
     private readonly Func<Task>? _hydrate;
     private readonly Core.Abstractions.ICredentialRepository? _credentials;
+    private volatile IReadOnlyList<Core.Models.Credential> _cachedCredentials = Array.Empty<Core.Models.Credential>();
+
+    /// <summary>由宿主在后台查询凭据后写入缓存，供右键菜单零阻塞读取。</summary>
+    public void UpdateCachedCredentials(IReadOnlyList<Core.Models.Credential> credentials)
+        => _cachedCredentials = credentials;
 
     public ConnectionListPane(
         ConnectionsPageViewModel vm,
@@ -107,7 +112,11 @@ public sealed class ConnectionListPane : NSViewController
         _flatScroll = Scroll(_flat);
         _flatScroll.TranslatesAutoresizingMaskIntoConstraints = false;
 
-        _vm.Items.CollectionChanged += (_, _) => RefreshSubtitle();
+        _vm.Items.CollectionChanged += (_, _) =>
+        {
+            if (Foundation.NSThread.IsMain) RefreshSubtitle();
+            else NSApplication.SharedApplication.BeginInvokeOnMainThread(RefreshSubtitle);
+        };
 
         _recentRange = NSSegmentedControl.FromLabels(
             new[] { "今天", "近 7 天", "全部" }, NSSegmentSwitchTracking.SelectOne,
@@ -190,44 +199,50 @@ public sealed class ConnectionListPane : NSViewController
 
         _vm.PropertyChanged += (_, e) =>
         {
-            switch (e.PropertyName)
+            void Apply()
             {
-                case nameof(_vm.Filter):
-                    _recentRange.Hidden = _vm.Filter != ConnectionFilter.Recent;
-                    _filterBar.Hidden = _vm.Filter == ConnectionFilter.Recent;
-                    break;
-                case nameof(_vm.HasGroupFilter):
-                case nameof(_vm.ViewTitle):
-                    _groupPill.Hidden = !_vm.HasGroupFilter;
-                    _groupPillLabel.StringValue = _vm.ViewTitle;
-                    break;
-                case nameof(_vm.TagFilterOptions):
-                    RebuildTagPopup();
-                    break;
-                case nameof(_vm.PresenceProbeEnabled):
-                    _presencePopup.Hidden = !_vm.PresenceProbeEnabled;
-                    RefreshSubtitle();
-                    RefreshRowStatus();
-                    break;
-                case nameof(_vm.WorkbenchSubtitle):
-                    // AppKit 表格不是数据绑定控件：ConnectionItemViewModel 虽然已经从
-                    // Probing 落定为 Online/Offline，不主动重画「在线」列仍会保留旧胶囊。
-                    RefreshSubtitle();
-                    RefreshRowStatus();
-                    break;
-                case nameof(_vm.ProtocolFilter):
-                    _protocolPopup.SelectItem(_vm.ProtocolFilterOptions.ToList().IndexOf(_vm.ProtocolFilter));
-                    break;
-                case nameof(_vm.TagFilter):
-                    _tagPopup.SelectItem(Math.Max(0, _vm.TagFilterOptions.ToList().IndexOf(_vm.TagFilter)));
-                    break;
-                case nameof(_vm.PresenceFilter):
-                    _presencePopup.SelectItem(_vm.PresenceFilterOptions.ToList().IndexOf(_vm.PresenceFilter));
-                    break;
-                case nameof(_vm.SortMode):
-                    _sortPopup.SelectItem(_vm.SortModeOptions.ToList().IndexOf(_vm.SortMode));
-                    break;
+                switch (e.PropertyName)
+                {
+                    case nameof(_vm.Filter):
+                        _recentRange.Hidden = _vm.Filter != ConnectionFilter.Recent;
+                        _filterBar.Hidden = _vm.Filter == ConnectionFilter.Recent;
+                        break;
+                    case nameof(_vm.HasGroupFilter):
+                    case nameof(_vm.ViewTitle):
+                        _groupPill.Hidden = !_vm.HasGroupFilter;
+                        _groupPillLabel.StringValue = _vm.ViewTitle;
+                        break;
+                    case nameof(_vm.TagFilterOptions):
+                        RebuildTagPopup();
+                        break;
+                    case nameof(_vm.PresenceProbeEnabled):
+                        _presencePopup.Hidden = !_vm.PresenceProbeEnabled;
+                        RefreshSubtitle();
+                        RefreshRowStatus();
+                        break;
+                    case nameof(_vm.WorkbenchSubtitle):
+                        // AppKit 表格不是数据绑定控件：ConnectionItemViewModel 虽然已经从
+                        // Probing 落定为 Online/Offline，不主动重画「在线」列仍会保留旧胶囊。
+                        RefreshSubtitle();
+                        RefreshRowStatus();
+                        break;
+                    case nameof(_vm.ProtocolFilter):
+                        _protocolPopup.SelectItem(_vm.ProtocolFilterOptions.ToList().IndexOf(_vm.ProtocolFilter));
+                        break;
+                    case nameof(_vm.TagFilter):
+                        _tagPopup.SelectItem(Math.Max(0, _vm.TagFilterOptions.ToList().IndexOf(_vm.TagFilter)));
+                        break;
+                    case nameof(_vm.PresenceFilter):
+                        _presencePopup.SelectItem(_vm.PresenceFilterOptions.ToList().IndexOf(_vm.PresenceFilter));
+                        break;
+                    case nameof(_vm.SortMode):
+                        _sortPopup.SelectItem(_vm.SortModeOptions.ToList().IndexOf(_vm.SortMode));
+                        break;
+                }
             }
+
+            if (Foundation.NSThread.IsMain) Apply();
+            else NSApplication.SharedApplication.BeginInvokeOnMainThread(Apply);
         };
 
         var toggleSideBtn = new NSButton
@@ -391,7 +406,7 @@ public sealed class ConnectionListPane : NSViewController
     public void ApplySearch(string text) => _vm.SearchText = text;
 
     /// <summary>切到指定的智能视图（外部——如首页「查看全部收藏」、设置里的默认页面——都走这个入口）。</summary>
-    public Task SetView(ConnectionListView view)
+    public Task SetView(ConnectionListView view, bool refresh = true)
     {
         _vm.SelectedSmartView = view switch
         {
@@ -399,7 +414,7 @@ public sealed class ConnectionListPane : NSViewController
             ConnectionListView.Recent => _vm.SmartViews[2],
             _ => _vm.SmartViews[0],
         };
-        return RefreshAsync();
+        return refresh ? RefreshAsync() : Task.CompletedTask;
     }
 
     /// <summary>默认选中列表第一项，并触发选中事件——进入工作台时详情栏就有内容，
@@ -623,40 +638,39 @@ public sealed class ConnectionListPane : NSViewController
         }
         menu.AddItem(WinStyle.SubmenuItem("移动到分组", moveSub, "folder", enabled: moveSub.Count > 0));
 
-        // 更改凭据（快速切换已保存凭据，免开完整编辑框）
+        // 更改凭据（快速切换已保存凭据，免开完整编辑框；使用内存缓存避免阻塞 AppKit 主线程）
         if (_credentials is not null)
         {
             var credSub = new NSMenu();
-            try
+            var allCreds = _cachedCredentials;
+            var matching = allCreds
+                .Where(cr => IsCredentialCompatible(profile.Protocol, cr.Type))
+                .OrderBy(cr => cr.Name, StringComparer.CurrentCultureIgnoreCase)
+                .ToList();
+            foreach (var cr in matching)
             {
-                var allCreds = Task.Run(() => _credentials.GetAllAsync()).GetAwaiter().GetResult();
-                var matching = allCreds
-                    .Where(cr => IsCredentialCompatible(profile.Protocol, cr.Type))
-                    .OrderBy(cr => cr.Name, StringComparer.CurrentCultureIgnoreCase)
-                    .ToList();
-                foreach (var cr in matching)
-                {
-                    var cid = cr.Id;
-                    var label = string.IsNullOrEmpty(cr.Username) ? cr.Name : $"{cr.Name}  ({cr.Username})";
-                    credSub.AddItem(WinStyle.MenuItem(
-                        label,
-                        () => RunAsync(() => _vm.ChangeCredentialAsync(conn, cid)),
-                        checkedState: profile.CredentialId == cid));
-                }
-                if (profile.CredentialId is not null)
-                {
-                    if (credSub.Count > 0) credSub.AddItem(NSMenuItem.SeparatorItem);
-                    credSub.AddItem(WinStyle.MenuItem("清除凭据", () => RunAsync(() => _vm.ChangeCredentialAsync(conn, null)), "xmark.circle"));
-                }
-                if (credSub.Count == 0)
-                {
-                    credSub.AddItem(WinStyle.MenuItem("暂无匹配凭据", () => { }, enabled: false));
-                }
+                var cid = cr.Id;
+                var label = string.IsNullOrEmpty(cr.Username) ? cr.Name : $"{cr.Name}  ({cr.Username})";
+                credSub.AddItem(WinStyle.MenuItem(
+                    label,
+                    () => RunAsync(() => _vm.ChangeCredentialAsync(conn, cid)),
+                    checkedState: profile.CredentialId == cid));
             }
-            catch
+            if (profile.CredentialId is not null)
             {
-                credSub.AddItem(WinStyle.MenuItem("凭据加载失败", () => { }, enabled: false));
+                if (credSub.Count > 0) credSub.AddItem(NSMenuItem.SeparatorItem);
+                credSub.AddItem(WinStyle.MenuItem("清除凭据", () => RunAsync(() => _vm.ChangeCredentialAsync(conn, null)), "xmark.circle"));
             }
+            if (credSub.Count == 0)
+            {
+                credSub.AddItem(WinStyle.MenuItem("暂无匹配凭据", () => { }, enabled: false));
+            }
+            // 后台顺便刷新一次缓存，供下次右键立即可见最新凭据
+            _ = Task.Run(async () =>
+            {
+                try { _cachedCredentials = await _credentials.GetAllAsync().ConfigureAwait(false); }
+                catch { }
+            });
             menu.AddItem(WinStyle.SubmenuItem("更改凭据", credSub, "key"));
         }
 

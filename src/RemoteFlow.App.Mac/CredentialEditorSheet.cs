@@ -200,7 +200,19 @@ public sealed class CredentialEditorSheet : NSWindowController
         FitWindow();
         Window.Center();
         Window.MakeKeyAndOrderFront(null);
-        NSApplication.SharedApplication.RunModalForWindow(Window);
+        var closeObserver = Foundation.NSNotificationCenter.DefaultCenter.AddObserver(
+            NSWindow.WillCloseNotification,
+            _ => NSApplication.SharedApplication.StopModal(),
+            Window);
+        try
+        {
+            NSApplication.SharedApplication.RunModalForWindow(Window);
+        }
+        finally
+        {
+            Foundation.NSNotificationCenter.DefaultCenter.RemoveObserver(closeObserver);
+            Window.OrderOut(null);
+        }
         return Result;
     }
 

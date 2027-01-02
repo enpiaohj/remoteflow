@@ -192,7 +192,20 @@ public sealed class ConnectionTestWindow : NSWindowController
         Window.Center();
         Window.MakeKeyAndOrderFront(null);
         _ = RunDiagnosticsAsync();
-        NSApplication.SharedApplication.RunModalForWindow(Window);
+        var closeObserver = Foundation.NSNotificationCenter.DefaultCenter.AddObserver(
+            NSWindow.WillCloseNotification,
+            _ => NSApplication.SharedApplication.StopModal(),
+            Window);
+        try
+        {
+            NSApplication.SharedApplication.RunModalForWindow(Window);
+        }
+        finally
+        {
+            _cts?.Cancel();
+            Foundation.NSNotificationCenter.DefaultCenter.RemoveObserver(closeObserver);
+            Window.OrderOut(null);
+        }
     }
 
     private async Task RunDiagnosticsAsync()

@@ -21,6 +21,7 @@ public sealed class ConnectionResourcePane : NSViewController
     private readonly NSView _rightLine = new() { TranslatesAutoresizingMaskIntoConstraints = false, WantsLayer = true };
     private NavSidebar.Item _activePage = NavSidebar.Item.Connections;
     private bool _syncingHighlight;
+    private int _syncHighlightQueued;
 
     private SmartViewSource? _smartSource;
     private GroupNavSource? _groupSource;
@@ -96,8 +97,7 @@ public sealed class ConnectionResourcePane : NSViewController
         // 每次 LoadAsync 都会重建 FlatTreeNodes，两张表随之 ReloadData——重载会清掉
         // 选中态，而此时 VM 里的 SelectedSmartView 往往没变（还是「所有设备」），
         // 不会触发下面那个 PropertyChanged，高亮就补不回来。这里在重载后补一次。
-        _vm.FlatTreeNodes.CollectionChanged += (_, _) =>
-            NSApplication.SharedApplication.BeginInvokeOnMainThread(SyncSelectionHighlight);
+        _vm.FlatTreeNodes.CollectionChanged += (_, _) => QueueSyncSelectionHighlight();
         _groupTable.Menu = new NSMenu { Delegate = new GroupRowMenu(this) };
         _groupScroll = Scroll(_groupTable);
         _groupScroll.TranslatesAutoresizingMaskIntoConstraints = false;
@@ -122,7 +122,7 @@ public sealed class ConnectionResourcePane : NSViewController
             {
                 case nameof(_vm.SelectedSmartView):
                 case nameof(_vm.SelectedGroupNode):
-                    SyncSelectionHighlight();
+                    QueueSyncSelectionHighlight();
                     break;
             }
         };
@@ -459,6 +459,20 @@ public sealed class ConnectionResourcePane : NSViewController
             _label.TextColor = _selected ? Palette.BrandDefault(this) : Palette.TextPrimary(this);
             if (_badge is not null) _badge.TextColor = Palette.TextTertiary(this);
             if (_arrow is not null) _arrow.TextColor = Palette.TextTertiary(this);
+        });
+    }
+
+    private void QueueSyncSelectionHighlight()
+    {
+        if (System.Threading.Interlocked.Exchange(ref _syncHighlightQueued, 1) != 0)
+        {
+            return;
+        }
+
+        NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+        {
+            System.Threading.Interlocked.Exchange(ref _syncHighlightQueued, 0);
+            SyncSelectionHighlight();
         });
     }
 

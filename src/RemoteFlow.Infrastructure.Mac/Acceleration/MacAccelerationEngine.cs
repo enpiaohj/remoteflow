@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Text;
 using Microsoft.Extensions.Logging;
 using RemoteFlow.Core.Acceleration;
 
@@ -11,11 +12,25 @@ namespace RemoteFlow.Infrastructure.Mac.Acceleration;
 /// </summary>
 public sealed class MacAccelerationEngine(ILogger<MacAccelerationEngine> logger) : IAccelerationEngine
 {
+    private const int MaxStderrLines = 16;
+
+    private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
+    private readonly object _errLock = new();
     private Process? _process;
     private string? _configFile;
+    private volatile string? _lastErrorSummary;
 
-    public bool IsRunning => _process is { HasExited: false };
-    public string? LastErrorSummary { get; private set; }
+    public bool IsRunning
+    {
+        get
+        {
+            var proc = Volatile.Read(ref _process);
+            try { return proc is { HasExited: false }; }
+            catch { return false; }
+        }
+    }
+
+    public string? LastErrorSummary => _lastErrorSummary;
 
     public void EnsureAvailable(AccelerationMode mode)
     {
@@ -33,82 +48,145 @@ public sealed class MacAccelerationEngine(ILogger<MacAccelerationEngine> logger)
         IReadOnlyList<IPAddress> pinnedServerAddresses,
         CancellationToken ct = default)
     {
-        await StopAsync(ct).ConfigureAwait(false);
-        var bin = ResolveBinaryPath()
-            ?? throw new InvalidOperationException("未找到 macOS 版 remoteflow-hy2 引擎可执行文件。");
-
-        var dir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            "Library", "Application Support", "RemoteFlow", "hy2");
-        Directory.CreateDirectory(dir);
-        _configFile = Path.Combine(dir, "client.json");
-        await File.WriteAllTextAsync(_configFile, configJson, ct).ConfigureAwait(false);
-        if (OperatingSystem.IsMacOS())
+        await _lifecycleGate.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            File.SetUnixFileMode(_configFile, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-        }
+            StopLocked();
+            var bin = ResolveBinaryPath()
+                ?? throw new InvalidOperationException("未找到 macOS 版 remoteflow-hy2 引擎可执行文件。");
 
-        var psi = new ProcessStartInfo(bin)
-        {
-            RedirectStandardError = true,
-            RedirectStandardOutput = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-        };
-        psi.ArgumentList.Add("-config");
-        psi.ArgumentList.Add(_configFile);
+            var dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                "Library", "Application Support", "RemoteFlow", "hy2");
+            Directory.CreateDirectory(dir);
+            var configPath = Path.Combine(dir, "client.json");
+            await WritePrivateTextAsync(configPath, configJson, ct).ConfigureAwait(false);
+            _configFile = configPath;
 
-        LastErrorSummary = null;
-        _process = Process.Start(psi) ?? throw new InvalidOperationException("无法启动 remoteflow-hy2 进程。");
-        _ = Task.Run(async () =>
-        {
+            var psi = new ProcessStartInfo(bin)
+            {
+                // 仅重定向 stderr（并逐行排空）；不重定向未消费的 stdout，避免 64 KB 管道写满导致引擎永久阻塞。
+                RedirectStandardError = true,
+                RedirectStandardOutput = false,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            psi.ArgumentList.Add("-config");
+            psi.ArgumentList.Add(configPath);
+
+            _lastErrorSummary = null;
+            var proc = Process.Start(psi) ?? throw new InvalidOperationException("无法启动 remoteflow-hy2 进程。");
+            Volatile.Write(ref _process, proc);
+
+            _ = Task.Run(async () =>
+            {
+                var ring = new Queue<string>(MaxStderrLines);
+                try
+                {
+                    while (await proc.StandardError.ReadLineAsync().ConfigureAwait(false) is { } line)
+                    {
+                        var trimmed = line.Trim();
+                        if (trimmed.Length == 0) continue;
+                        string summary;
+                        lock (_errLock)
+                        {
+                            if (ring.Count >= MaxStderrLines) ring.Dequeue();
+                            ring.Enqueue(trimmed);
+                            summary = string.Join('\n', ring);
+                            _lastErrorSummary = summary;
+                        }
+                        logger.LogWarning("remoteflow-hy2 输出: {Error}", trimmed);
+                    }
+                }
+                catch { }
+            }, CancellationToken.None);
+
             try
             {
-                var err = await _process.StandardError.ReadToEndAsync().ConfigureAwait(false);
-                if (!string.IsNullOrWhiteSpace(err))
+                await Task.Delay(350, ct).ConfigureAwait(false);
+                if (proc.HasExited)
                 {
-                    LastErrorSummary = err.Trim();
-                    logger.LogWarning("remoteflow-hy2 输出: {Error}", LastErrorSummary);
+                    var code = proc.ExitCode;
+                    var err = _lastErrorSummary;
+                    StopLocked();
+                    throw new InvalidOperationException($"加速引擎异常退出（代码 {code}）：{err}");
                 }
             }
-            catch { }
-        });
-
-        await Task.Delay(350, ct).ConfigureAwait(false);
-        if (_process.HasExited)
+            catch
+            {
+                StopLocked();
+                throw;
+            }
+        }
+        finally
         {
-            throw new InvalidOperationException($"加速引擎异常退出（代码 {_process.ExitCode}）：{LastErrorSummary}");
+            _lifecycleGate.Release();
         }
     }
 
-    public Task StopAsync(CancellationToken ct = default)
+    public async Task StopAsync(CancellationToken ct = default)
     {
+        await _lifecycleGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
         try
         {
-            if (_process is { HasExited: false })
+            StopLocked();
+        }
+        finally
+        {
+            _lifecycleGate.Release();
+        }
+    }
+
+    private void StopLocked()
+    {
+        var proc = Interlocked.Exchange(ref _process, null);
+        try
+        {
+            if (proc is { HasExited: false })
             {
-                _process.Kill(entireProcessTree: true);
-                _process.WaitForExit(1500);
+                proc.Kill(entireProcessTree: true);
+                proc.WaitForExit(1500);
             }
         }
         catch { }
         finally
         {
-            _process?.Dispose();
-            _process = null;
-            if (_configFile is not null && File.Exists(_configFile))
+            proc?.Dispose();
+            if (_configFile is not null)
             {
-                try { File.Delete(_configFile); } catch { }
+                try
+                {
+                    if (File.Exists(_configFile)) File.Delete(_configFile);
+                }
+                catch { }
                 _configFile = null;
             }
         }
-        return Task.CompletedTask;
     }
 
-    public ValueTask DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
-        StopAsync().GetAwaiter().GetResult();
-        return ValueTask.CompletedTask;
+        await StopAsync().ConfigureAwait(false);
+        _lifecycleGate.Dispose();
+    }
+
+    private static async Task WritePrivateTextAsync(string path, string content, CancellationToken ct)
+    {
+        var options = new FileStreamOptions
+        {
+            Mode = FileMode.Create,
+            Access = FileAccess.Write,
+            Share = FileShare.None,
+        };
+        if (!OperatingSystem.IsWindows())
+        {
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        }
+
+        await using var stream = new FileStream(path, options);
+        await using var writer = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        await writer.WriteAsync(content.AsMemory(), ct).ConfigureAwait(false);
+        await writer.FlushAsync(ct).ConfigureAwait(false);
     }
 
     private static string? ResolveBinaryPath()

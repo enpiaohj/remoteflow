@@ -15,10 +15,10 @@ internal static class CursorImage
 
     private static NSCursor MakeHidden()
     {
-        var rep = new NSBitmapImageRep(nint.Zero, 1, 1, 8, 4, true, false,
+        using var rep = new NSBitmapImageRep(nint.Zero, 1, 1, 8, 4, true, false,
             NSColorSpace.DeviceRGB, 4, 32);
         Marshal.Copy(new byte[4], 0, rep.BitmapData, 4);
-        var img = new NSImage(new CGSize(1, 1));
+        using var img = new NSImage(new CGSize(1, 1));
         img.AddRepresentation(rep);
         return new NSCursor(img, new CGPoint(0, 0));
     }
@@ -26,16 +26,22 @@ internal static class CursorImage
     /// <summary>rgba：宽 × 高 × 4 的 RGBA32（预乘 alpha）。热点越界会被夹回范围内。</summary>
     public static NSCursor? FromRgba(byte[]? rgba, int width, int height, int hotX, int hotY)
     {
-        if (rgba is null || width <= 0 || height <= 0 || rgba.Length < width * height * 4)
+        if (rgba is null || width <= 0 || height <= 0 || width > 1024 || height > 1024)
         {
             return null;
         }
 
-        var rep = new NSBitmapImageRep(nint.Zero, width, height, 8, 4, true, false,
-            NSColorSpace.DeviceRGB, width * 4, 32);
-        Marshal.Copy(rgba, 0, rep.BitmapData, width * height * 4);
+        var byteCount = (long)width * height * 4;
+        if (rgba.Length < byteCount)
+        {
+            return null;
+        }
 
-        var img = new NSImage(new CGSize(width, height));
+        using var rep = new NSBitmapImageRep(nint.Zero, width, height, 8, 4, true, false,
+            NSColorSpace.DeviceRGB, width * 4, 32);
+        Marshal.Copy(rgba, 0, rep.BitmapData, (int)byteCount);
+
+        using var img = new NSImage(new CGSize(width, height));
         img.AddRepresentation(rep);
 
         var hot = new CGPoint(

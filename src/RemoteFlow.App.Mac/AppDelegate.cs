@@ -110,7 +110,11 @@ public sealed class AppDelegate : NSApplicationDelegate
     {
         try
         {
-            _services?.GetService<AppServices.SessionManager>()?.CloseAllAsync().GetAwaiter().GetResult();
+            var sessions = _services?.GetService<AppServices.SessionManager>();
+            if (sessions is not null)
+            {
+                Task.Run(async () => await sessions.CloseAllAsync()).Wait(TimeSpan.FromSeconds(5));
+            }
         }
         catch { }
 
@@ -136,6 +140,22 @@ public sealed class AppDelegate : NSApplicationDelegate
 
         _statusBar?.Dispose();
         _services?.GetService<CloudSyncAutoRunner>()?.Dispose();
+
+        try
+        {
+            if (_services is not null)
+            {
+                Task.Run(async () => await _services.DisposeAsync()).Wait(TimeSpan.FromSeconds(5));
+            }
+        }
+        catch { }
+
+        try
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        }
+        catch { }
+
         LoggingSetup.Shutdown();
     }
 
@@ -282,13 +302,17 @@ public sealed class AppDelegate : NSApplicationDelegate
     private static void InitializeDatabase(IServiceProvider services)
     {
         services.GetRequiredService<RemoteFlowDatabase>().Initialize();
-        Task.Run(() => services.GetRequiredService<DefaultGroupResolver>().ResolveDefaultAsync())
-            .GetAwaiter().GetResult();
     }
 
     private static void SeedTagsInBackground(IServiceProvider services)
         => Task.Run(async () =>
         {
+            try
+            {
+                await services.GetRequiredService<DefaultGroupResolver>().ResolveDefaultAsync();
+            }
+            catch { }
+
             try
             {
                 var tags = services.GetRequiredService<ITagRepository>();

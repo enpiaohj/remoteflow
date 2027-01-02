@@ -58,6 +58,7 @@ public static class AppKitVncKeyMapper
         [0x3D] = KeySymbol.Alt_R,
         [0x37] = KeySymbol.Super_L,     // Command
         [0x36] = KeySymbol.Super_R,
+        [0x39] = KeySymbol.Caps_Lock,   // Caps Lock（AppKit 通过 FlagsChanged 上报）
     };
 
     public static bool IsModifier(ushort keyCode) => Modifiers.ContainsKey(keyCode);

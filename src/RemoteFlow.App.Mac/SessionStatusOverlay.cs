@@ -199,6 +199,8 @@ internal sealed class SessionStatusOverlay : NSView
     {
         if (newWindow is null)
             _spinner.StopAnimation(this);
+        else if (!Hidden && !_isError)
+            _spinner.StartAnimation(this);
         base.ViewWillMoveToWindow(newWindow);
     }
 

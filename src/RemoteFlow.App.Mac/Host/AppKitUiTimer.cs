@@ -1,3 +1,4 @@
+using AppKit;
 using CoreFoundation;
 using Foundation;
 using RemoteFlow.Presentation.Host;
@@ -14,6 +15,7 @@ internal sealed class AppKitUiTimer : IUiTimer
 {
     private NSTimer? _timer;
     private TimeSpan _interval;
+    private volatile bool _disposed;
 
     public AppKitUiTimer(TimeSpan interval) => _interval = interval;
 
@@ -35,16 +37,40 @@ internal sealed class AppKitUiTimer : IUiTimer
 
     public void Start()
     {
-        Stop();
-        _timer = NSTimer.CreateRepeatingTimer(_interval, _ => Tick?.Invoke(this, EventArgs.Empty));
+        if (_disposed) return;
+        if (!NSThread.IsMain)
+        {
+            NSApplication.SharedApplication.BeginInvokeOnMainThread(Start);
+            return;
+        }
+        StopOnMain();
+        if (_disposed) return;
+        _timer = NSTimer.CreateRepeatingTimer(_interval, _ =>
+        {
+            if (!_disposed) Tick?.Invoke(this, EventArgs.Empty);
+        });
         NSRunLoop.Main.AddTimer(_timer, NSRunLoopMode.Common);
     }
 
     public void Stop()
     {
+        if (!NSThread.IsMain)
+        {
+            NSApplication.SharedApplication.BeginInvokeOnMainThread(StopOnMain);
+            return;
+        }
+        StopOnMain();
+    }
+
+    private void StopOnMain()
+    {
         _timer?.Invalidate();
         _timer = null;
     }
 
-    public void Dispose() => Stop();
+    public void Dispose()
+    {
+        _disposed = true;
+        Stop();
+    }
 }

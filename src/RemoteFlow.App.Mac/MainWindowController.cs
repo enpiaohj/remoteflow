@@ -123,6 +123,8 @@ public sealed class MainWindowController : NSWindowController
         _detail.ConnectRequested += (_, c) => _ = OpenAsync(c.Profile, c.Name);
         _detail.FileTransferRequested += (_, c) => _ = OpenFileTransferAsync(c);
         _detail.NewConnectionRequested += (_, _) => BeginNewConnection();
+        _detail.EffectiveAppearanceChanged += (_, _) =>
+            (_services.GetService<IThemeService>() as Host.AppKitThemeService)?.SyncSystemAppearance();
 
         _connectionsVm.OpenStandardVncRequested += (_, p) => _ = OpenAsync(p, p.Name, RemoteFlow.Core.Sessions.SessionKind.StandardVnc);
         _connectionsVm.OpenMacStreamTunnelRequested += (_, p) => _ = OpenAsync(p, p.Name, RemoteFlow.Core.Sessions.SessionKind.MacStreamTunnel);
@@ -132,13 +134,6 @@ public sealed class MainWindowController : NSWindowController
         _connectionsVm.NewSessionRequested += (_, p) => _ = OpenAsync(p, p.Name, forceNew: true);
         _connectionsVm.DirectConnectRequested += (_, p) => _ = OpenDirectAsync(p);
         _connectionsVm.OpenDirectDiagnosticsRequested += (_, _) => ShowDirectDiagnostics();
-
-        var vmwareVm = _services.GetRequiredService<VmwarePageViewModel>();
-        vmwareVm.OpenConsoleRequested += (_, p) => _ = OpenAsync(p, p.Name);
-
-        var homeVm = _services.GetRequiredService<HomePageViewModel>();
-        homeVm.NavigationRequested += (_, page) => NavigateTo(page);
-        homeVm.ConnectionActionRequested += (_, args) => HandleHomeAction(args.Item, args.Action);
 
         _topBar.WorkbenchSelected += (_, _) => ShowDetailStage();
         _topBar.SessionSelected += (_, id) => ShowSessionStage(id);
@@ -170,9 +165,9 @@ public sealed class MainWindowController : NSWindowController
             {
                 _listPane.RefreshRowStatus();
                 SyncStatusBar();
-                if (_currentNav == NavSidebar.Item.Home)
+                if (_currentNav == NavSidebar.Item.Home && !_stageIsSession)
                 {
-                    _detail.ShowHome(_services.GetRequiredService<HomePageViewModel>());
+                    _detail.ShowHome(GetHomeVm());
                 }
 
                 SyncTabStates();
@@ -291,12 +286,36 @@ public sealed class MainWindowController : NSWindowController
         Window.Center();
     }
 
+    private bool _homeVmWired;
+    private bool _vmwareVmWired;
+
+    private HomePageViewModel GetHomeVm()
+    {
+        var vm = _services.GetRequiredService<HomePageViewModel>();
+        if (!_homeVmWired)
+        {
+            _homeVmWired = true;
+            vm.NavigationRequested += (_, page) => NavigateTo(page);
+            vm.ConnectionActionRequested += (_, args) => HandleHomeAction(args.Item, args.Action);
+        }
+        return vm;
+    }
+
+    private VmwarePageViewModel GetVmwareVm()
+    {
+        var vm = _services.GetRequiredService<VmwarePageViewModel>();
+        if (!_vmwareVmWired)
+        {
+            _vmwareVmWired = true;
+            vm.OpenConsoleRequested += (_, p) => _ = OpenAsync(p, p.Name);
+        }
+        return vm;
+    }
+
     private Task StartAsync()
     {
         // 启动落在「设置 → 常规 → 外观与行为 → 默认页面」选的那一页 —— 映射与共享层
-        // MainViewModel 保持一致。原来调 _nav.SelectFirst()：它名字叫「第一个」，内部却写死
-        // 选中第 1 行「我的连接」，于是「默认页面」这个设置在 macOS 端从来没生效过
-        // （选「首页」照样进「我的连接」）。
+        // MainViewModel 保持一致。先设好智能视图再进 OnNavSelected，避免启动期重复查库两次。
         var landing = _services.GetRequiredService<AppSettings>().DefaultLandingPage;
         var item = landing switch
         {
@@ -304,8 +323,6 @@ public sealed class MainWindowController : NSWindowController
             LandingPage.Home => NavSidebar.Item.Home,
             _ => NavSidebar.Item.Connections,
         };
-        _resourcePane.SetActivePage(item);
-        OnNavSelected(this, item);
         if (item == NavSidebar.Item.Connections)
         {
             _ = _listPane.SetView(landing switch
@@ -313,9 +330,12 @@ public sealed class MainWindowController : NSWindowController
                 LandingPage.Favorites => ConnectionListView.Favorites,
                 LandingPage.Recent => ConnectionListView.Recent,
                 _ => ConnectionListView.All,
-            });
+            }, refresh: false);
         }
-        else
+
+        _resourcePane.SetActivePage(item);
+        OnNavSelected(this, item);
+        if (item != NavSidebar.Item.Connections)
         {
             // 非连接工作台落地时也同步加载左侧资源树与计数，避免侧栏显示 0 或空分组。
             _ = _listPane.RefreshAsync();
@@ -886,8 +906,9 @@ public sealed class MainWindowController : NSWindowController
         try
         {
             var creds = await _services.GetRequiredService<ICredentialRepository>().GetAllAsync();
+            _listPane.UpdateCachedCredentials(creds);
             _connectionsVm.ApplyCredentialNames(creds.ToDictionary(x => x.Id, x => x.Name));
-            var vmwareCount = _services.GetService<VmwarePageViewModel>()?.Sources.Count ?? 0;
+            var vmwareCount = _vmwareVmWired ? _services.GetService<VmwarePageViewModel>()?.Sources.Count ?? 0 : 0;
             NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
                 _resourcePane.UpdateInfraCounts(vmwareCount, creds.Count));
         }
@@ -1038,10 +1059,10 @@ public sealed class MainWindowController : NSWindowController
                 _ = _listPane.RefreshAsync();
                 break;
             case NavSidebar.Item.Home:
-                _detail.ShowHome(_services.GetRequiredService<HomePageViewModel>());
+                _detail.ShowHome(GetHomeVm());
                 break;
             case NavSidebar.Item.Vmware:
-                _detail.ShowVmware(_services.GetRequiredService<VmwarePageViewModel>());
+                _detail.ShowVmware(GetVmwareVm());
                 break;
             case NavSidebar.Item.Tunnels:
                 _detail.ShowTunnels(_services.GetRequiredService<TunnelsPageViewModel>());
@@ -1394,22 +1415,22 @@ public sealed class MainWindowController : NSWindowController
             NavigationPage.About => NavSidebar.Item.About,
             _ => NavSidebar.Item.Connections, // Connections / Favorites / Recent 都落在工作台
         };
-        OnNavSelected(this, item);
 
-        // 收藏 / 最近连接不再是独立导航项，落地后还要告诉工作台切到对应的智能视图
-        // （_nav.Select 若目标行未变不会重新触发 OnNavSelected，这里独立设置不受影响）。
-        switch (page)
+        var alreadyOnConnections = _currentNav == NavSidebar.Item.Connections && !_stageIsSession;
+        if (item == NavSidebar.Item.Connections)
         {
-            case NavigationPage.Favorites:
-                _ = _listPane.SetView(ConnectionListView.Favorites);
-                break;
-            case NavigationPage.Recent:
-                _ = _listPane.SetView(ConnectionListView.Recent);
-                break;
-            case NavigationPage.Connections:
-                _ = _listPane.SetView(ConnectionListView.All);
-                break;
+            var view = page switch
+            {
+                NavigationPage.Favorites => ConnectionListView.Favorites,
+                NavigationPage.Recent => ConnectionListView.Recent,
+                _ => ConnectionListView.All,
+            };
+            // 若原本不在工作台（或处于会话舞台），先切换智能视图但不刷新，交由 OnNavSelected 刷新一次；
+            // 若已在工作台，OnNavSelected 会短路，由 SetView 直接刷新一次。
+            _ = _listPane.SetView(view, refresh: alreadyOnConnections);
         }
+
+        OnNavSelected(this, item);
     }
 
     private async Task OpenAsync(
@@ -1719,9 +1740,7 @@ public sealed class MainWindowController : NSWindowController
     {
         try
         {
-            var store = _services.GetService<RemoteFlow.Infrastructure.Settings.JsonSettingsStore>();
-            if (store is null) return Task.CompletedTask;
-            var settings = store.Load();
+            var settings = _services.GetRequiredService<AppSettings>();
             var key = ResolveFastStreamDeviceKey(profile);
             if (settings.FastStreamDeviceAdaptResolutionModes is not null
                 && settings.FastStreamDeviceAdaptResolutionModes.TryGetValue(key, out var adapt))
@@ -1753,7 +1772,7 @@ public sealed class MainWindowController : NSWindowController
         {
             var store = _services.GetService<RemoteFlow.Infrastructure.Settings.JsonSettingsStore>();
             if (store is null) return;
-            var settings = store.Load();
+            var settings = _services.GetRequiredService<AppSettings>();
             settings.FastStreamDeviceAdaptResolutionModes ??= new(StringComparer.OrdinalIgnoreCase);
             settings.FastStreamDeviceAdaptResolutionModes[ResolveFastStreamDeviceKey(profile)] = enabled;
             await store.SaveAsync(settings);
@@ -1767,7 +1786,7 @@ public sealed class MainWindowController : NSWindowController
         {
             var store = _services.GetService<RemoteFlow.Infrastructure.Settings.JsonSettingsStore>();
             if (store is null) return;
-            var settings = store.Load();
+            var settings = _services.GetRequiredService<AppSettings>();
             settings.FastStreamDeviceResolutionPresets ??= new(StringComparer.OrdinalIgnoreCase);
             var key = ResolveFastStreamDeviceKey(profile);
             if (string.IsNullOrEmpty(preset))
@@ -1785,7 +1804,7 @@ public sealed class MainWindowController : NSWindowController
         {
             var store = _services.GetService<RemoteFlow.Infrastructure.Settings.JsonSettingsStore>();
             if (store is null) return;
-            var settings = store.Load();
+            var settings = _services.GetRequiredService<AppSettings>();
             settings.FastStreamDeviceDisplayScales ??= new(StringComparer.OrdinalIgnoreCase);
             var key = ResolveFastStreamDeviceKey(profile);
             var norm = RemoteFlow.Core.MacStream.MacStreamProtocol.NormalizeDisplayScalePercent(percent);

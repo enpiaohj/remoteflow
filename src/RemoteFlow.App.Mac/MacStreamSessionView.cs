@@ -45,7 +45,7 @@ public sealed class MacStreamSessionView : NSView, IFastStreamSessionController
     private bool _playerStarted;
     private bool _firstFrameSeen;
     private bool _fitMode = true;
-    private bool _detached;
+    private volatile bool _detached;
     private int _lastReportedW;
     private int _lastReportedH;
     private int _lastReportedScalePct;
@@ -334,7 +334,7 @@ public sealed class MacStreamSessionView : NSView, IFastStreamSessionController
         _toastTimer?.Invalidate();
         _toastTimer = null;
         var prevClipCts = Interlocked.Exchange(ref _clipFileSendCts, null);
-        try { prevClipCts?.Cancel(); prevClipCts?.Dispose(); } catch { }
+        try { prevClipCts?.Cancel(); } catch { }
 
         _host.MessageReceived -= OnFrontendMessage;
         _host.FilesDropped -= OnHostFilesDropped;
@@ -882,7 +882,7 @@ public sealed class MacStreamSessionView : NSView, IFastStreamSessionController
         var read = _clipboardRead = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         _ = Task.Run(async () =>
         {
-            StreamClipboardSyncTracker.Payload? result = null;
+            ClipboardReader.ReadResult result = new(ClipboardReader.ReadStatus.Failed, null);
             var launchFailed = false;
             try { result = await ClipboardReader.ReadAsync(count, read.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) { }
@@ -902,15 +902,20 @@ public sealed class MacStreamSessionView : NSView, IFastStreamSessionController
                 var retry = _pendingPaste;
                 _pendingPaste = false;
                 if (_detached) return;
-                if (cancelled || result is null)
+                if (cancelled || result.Status != ClipboardReader.ReadStatus.Ok || result.Payload is null)
                 {
                     if (launchFailed)
                     {
                         _clipboardHelperFailCount = Math.Min(_clipboardHelperFailCount + 1, 6);
                         _retryClipboardAfter = Environment.TickCount64 + (1000L << _clipboardHelperFailCount);
                     }
+                    else if (!cancelled && result.Status == ClipboardReader.ReadStatus.ChangeCountMismatch)
+                    {
+                        _retryClipboardAfter = Environment.TickCount64 + 500;
+                    }
                     else
                     {
+                        if (!force) _clipboardSync.MarkObserved(count);
                         _retryClipboardAfter = Environment.TickCount64 + (cancelled ? 3000 : 500);
                     }
                     if (cancelled) _logger?.LogInformation("MacStream 剪贴板读取超时，本次同步已跳过");
@@ -919,7 +924,7 @@ public sealed class MacStreamSessionView : NSView, IFastStreamSessionController
                 {
                     _clipboardHelperFailCount = 0;
                     _retryClipboardAfter = 0;
-                    PushClipboardUpdate(force, count, result);
+                    PushClipboardUpdate(force, count, result.Payload);
                 }
                 if (retry && CanPushClipboard(true)) TryPushLocalClipboard(force: true);
             });
@@ -949,7 +954,7 @@ public sealed class MacStreamSessionView : NSView, IFastStreamSessionController
     {
         var nextCts = new CancellationTokenSource();
         var prev = Interlocked.Exchange(ref _clipFileSendCts, nextCts);
-        try { prev?.Cancel(); prev?.Dispose(); } catch { }
+        try { prev?.Cancel(); } catch { }
         var ct = nextCts.Token;
 
         _ = Task.Run(async () =>
@@ -976,31 +981,38 @@ public sealed class MacStreamSessionView : NSView, IFastStreamSessionController
                 _logger?.LogWarning(ex, "MacStream (macOS) 剪贴板文件同步失败");
                 ShowToast($"剪贴板文件同步失败：{ex.Message}");
             }
+            finally
+            {
+                Interlocked.CompareExchange(ref _clipFileSendCts, null, nextCts);
+                nextCts.Dispose();
+            }
         }, CancellationToken.None);
     }
 
     private void OnStatsUpdated(MacStreamStats stats)
     {
-        var fps = _decodedFps > 0 ? _decodedFps : (int)Math.Round(stats.Fps);
+        if (_detached) return;
         var codec = _session.ActiveCodec.ToUpperInvariant();
         var mbps = stats.BitrateKbps / 1000.0;
-        var prevRtt = _lastRttMs;
-        if (prevRtt >= 0) _jitterMs = (int)Math.Round(_jitterMs * 0.7 + Math.Abs(stats.RttMs - prevRtt) * 0.3);
-        _lastRttMs = stats.RttMs;
-        _lastEncodeMs = stats.EncodeMs;
-        _lastWidth = stats.Width;
-        _lastHeight = stats.Height;
-        _lastFps = fps;
-        _lastBitrateKbps = stats.BitrateKbps;
-        _lastDroppedFrames = stats.DroppedFrames;
-        _lastTelemetryAt = DateTime.Now;
-
-        var linkBadge = $"{_session.TransportMode} {stats.RttMs}ms";
-        var hud = $"{stats.Width}×{stats.Height} · {fps} FPS · {mbps:0.1} Mbps · {codec} ({_rendererName}) · {_session.TransportMode}";
-        if (_decodeMs > 0) hud += $" · 解码 {_decodeMs:0.0}ms";
+        var transportMode = _session.TransportMode;
+        var linkBadge = $"{transportMode} {stats.RttMs}ms";
         NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
         {
             if (_detached) return;
+            var fps = _decodedFps > 0 ? _decodedFps : (int)Math.Round(stats.Fps);
+            var prevRtt = _lastRttMs;
+            if (prevRtt >= 0) _jitterMs = (int)Math.Round(_jitterMs * 0.7 + Math.Abs(stats.RttMs - prevRtt) * 0.3);
+            _lastRttMs = stats.RttMs;
+            _lastEncodeMs = stats.EncodeMs;
+            _lastWidth = stats.Width;
+            _lastHeight = stats.Height;
+            _lastFps = fps;
+            _lastBitrateKbps = stats.BitrateKbps;
+            _lastDroppedFrames = stats.DroppedFrames;
+            _lastTelemetryAt = DateTime.Now;
+
+            var hud = $"{stats.Width}×{stats.Height} · {fps} FPS · {mbps:0.1} Mbps · {codec} ({_rendererName}) · {transportMode}";
+            if (_decodeMs > 0) hud += $" · 解码 {_decodeMs:0.0}ms";
             _linkBadgeText = linkBadge;
             _fullTelemetry = hud;
             HudTextUpdated?.Invoke(hud);

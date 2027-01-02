@@ -15,6 +15,7 @@ public sealed class GroupNavSource : NSTableViewDelegate
     private readonly NSTableView _table;
     private readonly ObservableCollection<ConnectionGroupNodeViewModel> _nodes;
     private bool _suppressNotify;
+    private int _reloadQueued;
 
     public GroupNavSource(NSTableView table, ObservableCollection<ConnectionGroupNodeViewModel> nodes)
     {
@@ -33,7 +34,15 @@ public sealed class GroupNavSource : NSTableViewDelegate
 
     public event EventHandler? SelectionChanged;
 
-    public void Reload() => NSApplication.SharedApplication.BeginInvokeOnMainThread(_table.ReloadData);
+    public void Reload()
+    {
+        if (Interlocked.Exchange(ref _reloadQueued, 1) != 0) return;
+        NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+        {
+            Volatile.Write(ref _reloadQueued, 0);
+            _table.ReloadData();
+        });
+    }
 
     /// <summary>由外部（VM.SelectedGroupNode 变化）同步高亮，不重新触发 SelectionChanged。</summary>
     public void SelectRowFor(ConnectionGroupNodeViewModel? node)
@@ -61,7 +70,14 @@ public sealed class GroupNavSource : NSTableViewDelegate
     public override nfloat GetRowHeight(NSTableView tableView, nint row) => 28;
 
     public override NSTableRowView CoreGetRowView(NSTableView tableView, nint row)
-        => new WinStyle.SoftTableRowView(insetX: 0, insetY: 1, cornerRadius: 6);
+    {
+        const string rowId = "rf.group.row";
+        if (tableView.MakeView(rowId, this) is NSTableRowView reused) return reused;
+        return new WinStyle.SoftTableRowView(insetX: 0, insetY: 1, cornerRadius: 6)
+        {
+            Identifier = rowId,
+        };
+    }
 
     public override NSView GetViewForItem(NSTableView tableView, NSTableColumn? tableColumn, nint row)
     {

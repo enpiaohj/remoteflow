@@ -11,6 +11,8 @@ namespace RemoteFlow.App.Mac.Host;
 /// </summary>
 public sealed class AppKitThemeService : IThemeService
 {
+    private AppTheme _currentTheme = AppTheme.System;
+
     public bool IsDark { get; private set; } = IsSystemDark();
 
     public event EventHandler? EffectiveThemeChanged;
@@ -33,6 +35,7 @@ public sealed class AppKitThemeService : IThemeService
 
     public void Apply(AppTheme theme)
     {
+        _currentTheme = theme;
         NSApplication.SharedApplication.Appearance = theme switch
         {
             AppTheme.Dark => NSAppearance.GetAppearance(NSAppearance.NameDarkAqua),
@@ -47,6 +50,18 @@ public sealed class AppKitThemeService : IThemeService
             _ => IsSystemDark(),
         };
 
+        if (dark != IsDark)
+        {
+            IsDark = dark;
+            EffectiveThemeChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    /// <summary>系统深浅色切换时由 AppKit 视图外观回调触发：仅在「跟随系统」模式下同步并通知订阅者。</summary>
+    public void SyncSystemAppearance()
+    {
+        if (_currentTheme != AppTheme.System) return;
+        var dark = IsSystemDark();
         if (dark != IsDark)
         {
             IsDark = dark;

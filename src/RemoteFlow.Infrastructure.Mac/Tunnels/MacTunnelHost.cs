@@ -159,13 +159,24 @@ public sealed class MacTunnelHost : ILocalTunnelHost
             var (exit, _, err) = await RunLaunchCtlAsync(["bootstrap", $"gui/{GetUid()}", plistPath], cancellationToken).ConfigureAwait(false);
             if (exit != 0)
             {
-                await RunLaunchCtlAsync(["kickstart", "-k", $"gui/{GetUid()}/{Label(shortId)}"], cancellationToken).ConfigureAwait(false);
+                var (kExit, _, kErr) = await RunLaunchCtlAsync(["kickstart", "-k", $"gui/{GetUid()}/{Label(shortId)}"], cancellationToken).ConfigureAwait(false);
+                if (kExit != 0)
+                {
+                    var detail = !string.IsNullOrWhiteSpace(kErr) ? kErr.Trim() : err.Trim();
+                    return new LocalTunnelResult(LocalTunnelOutcome.Failed, $"启动隧道服务失败：{detail}");
+                }
             }
             return LocalTunnelResult.Done;
         }
         else
         {
-            await RunLaunchCtlAsync(["bootout", $"gui/{GetUid()}", plistPath], cancellationToken).ConfigureAwait(false);
+            var (exit, _, err) = await RunLaunchCtlAsync(["bootout", $"gui/{GetUid()}", plistPath], cancellationToken).ConfigureAwait(false);
+            // launchctl bootout 在服务已处于未加载状态时可能返回 3/5/113，按已停止处理；其余错误反馈给用户。
+            if (exit != 0 && exit is not (3 or 5 or 113) && !string.IsNullOrWhiteSpace(err)
+                && !err.Contains("Could not find service", StringComparison.OrdinalIgnoreCase))
+            {
+                return new LocalTunnelResult(LocalTunnelOutcome.Failed, $"停止隧道服务失败：{err.Trim()}");
+            }
             return LocalTunnelResult.Done;
         }
     }
@@ -201,8 +212,29 @@ public sealed class MacTunnelHost : ILocalTunnelHost
         try
         {
             if (!File.Exists(path)) return string.Empty;
-            var lines = File.ReadLines(path).TakeLast(8);
-            return string.Join(Environment.NewLine, lines);
+            // tunnel.log 由 launchd 长期追加无轮转，只读取末尾 16 KB 以避免每次轮询全文件扫描。
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            const int tailBytes = 16 * 1024;
+            var truncated = fs.Length > tailBytes;
+            if (truncated)
+            {
+                fs.Seek(-tailBytes, SeekOrigin.End);
+            }
+
+            using var reader = new StreamReader(fs, Encoding.UTF8, detectEncodingFromByteOrderMarks: !truncated);
+            if (truncated)
+            {
+                // 丢弃可能截断的首行残片。
+                _ = reader.ReadLine();
+            }
+
+            var ring = new Queue<string>(8);
+            while (reader.ReadLine() is { } line)
+            {
+                if (ring.Count == 8) ring.Dequeue();
+                ring.Enqueue(line);
+            }
+            return string.Join(Environment.NewLine, ring);
         }
         catch
         {
@@ -259,8 +291,18 @@ public sealed class MacTunnelHost : ILocalTunnelHost
         using var proc = Process.Start(psi) ?? throw new InvalidOperationException($"无法启动 {fileName}");
         var outTask = proc.StandardOutput.ReadToEndAsync(ct);
         var errTask = proc.StandardError.ReadToEndAsync(ct);
-        await proc.WaitForExitAsync(ct).ConfigureAwait(false);
-        return (proc.ExitCode, await outTask.ConfigureAwait(false), await errTask.ConfigureAwait(false));
+        try
+        {
+            await proc.WaitForExitAsync(ct).ConfigureAwait(false);
+            return (proc.ExitCode, await outTask.ConfigureAwait(false), await errTask.ConfigureAwait(false));
+        }
+        catch
+        {
+            try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
+            _ = outTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+            _ = errTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+            throw;
+        }
     }
 
     private sealed class TempTunnelKey(string dir, string keyPath, string publicKey) : ITunnelKey

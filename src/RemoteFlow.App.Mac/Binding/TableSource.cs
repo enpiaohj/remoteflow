@@ -18,6 +18,7 @@ public sealed class TableSource<T> : NSTableViewDelegate
     private readonly NSTableView _table;
     private readonly ObservableCollection<T> _items;
     private readonly Action<NSTextField, T> _configureCell;
+    private int _reloadQueued;
 
     public TableSource(NSTableView table, ObservableCollection<T> items, Action<NSTextField, T> configureCell)
     {
@@ -39,7 +40,14 @@ public sealed class TableSource<T> : NSTableViewDelegate
     public event EventHandler? SelectionChanged;
 
     private void OnCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
-        => NSApplication.SharedApplication.BeginInvokeOnMainThread(_table.ReloadData);
+    {
+        if (Interlocked.Exchange(ref _reloadQueued, 1) != 0) return;
+        NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+        {
+            Volatile.Write(ref _reloadQueued, 0);
+            _table.ReloadData();
+        });
+    }
 
     public override NSView GetViewForItem(NSTableView tableView, NSTableColumn? tableColumn, nint row)
     {

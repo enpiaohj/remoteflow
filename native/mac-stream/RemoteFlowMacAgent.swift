@@ -38,8 +38,8 @@ struct AgentConfig: Codable {
     var pkcs12Password: String
 }
 
-let kAgentVersion = "0.2.11"
-let kAgentBuild = "0.2.11"
+let kAgentVersion = "0.2.12"
+let kAgentBuild = "0.2.12"
 
 struct ClientHello: Codable {
     var token: String
@@ -227,13 +227,13 @@ final class LanUdpVideoTransport {
 
         let src = DispatchSource.makeReadSource(fileDescriptor: s, queue: recvQueue)
         src.setEventHandler { [weak self] in self?.drainIncoming() }
+        src.setCancelHandler { close(s) }
         src.resume()
         self.readSource = src
     }
 
     deinit {
         readSource?.cancel()
-        close(fd)
     }
 
     func registerSession(onControl: @escaping (Data) -> Void) -> (sessionId: UInt32, keyBase64: String) {
@@ -805,9 +805,13 @@ final class H264Encoder {
         let maxBps: Int = 60_000_000
         #endif
         let bps = Int32(max(800_000, min(maxBps, bitrateKbps * 1000)))
-        if abs(bps - bitrateBps) >= 300_000 {
-            bitrateBps = bps
-            applyBitrate(bps, fps: fps)
+        vtLifecycleLock.lock()
+        let shouldUpdate = abs(bps - bitrateBps) >= 300_000
+        if shouldUpdate { bitrateBps = bps }
+        let curFps = fps
+        vtLifecycleLock.unlock()
+        if shouldUpdate {
+            applyBitrate(bps, fps: curFps)
         }
     }
 
@@ -924,6 +928,8 @@ final class H264Encoder {
         }
         vtLifecycleLock.lock()
         if let s = session {
+            // 先排空在途帧回调再失效，避免异步 VideoToolbox 回调在 self 释放后触发 passUnretained UAF。
+            VTCompressionSessionCompleteFrames(s, untilPresentationTimeStamp: .invalid)
             VTCompressionSessionInvalidate(s)
             session = nil
         }
@@ -1310,7 +1316,9 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
                 self?.kickWorkItem?.cancel()
                 self?.kickWorkItem = nil
             }
+            self.inFlightLock.lock()
             self.latestPixelBuffer = nil
+            self.inFlightLock.unlock()
             self.activeFilter = nil
             if let s = self.stream {
                 s.stopCapture { _ in }
@@ -1426,8 +1434,11 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         if hello.lanUdp == true, let udp = udpTransport {
             let reg = udp.registerSession { [weak self] ctrlPayload in
-                guard let self = self, !self.closed else { return }
-                self.handleControl(ctrlPayload)
+                // 切回会话串行 queue，避免与 TCP 控制包在并发线程上竞争状态与重启采集。
+                self?.queue.async { [weak self] in
+                    guard let self = self, !self.closed else { return }
+                    self.handleControl(ctrlPayload)
+                }
             }
             udpSessionId = reg.sessionId
             udpKeyBase64 = reg.keyBase64
@@ -1782,7 +1793,8 @@ final class StreamClientSession: NSObject, SCStreamOutput, SCStreamDelegate {
                     self.captureStarting = false
                     self.switchingDisplay = false
                     self.stream = nil
-                self.sendErrorHello("启动 ScreenCaptureKit 失败：\(error.localizedDescription)")
+                    self.sendErrorHello("启动 ScreenCaptureKit 失败：\(error.localizedDescription)")
+                }
             }
         }
     }
@@ -3992,7 +4004,9 @@ func performMacAgentSelfRestart() {
     let uid = getuid()
     let plistPath = NSHomeDirectory() + "/Library/LaunchAgents/cn.remoteflow.mac-agent.plist"
     let bundlePath = Bundle.main.bundlePath
-    let helperPath = "/tmp/rf-mac-agent-restart-\(uid).sh"
+    let privateDir = (NSTemporaryDirectory() as NSString).appendingPathComponent("RemoteFlowRestart")
+    try? FileManager.default.createDirectory(atPath: privateDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    let helperPath = (privateDir as NSString).appendingPathComponent("rf-mac-agent-restart-\(UUID().uuidString).sh")
     let script = """
     #!/bin/sh
     trap '' HUP

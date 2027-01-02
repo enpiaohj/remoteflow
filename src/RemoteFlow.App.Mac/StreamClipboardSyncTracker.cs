@@ -57,6 +57,13 @@ internal sealed class StreamClipboardSyncTracker
         catch { }
     }
 
+    /// <summary>记录某次剪贴板序号已在后台尝试读取（如超限或超时），防止 250ms 轮询死循环拉起子进程；用户主动粘贴（force=true）仍可重试。</summary>
+    public void MarkObserved(nint count)
+    {
+        _lastObservedCount = count;
+        _hasObservedCount = true;
+    }
+
     private void RecordSharedRemoteApply(nint changeCount, string digest)
     {
         lock (SharedLock)
@@ -316,11 +323,15 @@ internal sealed class StreamClipboardSyncTracker
     private static byte[]? ExtractPng(NSPasteboard pb)
     {
         using var pngData = pb.GetDataForType(PasteboardTypePng);
-        if (pngData is not null && pngData.Length is > 32 and <= MaxImageBytes)
-            return pngData.ToArray();
+        if (pngData is not null && pngData.Length > 32)
+        {
+            // 已有 PNG 但超过 2MB 上限时直接放弃，不再回落解码超大 TIFF 阻塞 AppKit 主线程。
+            return pngData.Length <= MaxImageBytes ? pngData.ToArray() : null;
+        }
 
+        const nuint maxRawTiffBytes = 32 * 1024 * 1024;
         using var tiffData = pb.GetDataForType(PasteboardTypeTiff);
-        if (tiffData is not null && tiffData.Length > 32)
+        if (tiffData is not null && tiffData.Length > 32 && tiffData.Length <= maxRawTiffBytes)
         {
             using var rep = NSBitmapImageRep.ImageRepFromData(tiffData) as NSBitmapImageRep;
             using var converted = rep?.RepresentationUsingTypeProperties(NSBitmapImageFileType.Png, new NSDictionary());

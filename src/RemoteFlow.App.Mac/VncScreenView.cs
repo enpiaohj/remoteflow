@@ -30,7 +30,9 @@ public sealed class VncScreenView : NSView
     public RemoteFlow.Core.Models.ConnectionProfile Profile => _session.Profile;
 
     private uint _prevFlags;
-    private bool _detached;
+    private volatile bool _detached;
+    private readonly Dictionary<ushort, KeySymbol> _pressedKeys = new();
+    private readonly HashSet<KeySymbol> _pressedModifiers = new();
 
     public VncScreenView(VncSession session)
     {
@@ -88,10 +90,15 @@ public sealed class VncScreenView : NSView
                 return;
             }
 
+            var old = _remoteCursor;
             _remoteCursor = shape is null
                 ? CursorImage.Hidden
                 : CursorImage.FromRgba(shape.Rgba, shape.Width, shape.Height, shape.HotX, shape.HotY);
             Window?.InvalidateCursorRectsForView(this);
+            if (old is not null && !ReferenceEquals(old, CursorImage.Hidden) && !ReferenceEquals(old, _remoteCursor))
+            {
+                old.Dispose();
+            }
         });
 
     public override void ResetCursorRects()
@@ -122,6 +129,8 @@ public sealed class VncScreenView : NSView
 
     public void Detach()
     {
+        if (_detached) return;
+        ReleaseAllPressedInputs();
         _detached = true;
         _pump.Dispose();
         foreach (var t in _winObservers)
@@ -133,6 +142,11 @@ public sealed class VncScreenView : NSView
         _session.StateChanged -= OnStateChanged;
         _session.ClipboardTextReceived -= OnClipboardTextReceived;
         _session.CursorChanged -= OnCursorChanged;
+        if (_remoteCursor is { } cur && !ReferenceEquals(cur, CursorImage.Hidden))
+        {
+            cur.Dispose();
+        }
+        _remoteCursor = null;
     }
 
     // 远端复制 → 本机剪贴板（连接级开关 Profile.Vnc.ClipboardToLocal 已在会话层把关）。
@@ -190,9 +204,19 @@ public sealed class VncScreenView : NSView
 
     public override bool AcceptsFirstResponder() => true;
 
+    public override bool ResignFirstResponder()
+    {
+        ReleaseAllPressedInputs();
+        return base.ResignFirstResponder();
+    }
+
     public override void ViewDidMoveToWindow()
     {
         base.ViewDidMoveToWindow();
+        if (Window is null)
+        {
+            ReleaseAllPressedInputs();
+        }
         HookWindowNotifications();
         SyncPumpPaused();
         if (Window is not null)
@@ -204,7 +228,11 @@ public sealed class VncScreenView : NSView
     public override void Layout()
     {
         base.Layout();
+        CATransaction.Begin();
+        CATransaction.DisableActions = true;
         _screen.Frame = Bounds;
+        _screen.ContentsScale = Window?.BackingScaleFactor ?? 1;
+        CATransaction.Commit();
     }
 
     /// <summary>视图从舞台移走（切 Tab）、窗口最小化、被完全遮挡时暂停取帧。</summary>
@@ -231,12 +259,26 @@ public sealed class VncScreenView : NSView
 
         Watch(NSWindow.DidMiniaturizeNotification);
         Watch(NSWindow.DidDeminiaturizeNotification);
+        _winObservers.Add(NSNotificationCenter.DefaultCenter.AddObserver(
+            NSWindow.DidResignKeyNotification, _ => ReleaseAllPressedInputs(), win));
+
+        // 窗口在 Retina / 非 Retina 显示器之间拖动时同步图层缩放。
+        _winObservers.Add(NSNotificationCenter.DefaultCenter.AddObserver(
+            NSWindow.DidChangeBackingPropertiesNotification, _ =>
+            {
+                CATransaction.Begin();
+                CATransaction.DisableActions = true;
+                _screen.ContentsScale = Window?.BackingScaleFactor ?? 1;
+                CATransaction.Commit();
+            }, win));
     }
 
     private void OnStateChanged(object? sender, SessionStateChangedEventArgs e)
     {
+        if (_detached) return;
         NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
         {
+            if (_detached) return;
             if (e.NewState is ConnectionState.Failed or ConnectionState.Disconnected or ConnectionState.Closed)
             {
                 var what = e.NewState == ConnectionState.Failed ? "连接失败" : "会话已断开";
@@ -252,32 +294,33 @@ public sealed class VncScreenView : NSView
     }
 
     // ── 指针 ────────────────────────────────────────────────────
-    public override void MouseDown(NSEvent e) => Pointer(e);
-    public override void MouseUp(NSEvent e) => Pointer(e);
-    public override void MouseDragged(NSEvent e) => PointerMove(e);
-    public override void RightMouseDown(NSEvent e) => Pointer(e);
-    public override void RightMouseUp(NSEvent e) => Pointer(e);
-    public override void RightMouseDragged(NSEvent e) => PointerMove(e);
-    public override void OtherMouseDown(NSEvent e) => Pointer(e);
-    public override void OtherMouseUp(NSEvent e) => Pointer(e);
-    public override void OtherMouseDragged(NSEvent e) => PointerMove(e);
-    public override void MouseMoved(NSEvent e) => PointerMove(e);
+    public override void MouseDown(NSEvent e) => Pointer(e, clamp: false);
+    public override void MouseUp(NSEvent e) => Pointer(e, clamp: true);
+    public override void MouseDragged(NSEvent e) => PointerMove(e, clamp: true);
+    public override void RightMouseDown(NSEvent e) => Pointer(e, clamp: false);
+    public override void RightMouseUp(NSEvent e) => Pointer(e, clamp: true);
+    public override void RightMouseDragged(NSEvent e) => PointerMove(e, clamp: true);
+    public override void OtherMouseDown(NSEvent e) => Pointer(e, clamp: false);
+    public override void OtherMouseUp(NSEvent e) => Pointer(e, clamp: true);
+    public override void OtherMouseDragged(NSEvent e) => PointerMove(e, clamp: true);
+    public override void MouseMoved(NSEvent e) => PointerMove(e, clamp: false);
 
     public override void ScrollWheel(NSEvent e)
     {
-        if (ToRemote(e) is not { } pos)
+        if (e.ScrollingDeltaY == 0 || ToRemote(e, clamp: false) is not { } pos)
         {
             return;
         }
 
-        var wheel = e.ScrollingDeltaY >= 0 ? MouseButtons.WheelUp : MouseButtons.WheelDown;
-        _session.SendPointerEvent(pos, wheel);
-        _session.SendPointerEvent(pos, MouseButtons.None);
+        var held = ButtonsOf(e);
+        var wheel = e.ScrollingDeltaY > 0 ? MouseButtons.WheelUp : MouseButtons.WheelDown;
+        _session.SendPointerEvent(pos, held | wheel);
+        _session.SendPointerEvent(pos, held);
     }
 
-    private void Pointer(NSEvent e)
+    private void Pointer(NSEvent e, bool clamp)
     {
-        if (ToRemote(e) is not { } pos)
+        if (ToRemote(e, clamp) is not { } pos)
         {
             return;
         }
@@ -285,9 +328,9 @@ public sealed class VncScreenView : NSView
         _session.SendPointerEvent(pos, ButtonsOf(e));
     }
 
-    private void PointerMove(NSEvent e)
+    private void PointerMove(NSEvent e, bool clamp)
     {
-        if (ToRemote(e) is { } pos)
+        if (ToRemote(e, clamp) is { } pos)
         {
             _session.SendPointerMove(pos, ButtonsOf(e));
         }
@@ -303,8 +346,8 @@ public sealed class VncScreenView : NSView
         return b;
     }
 
-    /// <summary>视图坐标 → 远端画面坐标（按 aspect-fit 缩放与居中，视图为非翻转）。</summary>
-    private VncPosition? ToRemote(NSEvent e)
+    /// <summary>视图坐标 → 远端画面坐标（按 aspect-fit 缩放与居中，视图为非翻转）。clamp=true 用于拖拽与抬起防按键卡死。</summary>
+    private VncPosition? ToRemote(NSEvent e, bool clamp)
     {
         int fw = _pump.Width, fh = _pump.Height;
         if (fw == 0 || fh == 0)
@@ -327,6 +370,13 @@ public sealed class VncScreenView : NSView
         var x = (int)Math.Round((p.X - offX) / scale);
         var y = (int)Math.Round((avail.Height - p.Y - offY) / scale);
 
+        if (clamp)
+        {
+            x = Math.Clamp(x, 0, fw - 1);
+            y = Math.Clamp(y, 0, fh - 1);
+            return new VncPosition(x, y);
+        }
+
         if (x < 0 || y < 0 || x >= fw || y >= fh)
         {
             return null;
@@ -347,12 +397,19 @@ public sealed class VncScreenView : NSView
                 SyncLocalClipboard();
             }
 
+            _pressedKeys[e.KeyCode] = sym;
             _session.SendKeyEvent(sym, true);
         }
     }
 
     public override void KeyUp(NSEvent e)
     {
+        if (_pressedKeys.Remove(e.KeyCode, out var held))
+        {
+            _session.SendKeyEvent(held, false);
+            return;
+        }
+
         if (AppKitVncKeyMapper.Map(e) is { } sym)
         {
             _session.SendKeyEvent(sym, false);
@@ -368,11 +425,38 @@ public sealed class VncScreenView : NSView
             return;
         }
 
+        if (e.KeyCode == 0x39)
+        {
+            _session.SendKeyStroke(sym);
+            _prevFlags = (uint)e.ModifierFlags;
+            return;
+        }
+
         // 该修饰位从无到有 = 按下，从有到无 = 抬起。
         var bit = MaskFor(e.KeyCode);
         var nowDown = ((uint)e.ModifierFlags & bit) != 0;
+        if (nowDown) _pressedModifiers.Add(sym);
+        else _pressedModifiers.Remove(sym);
         _session.SendKeyEvent(sym, nowDown);
         _prevFlags = (uint)e.ModifierFlags;
+    }
+
+    private void ReleaseAllPressedInputs()
+    {
+        if (_detached) return;
+        foreach (var (_, sym) in _pressedKeys)
+        {
+            try { _session.SendKeyEvent(sym, false); }
+            catch { }
+        }
+        _pressedKeys.Clear();
+
+        foreach (var sym in _pressedModifiers)
+        {
+            try { _session.SendKeyEvent(sym, false); }
+            catch { }
+        }
+        _pressedModifiers.Clear();
     }
 
     private static uint MaskFor(ushort keyCode) => keyCode switch

@@ -65,7 +65,7 @@ internal sealed class StreamWebViewHost : NSView
 {
     private readonly FileDropWKWebView _webView;
     private readonly MessageBridge _bridge;
-    private bool _tornDown;
+    private volatile bool _tornDown;
 
     public event Action<JsonElement>? MessageReceived;
     public event Action<IReadOnlyList<string>>? FilesDropped;
@@ -84,9 +84,11 @@ internal sealed class StreamWebViewHost : NSView
         const string shimJs = """
             (function() {
               const listeners = [];
-              window.__rfDeliver = function(jsonStr) {
-                let data = jsonStr;
-                try { data = JSON.parse(jsonStr); } catch (_) {}
+              window.__rfDeliver = function(payload) {
+                let data = payload;
+                if (typeof payload === 'string') {
+                  try { data = JSON.parse(payload); } catch (_) {}
+                }
                 const ev = { data: data };
                 for (const fn of listeners) {
                   try { fn(ev); } catch (e) { console.error(e); }
@@ -151,13 +153,23 @@ internal sealed class StreamWebViewHost : NSView
 
     public void PostRawJson(string json)
     {
-        if (_tornDown) return;
-        var escaped = JsonSerializer.Serialize(json);
-        NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+        if (_tornDown || string.IsNullOrEmpty(json)) return;
+        // 合法 JSON 对象/数组直接作为 JS 字面量入参，省去 C# 二次 JSON 字符串转义与 JS 端二次 JSON.parse。
+        var arg = (json[0] == '{' || json[0] == '[') ? json : JsonSerializer.Serialize(json);
+        var script = $"window.__rfDeliver && window.__rfDeliver({arg});";
+        if (NSThread.IsMain)
         {
-            if (_tornDown) return;
-            _webView.EvaluateJavaScript($"window.__rfDeliver && window.__rfDeliver({escaped});", (_, _) => { });
-        });
+            if (!_tornDown)
+                _webView.EvaluateJavaScript(script, (_, _) => { });
+        }
+        else
+        {
+            NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+            {
+                if (_tornDown) return;
+                _webView.EvaluateJavaScript(script, (_, _) => { });
+            });
+        }
     }
 
     public void FocusWeb() => Window?.MakeFirstResponder(_webView);
@@ -168,9 +180,11 @@ internal sealed class StreamWebViewHost : NSView
         _tornDown = true;
         try
         {
-            _webView.EvaluateJavaScript("window.__rfDeliver && window.__rfDeliver('{\"type\":\"stop\"}');", (_, _) => { });
+            _webView.EvaluateJavaScript("window.__rfDeliver && window.__rfDeliver({\"type\":\"stop\"});", (_, _) => { });
             _webView.Configuration.UserContentController.RemoveScriptMessageHandler("rfstream");
+            _webView.Configuration.UserContentController.RemoveAllUserScripts();
             _webView.StopLoading();
+            _webView.LoadHtmlString(string.Empty, null);
         }
         catch { }
     }
@@ -178,6 +192,7 @@ internal sealed class StreamWebViewHost : NSView
     private sealed class FileDropWKWebView : WKWebView
     {
         private readonly Action<IReadOnlyList<string>> _onFilesDropped;
+        private bool _dragHasFiles;
 
         public FileDropWKWebView(CGRect frame, WKWebViewConfiguration config, Action<IReadOnlyList<string>> onFilesDropped)
             : base(frame, config)
@@ -187,17 +202,23 @@ internal sealed class StreamWebViewHost : NSView
         }
 
         public override NSDragOperation DraggingEntered(INSDraggingInfo sender)
-            => StreamClipboardSyncTracker.ExtractFilePaths(sender.DraggingPasteboard).Count > 0
-                ? NSDragOperation.Copy
-                : base.DraggingEntered(sender);
+        {
+            _dragHasFiles = StreamClipboardSyncTracker.ExtractFilePaths(sender.DraggingPasteboard).Count > 0;
+            return _dragHasFiles ? NSDragOperation.Copy : base.DraggingEntered(sender);
+        }
 
         public override NSDragOperation DraggingUpdated(INSDraggingInfo sender)
-            => StreamClipboardSyncTracker.ExtractFilePaths(sender.DraggingPasteboard).Count > 0
-                ? NSDragOperation.Copy
-                : base.DraggingUpdated(sender);
+            => _dragHasFiles ? NSDragOperation.Copy : base.DraggingUpdated(sender);
+
+        public override void DraggingExited(INSDraggingInfo? sender)
+        {
+            _dragHasFiles = false;
+            base.DraggingExited(sender);
+        }
 
         public override bool PerformDragOperation(INSDraggingInfo sender)
         {
+            _dragHasFiles = false;
             var paths = StreamClipboardSyncTracker.ExtractFilePaths(sender.DraggingPasteboard);
             var files = paths.Where(p => !Directory.Exists(p) && File.Exists(p)).ToList();
             if (files.Count > 0)
@@ -213,12 +234,13 @@ internal sealed class StreamWebViewHost : NSView
     {
         public void DidReceiveScriptMessage(WKUserContentController userContentController, WKScriptMessage message)
         {
+            if (owner._tornDown) return;
             var raw = message.Body?.ToString();
             if (string.IsNullOrWhiteSpace(raw)) return;
             try
             {
                 using var doc = JsonDocument.Parse(raw);
-                owner.MessageReceived?.Invoke(doc.RootElement.Clone());
+                owner.MessageReceived?.Invoke(doc.RootElement);
             }
             catch { }
         }
@@ -285,18 +307,18 @@ internal sealed class StreamWebViewHost : NSView
             {
                 try
                 {
-                    client.ReceiveTimeout = 3000;
-                    client.SendTimeout = 5000;
+                    using var ioCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    var ct = ioCts.Token;
                     using var stream = client.GetStream();
                     var buf = new byte[4096];
-                    var read = await stream.ReadAsync(buf).ConfigureAwait(false);
+                    var read = await stream.ReadAsync(buf, ct).ConfigureAwait(false);
                     if (read <= 0) return;
 
                     var reqLine = Encoding.ASCII.GetString(buf, 0, read).Split('\n')[0].Trim();
                     var parts = reqLine.Split(' ');
                     if (parts.Length < 2 || !string.Equals(parts[0], "GET", StringComparison.OrdinalIgnoreCase))
                     {
-                        await WriteErrorAsync(stream, 405, "Method Not Allowed").ConfigureAwait(false);
+                        await WriteErrorAsync(stream, 405, "Method Not Allowed", ct).ConfigureAwait(false);
                         return;
                     }
 
@@ -304,7 +326,7 @@ internal sealed class StreamWebViewHost : NSView
                     var prefix = $"/{_token}/";
                     if (!rawPath.StartsWith(prefix, StringComparison.Ordinal))
                     {
-                        await WriteErrorAsync(stream, 403, "Forbidden").ConfigureAwait(false);
+                        await WriteErrorAsync(stream, 403, "Forbidden", ct).ConfigureAwait(false);
                         return;
                     }
 
@@ -312,18 +334,18 @@ internal sealed class StreamWebViewHost : NSView
                     if (string.IsNullOrEmpty(fileName)) fileName = "index.html";
                     if (!AllowedFiles.Contains(fileName))
                     {
-                        await WriteErrorAsync(stream, 404, "Not Found").ConfigureAwait(false);
+                        await WriteErrorAsync(stream, 404, "Not Found", ct).ConfigureAwait(false);
                         return;
                     }
 
                     var fullPath = Path.Combine(_assetDir, fileName);
                     if (!File.Exists(fullPath))
                     {
-                        await WriteErrorAsync(stream, 404, "Not Found").ConfigureAwait(false);
+                        await WriteErrorAsync(stream, 404, "Not Found", ct).ConfigureAwait(false);
                         return;
                     }
 
-                    var body = await File.ReadAllBytesAsync(fullPath).ConfigureAwait(false);
+                    var body = await File.ReadAllBytesAsync(fullPath, ct).ConfigureAwait(false);
                     var mime = Path.GetExtension(fileName).ToLowerInvariant() switch
                     {
                         ".html" => "text/html; charset=utf-8",
@@ -339,17 +361,17 @@ internal sealed class StreamWebViewHost : NSView
                         $"Cache-Control: no-store\r\n" +
                         $"Connection: close\r\n\r\n";
                     var headerBytes = Encoding.ASCII.GetBytes(header);
-                    await stream.WriteAsync(headerBytes).ConfigureAwait(false);
-                    await stream.WriteAsync(body).ConfigureAwait(false);
+                    await stream.WriteAsync(headerBytes, ct).ConfigureAwait(false);
+                    await stream.WriteAsync(body, ct).ConfigureAwait(false);
                 }
                 catch { }
             }
         }
 
-        private static async Task WriteErrorAsync(NetworkStream stream, int code, string reason)
+        private static async Task WriteErrorAsync(NetworkStream stream, int code, string reason, CancellationToken ct)
         {
             var resp = $"HTTP/1.1 {code} {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-            await stream.WriteAsync(Encoding.ASCII.GetBytes(resp)).ConfigureAwait(false);
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(resp), ct).ConfigureAwait(false);
         }
     }
 }

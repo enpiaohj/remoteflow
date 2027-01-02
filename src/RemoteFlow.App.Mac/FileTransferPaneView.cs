@@ -1,3 +1,5 @@
+using System.Collections.Specialized;
+using System.ComponentModel;
 using AppKit;
 using CoreGraphics;
 using Foundation;
@@ -14,6 +16,11 @@ public sealed class FileTransferPaneView : NSView
     private readonly NSTextField _pathField;
     private readonly NSTextField _statusLabel;
     private readonly NSTableView _table = new();
+    private readonly EntrySource _entrySource;
+    private readonly HashSet<TransferItemViewModel> _watchedTransfers = [];
+    private volatile bool _detached;
+    private bool _tableReloadQueued;
+    private bool _statusSyncQueued;
 
     public FileTransferPaneView(FileTransferViewModel vm)
     {
@@ -65,9 +72,9 @@ public sealed class FileTransferPaneView : NSView
         _table.AddColumn(new NSTableColumn("name") { Title = "名称", Width = 340 });
         _table.AddColumn(new NSTableColumn("size") { Title = "大小", Width = 110 });
         _table.AddColumn(new NSTableColumn("modified") { Title = "修改时间", Width = 170 });
-        var src = new EntrySource(_vm);
-        _table.DataSource = src;
-        _table.Delegate = src;
+        _entrySource = new EntrySource(_vm);
+        _table.DataSource = _entrySource;
+        _table.Delegate = _entrySource;
         _table.DoubleClick += (_, _) =>
         {
             if (SelectedEntry is { } e)
@@ -112,24 +119,105 @@ public sealed class FileTransferPaneView : NSView
             tableCard.BottomAnchor.ConstraintEqualTo(BottomAnchor, -16),
         });
 
-        _vm.PropertyChanged += (_, _) => NSApplication.SharedApplication.BeginInvokeOnMainThread(SyncUi);
-        _vm.Transfers.CollectionChanged += (_, e) =>
+        _vm.PropertyChanged += OnVmPropertyChanged;
+        _vm.Transfers.CollectionChanged += OnTransfersCollectionChanged;
+        foreach (var existing in _vm.Transfers)
         {
-            if (e.NewItems is not null)
-            {
-                foreach (var obj in e.NewItems)
-                {
-                    if (obj is TransferItemViewModel item)
-                        item.PropertyChanged += (_, _) => NSApplication.SharedApplication.BeginInvokeOnMainThread(SyncUi);
-                }
-            }
-            NSApplication.SharedApplication.BeginInvokeOnMainThread(SyncUi);
-        };
+            if (_watchedTransfers.Add(existing))
+                existing.PropertyChanged += OnTransferItemPropertyChanged;
+        }
 
         _ = _vm.EnsureConnectedAsync();
     }
 
-    public void Detach() => _vm.Dispose();
+    public void Detach()
+    {
+        if (_detached) return;
+        _detached = true;
+        _vm.PropertyChanged -= OnVmPropertyChanged;
+        _vm.Transfers.CollectionChanged -= OnTransfersCollectionChanged;
+        foreach (var item in _watchedTransfers)
+        {
+            item.PropertyChanged -= OnTransferItemPropertyChanged;
+        }
+        _watchedTransfers.Clear();
+        _vm.Dispose();
+    }
+
+    private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (_detached) return;
+        if (e.PropertyName is nameof(FileTransferViewModel.CurrentPath))
+        {
+            NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+            {
+                if (_detached) return;
+                var next = _vm.CurrentPath ?? "/";
+                if (_pathField.StringValue != next)
+                {
+                    _pathField.StringValue = next;
+                }
+            });
+            return;
+        }
+        if (e.PropertyName is nameof(FileTransferViewModel.Entries))
+        {
+            QueueTableReload();
+            QueueStatusSync();
+            return;
+        }
+        QueueStatusSync();
+    }
+
+    private void OnTransfersCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (_detached) return;
+        if (e.OldItems is not null)
+        {
+            foreach (var obj in e.OldItems)
+            {
+                if (obj is TransferItemViewModel item && _watchedTransfers.Remove(item))
+                    item.PropertyChanged -= OnTransferItemPropertyChanged;
+            }
+        }
+        if (e.NewItems is not null)
+        {
+            foreach (var obj in e.NewItems)
+            {
+                if (obj is TransferItemViewModel item && _watchedTransfers.Add(item))
+                    item.PropertyChanged += OnTransferItemPropertyChanged;
+            }
+        }
+        QueueStatusSync();
+    }
+
+    private void OnTransferItemPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (_detached) return;
+        QueueStatusSync();
+    }
+
+    private void QueueTableReload()
+    {
+        if (_tableReloadQueued) return;
+        _tableReloadQueued = true;
+        NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+        {
+            _tableReloadQueued = false;
+            if (!_detached) _table.ReloadData();
+        });
+    }
+
+    private void QueueStatusSync()
+    {
+        if (_statusSyncQueued) return;
+        _statusSyncQueued = true;
+        NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
+        {
+            _statusSyncQueued = false;
+            if (!_detached) SyncStatusLabel();
+        });
+    }
 
     private RemoteFileItemViewModel? SelectedEntry =>
         _table.SelectedRow >= 0 && _table.SelectedRow < _vm.Entries.Count
@@ -142,9 +230,8 @@ public sealed class FileTransferPaneView : NSView
         foreach (var e in _vm.Entries) e.IsSelected = ReferenceEquals(e, current);
     }
 
-    private void SyncUi()
+    private void SyncStatusLabel()
     {
-        _pathField.StringValue = _vm.CurrentPath ?? "/";
         var channelPrefix = string.IsNullOrWhiteSpace(_vm.ChannelText) ? string.Empty : $"[{_vm.ChannelText}] ";
         if (_vm.HasConnectionProblem)
         {
@@ -166,7 +253,6 @@ public sealed class FileTransferPaneView : NSView
         {
             _statusLabel.StringValue = $"{channelPrefix}共 {_vm.Entries.Count} 项";
         }
-        _table.ReloadData();
     }
 
     private sealed class EntrySource(FileTransferViewModel vm) : NSTableViewDataSource, INSTableViewDelegate
@@ -176,24 +262,44 @@ public sealed class FileTransferPaneView : NSView
         [Export("tableView:viewForTableColumn:row:")]
         public NSView GetViewForItem(NSTableView tableView, NSTableColumn? tableColumn, nint row)
         {
-            var item = vm.Entries[(int)row];
-            var text = tableColumn?.Identifier switch
+            var colId = tableColumn?.Identifier ?? "cell";
+            var text = string.Empty;
+            var idx = (int)row;
+            if (idx >= 0 && idx < vm.Entries.Count)
             {
-                "name" => (item.IsDirectory ? "📁 " : "📄 ") + item.Name,
-                "size" => item.SizeText,
-                "modified" => item.ModifiedText,
-                _ => string.Empty,
-            };
+                var item = vm.Entries[idx];
+                text = colId switch
+                {
+                    "name" => (item.IsDirectory ? "📁 " : "📄 ") + item.Name,
+                    "size" => item.SizeText,
+                    "modified" => item.ModifiedText,
+                    _ => string.Empty,
+                };
+            }
 
-            var cell = new NSTableCellView();
-            var tf = new NSTextField(new CGRect(6, 6, (tableColumn?.Width ?? 120) - 12, 20))
+            if (tableView.MakeView(colId, this) is NSTableCellView reused && reused.TextField is { } reusedTf)
+            {
+                reusedTf.StringValue = text;
+                return reused;
+            }
+
+            var cell = new NSTableCellView { Identifier = colId };
+            var tf = new NSTextField
             {
                 StringValue = text,
                 Bordered = false, Editable = false, DrawsBackground = false,
                 LineBreakMode = NSLineBreakMode.TruncatingTail,
                 Font = NSFont.SystemFontOfSize(12.5f),
+                TranslatesAutoresizingMaskIntoConstraints = false,
             };
+            cell.TextField = tf;
             cell.AddSubview(tf);
+            NSLayoutConstraint.ActivateConstraints(new[]
+            {
+                tf.LeadingAnchor.ConstraintEqualTo(cell.LeadingAnchor, 6),
+                tf.TrailingAnchor.ConstraintEqualTo(cell.TrailingAnchor, -6),
+                tf.CenterYAnchor.ConstraintEqualTo(cell.CenterYAnchor),
+            });
             return cell;
         }
     }

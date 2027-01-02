@@ -33,10 +33,14 @@ internal sealed class RdpFrameBuffer : IFrameSource, IDisposable
     /// <c>(dirtyX,dirtyY,dirtyW,dirtyH)</c> 是本帧的变化矩形——只回写这一块，不全拷。
     /// 在 FreeRDP 线程上调用。
     /// </summary>
+    private const int MaxDimension = 16384;
+
     public void Ingest(nint src, int width, int height, int stride,
         int dirtyX, int dirtyY, int dirtyW, int dirtyH)
     {
-        if (src == nint.Zero || width <= 0 || height <= 0)
+        if (src == nint.Zero || width <= 0 || height <= 0
+            || width > MaxDimension || height > MaxDimension
+            || stride < (long)width * 4)
         {
             return;
         }
@@ -53,7 +57,7 @@ internal sealed class RdpFrameBuffer : IFrameSource, IDisposable
             {
                 _width = width;
                 _height = height;
-                _buffer = new byte[width * height * 4];
+                _buffer = new byte[(long)width * height * 4];
                 sizeChanged = true;
                 // 新缓冲全是 0，脏区必须覆盖整幅，否则边缘留黑。
                 dirtyX = 0;
@@ -62,30 +66,40 @@ internal sealed class RdpFrameBuffer : IFrameSource, IDisposable
                 dirtyH = height;
             }
 
-            // 夹到画面范围。
-            if (dirtyX < 0) { dirtyW += dirtyX; dirtyX = 0; }
-            if (dirtyY < 0) { dirtyH += dirtyY; dirtyY = 0; }
-            if (dirtyX + dirtyW > width) { dirtyW = width - dirtyX; }
-            if (dirtyY + dirtyH > height) { dirtyH = height - dirtyY; }
-            if (dirtyW <= 0 || dirtyH <= 0)
+            // 用 long 夹到画面范围，防止极端脏区坐标相加溢出。
+            long x0 = Math.Max(0, (long)dirtyX);
+            long y0 = Math.Max(0, (long)dirtyY);
+            long x1 = Math.Min(width, (long)dirtyX + dirtyW);
+            long y1 = Math.Min(height, (long)dirtyY + dirtyH);
+            if (x1 <= x0 || y1 <= y0)
             {
                 return;
             }
 
-            var rowBytes = width * 4;
-            var colOffset = dirtyX * 4;
-            var copyBytes = dirtyW * 4;
+            var rowBytes = (long)width * 4;
+            var colOffset = x0 * 4;
+            var copyBytes = (x1 - x0) * 4;
+            var rows = y1 - y0;
             unsafe
             {
                 var s = (byte*)src;
                 fixed (byte* d = _buffer)
                 {
-                    for (var y = dirtyY; y < dirtyY + dirtyH; y++)
+                    if (x0 == 0 && (x1 - x0) == width && stride == rowBytes)
                     {
-                        Buffer.MemoryCopy(
-                            s + (long)y * stride + colOffset,
-                            d + (long)y * rowBytes + colOffset,
-                            copyBytes, copyBytes);
+                        var totalBytes = rows * rowBytes;
+                        var offset = y0 * rowBytes;
+                        Buffer.MemoryCopy(s + offset, d + offset, totalBytes, totalBytes);
+                    }
+                    else
+                    {
+                        for (var y = y0; y < y1; y++)
+                        {
+                            Buffer.MemoryCopy(
+                                s + y * stride + colOffset,
+                                d + y * rowBytes + colOffset,
+                                copyBytes, copyBytes);
+                        }
                     }
                 }
             }
@@ -123,13 +137,21 @@ internal sealed class RdpFrameBuffer : IFrameSource, IDisposable
                 var d = (byte*)destination;
                 fixed (byte* s = _buffer)
                 {
-                    for (var y = 0; y < _height; y++)
+                    if (destinationStride == srcStride)
                     {
-                        Buffer.MemoryCopy(
-                            s + (long)y * srcStride,
-                            d + (long)y * destinationStride,
-                            destinationCapacityBytes - (long)y * destinationStride,
-                            srcStride);
+                        var totalBytes = (long)srcStride * _height;
+                        Buffer.MemoryCopy(s, d, destinationCapacityBytes, totalBytes);
+                    }
+                    else
+                    {
+                        for (var y = 0; y < _height; y++)
+                        {
+                            Buffer.MemoryCopy(
+                                s + (long)y * srcStride,
+                                d + (long)y * destinationStride,
+                                destinationCapacityBytes - (long)y * destinationStride,
+                                srcStride);
+                        }
                     }
                 }
             }

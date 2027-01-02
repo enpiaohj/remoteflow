@@ -80,9 +80,13 @@ public sealed class KeychainCredentialVault : ICredentialVault
         {
             lock (_gate)
             {
-                var map = LoadFileVaultLocked();
-                map[reference] = secret;
-                SaveFileVaultLocked(map);
+                var current = LoadFileVaultLocked();
+                var next = new Dictionary<string, string>(current, StringComparer.Ordinal)
+                {
+                    [reference] = secret
+                };
+                SaveFileVaultLocked(next);
+                _cache = next;
             }
             _logger.LogInformation("已保存凭据 Secret 至本地加密保险库，引用键 {Reference}", reference);
             return Task.FromResult(reference);
@@ -170,9 +174,21 @@ public sealed class KeychainCredentialVault : ICredentialVault
             bool removed;
             lock (_gate)
             {
-                var map = LoadFileVaultLocked();
-                removed = map.Remove(reference);
-                if (removed) SaveFileVaultLocked(map);
+                var current = LoadFileVaultLocked();
+                if (!current.ContainsKey(reference))
+                {
+                    removed = false;
+                }
+                else
+                {
+                    var next = new Dictionary<string, string>(current, StringComparer.Ordinal);
+                    removed = next.Remove(reference);
+                    if (removed)
+                    {
+                        SaveFileVaultLocked(next);
+                        _cache = next;
+                    }
+                }
             }
             if (removed)
             {
@@ -204,14 +220,14 @@ public sealed class KeychainCredentialVault : ICredentialVault
         {
             var raw = File.ReadAllBytes(_keyPath);
             if (raw.Length == 32) return raw;
+            if (File.Exists(_vaultPath))
+            {
+                throw new InvalidOperationException("本地保险库密钥文件长度异常，已中止覆写以保护既有凭据。");
+            }
         }
 
         var key = RandomNumberGenerator.GetBytes(32);
-        var tmp = _keyPath + ".tmp";
-        File.WriteAllBytes(tmp, key);
-        File.SetUnixFileMode(tmp, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-        File.Move(tmp, _keyPath, overwrite: true);
-        File.SetUnixFileMode(_keyPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        WritePrivateAtomic(_keyPath, key);
         return key;
     }
 
@@ -229,6 +245,7 @@ public sealed class KeychainCredentialVault : ICredentialVault
             var blob = File.ReadAllBytes(_vaultPath);
             if (blob.Length < 28)
             {
+                BackupCorruptVaultFileLocked();
                 _cache = new Dictionary<string, string>(StringComparer.Ordinal);
                 return _cache;
             }
@@ -253,9 +270,29 @@ public sealed class KeychainCredentialVault : ICredentialVault
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "读取本地加密保险库失败，将使用空缓存");
+            // 先备份损坏或暂无法解密的原文件，防止后续写入直接覆盖并永久抹除历史凭据。
+            BackupCorruptVaultFileLocked();
+            _logger.LogError(ex, "读取本地加密保险库失败，已备份原文件并回退为空缓存");
             _cache = new Dictionary<string, string>(StringComparer.Ordinal);
             return _cache;
+        }
+    }
+
+    private void BackupCorruptVaultFileLocked()
+    {
+        try
+        {
+            if (!File.Exists(_vaultPath)) return;
+            var backup = $"{_vaultPath}.corrupt.{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}";
+            File.Copy(_vaultPath, backup, overwrite: true);
+            if (!OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(backup, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            }
+        }
+        catch
+        {
+            // 备份尽力而为，不阻断恢复流程。
         }
     }
 
@@ -276,16 +313,39 @@ public sealed class KeychainCredentialVault : ICredentialVault
             Buffer.BlockCopy(nonce, 0, blob, 0, 12);
             Buffer.BlockCopy(tag, 0, blob, 12, 16);
             Buffer.BlockCopy(cipher, 0, blob, 28, cipher.Length);
-            var tmp = _vaultPath + ".tmp";
-            File.WriteAllBytes(tmp, blob);
-            File.SetUnixFileMode(tmp, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-            File.Move(tmp, _vaultPath, overwrite: true);
-            File.SetUnixFileMode(_vaultPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            WritePrivateAtomic(_vaultPath, blob);
         }
         finally
         {
             CryptographicOperations.ZeroMemory(key);
             CryptographicOperations.ZeroMemory(plain);
+        }
+    }
+
+    private static void WritePrivateAtomic(string destinationPath, byte[] bytes)
+    {
+        var tmp = destinationPath + ".tmp";
+        var options = new FileStreamOptions
+        {
+            Mode = FileMode.Create,
+            Access = FileAccess.Write,
+            Share = FileShare.None,
+        };
+        if (!OperatingSystem.IsWindows())
+        {
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        }
+
+        using (var fs = new FileStream(tmp, options))
+        {
+            fs.Write(bytes);
+            fs.Flush(flushToDisk: true);
+        }
+
+        File.Move(tmp, destinationPath, overwrite: true);
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(destinationPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         }
     }
 

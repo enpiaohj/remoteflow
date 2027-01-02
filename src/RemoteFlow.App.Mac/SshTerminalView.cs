@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Threading.Channels;
 using AppKit;
 using CoreGraphics;
@@ -33,16 +34,19 @@ public sealed class SshTerminalView : NSView
 
     public RemoteFlow.Core.Models.ConnectionProfile Profile => _session.Profile;
 
-    // 入向：协议线程写入、主线程按帧取走的合批缓冲。
+    // 入向：协议线程写入、主线程按需合批取走（空闲时零定时器唤醒，不阻碍 App Nap）。
     private readonly object _rxLock = new();
     private readonly List<byte> _rx = new();
-    private NSTimer? _rxTimer;
+    private int _rxFlushPending;
+    private NSTimer? _rxCoalesceTimer;
+    private long _lastFlushTicks;
 
     // 出向：主线程投递、后台单线程串行发送，保证顺序且不阻塞 UI。
     private readonly Channel<byte[]> _outbound =
         Channel.CreateUnbounded<byte[]>(new UnboundedChannelOptions { SingleReader = true });
 
     private bool _webReady;
+    private volatile bool _detached;
     private readonly bool _verify = Environment.GetEnvironmentVariable("RF_VERIFY") == "1";
 
     public SshTerminalView(SshSession session)
@@ -101,10 +105,6 @@ public sealed class SshTerminalView : NSView
 
         _ = PumpOutboundAsync();
 
-        // ~60fps 取帧：把突发的逐字符回显合并成一次 write，降低 JS 桥往返。
-        _rxTimer = NSTimer.CreateRepeatingTimer(TimeSpan.FromMilliseconds(16), _ => FlushInbound());
-        NSRunLoop.Main.AddTimer(_rxTimer, NSRunLoopMode.Common);
-
         var dir = TerminalAssetStore.EnsureAvailable();
         var html = Path.Combine(dir, "terminal.html");
         _web.LoadFileUrl(NSUrl.FromFilename(html), NSUrl.FromFilename(dir));
@@ -130,19 +130,29 @@ public sealed class SshTerminalView : NSView
         }
     }
 
-    /// <summary>由宿主在视图移出详情区时调用，解开会话回调与后台泵。</summary>
+    /// <summary>由宿主在视图移出详情区时调用，解开会话回调、WKUserContentController 强引用环与后台泵。</summary>
     public void Detach()
     {
+        if (_detached) return;
+        _detached = true;
         _session.DataReceived -= OnDataReceived;
         _session.StateChanged -= OnStateChanged;
         _outbound.Writer.TryComplete();
-        _rxTimer?.Invalidate();
-        _rxTimer = null;
+        _rxCoalesceTimer?.Invalidate();
+        _rxCoalesceTimer = null;
+        try
+        {
+            _web.Configuration.UserContentController.RemoveScriptMessageHandler("remoteflow");
+            _web.StopLoading();
+            _web.LoadHtmlString(string.Empty, null);
+        }
+        catch { }
     }
 
-    // ── 远端 → 终端（合批）────────────────────────────────────────
+    // ── 远端 → 终端（按需合批）────────────────────────────────────
     private void OnDataReceived(object? sender, byte[] data)
     {
+        if (_detached) return;
         lock (_rxLock)
         {
             // 上限保护：极端刷屏时丢最旧的，优先保证响应而非完整回放。
@@ -153,11 +163,45 @@ public sealed class SshTerminalView : NSView
 
             _rx.AddRange(data);
         }
+
+        if (Interlocked.CompareExchange(ref _rxFlushPending, 1, 0) == 0)
+        {
+            NSApplication.SharedApplication.BeginInvokeOnMainThread(ScheduleOrFlushInbound);
+        }
+    }
+
+    private void ScheduleOrFlushInbound()
+    {
+        if (_detached || !_webReady)
+        {
+            Volatile.Write(ref _rxFlushPending, 0);
+            return;
+        }
+
+        var elapsed = Environment.TickCount64 - _lastFlushTicks;
+        if (elapsed >= 16)
+        {
+            Volatile.Write(ref _rxFlushPending, 0);
+            FlushInbound();
+            return;
+        }
+
+        if (_rxCoalesceTimer is null)
+        {
+            var delayMs = Math.Max(1, 16 - elapsed);
+            _rxCoalesceTimer = NSTimer.CreateTimer(TimeSpan.FromMilliseconds(delayMs), _ =>
+            {
+                _rxCoalesceTimer = null;
+                Volatile.Write(ref _rxFlushPending, 0);
+                FlushInbound();
+            });
+            NSRunLoop.Main.AddTimer(_rxCoalesceTimer, NSRunLoopMode.Common);
+        }
     }
 
     private void FlushInbound()
     {
-        if (!_webReady)
+        if (_detached || !_webReady)
         {
             return;
         }
@@ -172,7 +216,13 @@ public sealed class SshTerminalView : NSView
 
             chunk = _rx.ToArray();
             _rx.Clear();
+            if (_rx.Capacity > 65_536)
+            {
+                _rx.Capacity = 16_384;
+            }
         }
+
+        _lastFlushTicks = Environment.TickCount64;
 
         if (_verify)
         {
@@ -192,8 +242,10 @@ public sealed class SshTerminalView : NSView
 
     private void OnStateChanged(object? sender, SessionStateChangedEventArgs e)
     {
+        if (_detached) return;
         NSApplication.SharedApplication.BeginInvokeOnMainThread(() =>
         {
+            if (_detached) return;
             if (e.NewState is ConnectionState.Failed or ConnectionState.Disconnected or ConnectionState.Closed)
             {
                 var what = e.NewState switch
@@ -215,7 +267,7 @@ public sealed class SshTerminalView : NSView
 
     private void Eval(string js)
     {
-        if (!_webReady)
+        if (_detached || !_webReady)
         {
             return;
         }
@@ -231,22 +283,36 @@ public sealed class SshTerminalView : NSView
         {
             while (await reader.WaitToReadAsync().ConfigureAwait(false))
             {
-                // 攒齐当前所有待发一次性 Write+Flush：逐字符 Write/Flush 既是无谓 churn，
-                // 也可能撞上 SSH.NET ShellStream 在 Write 与 Read 并发下的缓冲竞态。
-                using var ms = new MemoryStream();
-                while (reader.TryRead(out var chunk))
+                if (!reader.TryRead(out var first))
                 {
-                    ms.Write(chunk, 0, chunk.Length);
+                    continue;
                 }
 
-                if (ms.Length == 0)
+                byte[] payload;
+                if (!reader.TryRead(out var second))
+                {
+                    payload = first;
+                }
+                else
+                {
+                    using var ms = new MemoryStream(first.Length + second.Length);
+                    ms.Write(first, 0, first.Length);
+                    ms.Write(second, 0, second.Length);
+                    while (reader.TryRead(out var more))
+                    {
+                        ms.Write(more, 0, more.Length);
+                    }
+                    payload = ms.ToArray();
+                }
+
+                if (payload.Length == 0)
                 {
                     continue;
                 }
 
                 try
                 {
-                    _session.SendInput(ms.ToArray());
+                    _session.SendInput(payload);
                 }
                 catch
                 {
@@ -263,100 +329,80 @@ public sealed class SshTerminalView : NSView
     // ── 页面 → 宿主 ────────────────────────────────────────────
     private void HandleMessage(string body)
     {
-        var type = Extract(body, "\"type\":\"", "\"");
-        switch (type)
+        if (_detached || string.IsNullOrWhiteSpace(body))
         {
-            case "ready":
-                _webReady = true;
-                _web.Hidden = false;
-                _status.Hidden = true;
-                FocusWeb();
-                FlushInbound();
-                break;
+            return;
+        }
 
-            case "input":
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            var type = root.TryGetProperty("type", out var tp) ? tp.GetString() : null;
+            switch (type)
             {
-                var b64 = Extract(body, "\"data\":\"", "\"");
-                if (b64.Length > 0)
+                case "ready":
+                    _webReady = true;
+                    _web.Hidden = false;
+                    _status.Hidden = true;
+                    FocusWeb();
+                    FlushInbound();
+                    break;
+
+                case "input":
                 {
-                    try
+                    var b64 = root.TryGetProperty("data", out var dp) ? dp.GetString() : null;
+                    if (!string.IsNullOrEmpty(b64))
                     {
-                        var bytes = Convert.FromBase64String(b64);
-                        if (_verify)
+                        try
                         {
-                            var seq = Extract(body, "\"seq\":", ",");
-                            Console.WriteLine(
-                                $"[RF][in] seq={seq} {bytes.Length}B \"{System.Text.Encoding.UTF8.GetString(bytes).Replace("\n", "\\n").Replace("\r", "\\r")}\"");
+                            var bytes = Convert.FromBase64String(b64);
+                            if (_verify)
+                            {
+                                var seq = root.TryGetProperty("seq", out var sp) ? sp.ToString() : "";
+                                Console.WriteLine(
+                                    $"[RF][in] seq={seq} {bytes.Length}B \"{System.Text.Encoding.UTF8.GetString(bytes).Replace("\n", "\\n").Replace("\r", "\\r")}\"");
+                            }
+
+                            _outbound.Writer.TryWrite(bytes);
                         }
-
-                        _outbound.Writer.TryWrite(bytes);
+                        catch (FormatException)
+                        {
+                            // 非法负载丢弃。
+                        }
                     }
-                    catch (FormatException)
+                    break;
+                }
+
+                case "paste-intercepted":
+                {
+                    var text = root.TryGetProperty("text", out var txt) ? txt.GetString() : null;
+                    if (!string.IsNullOrEmpty(text))
                     {
-                        // 非法负载丢弃。
+                        _outbound.Writer.TryWrite(System.Text.Encoding.UTF8.GetBytes(text));
                     }
+                    break;
                 }
-                break;
-            }
 
-            case "paste-intercepted":
-            {
-                var text = Unescape(Extract(body, "\"text\":\"", "\"}"));
-                if (text.Length > 0)
+                case "resize":
                 {
-                    _outbound.Writer.TryWrite(System.Text.Encoding.UTF8.GetBytes(text));
+                    var cols = root.TryGetProperty("cols", out var cp) && cp.TryGetInt32(out var cv) ? cv : 0;
+                    var rows = root.TryGetProperty("rows", out var rp) && rp.TryGetInt32(out var rv) ? rv : 0;
+                    var w = root.TryGetProperty("width", out var wp) && wp.TryGetInt32(out var wv) ? wv : 0;
+                    var h = root.TryGetProperty("height", out var hp) && hp.TryGetInt32(out var hv) ? hv : 0;
+                    if (cols > 0 && rows > 0)
+                    {
+                        _session.Resize(cols, rows, w, h);
+                    }
+                    break;
                 }
-                break;
-            }
-
-            case "resize":
-            {
-                var cols = ExtractInt(body, "\"cols\":");
-                var rows = ExtractInt(body, "\"rows\":");
-                var w = ExtractInt(body, "\"width\":");
-                var h = ExtractInt(body, "\"height\":");
-                if (cols > 0 && rows > 0)
-                {
-                    _session.Resize(cols, rows, w, h);
-                }
-                break;
             }
         }
-    }
-
-    private static string Extract(string source, string after, string until)
-    {
-        var start = source.IndexOf(after, StringComparison.Ordinal);
-        if (start < 0)
+        catch (JsonException)
         {
-            return string.Empty;
+            // 非法 JSON 负载安全忽略。
         }
-
-        start += after.Length;
-        var end = source.IndexOf(until, start, StringComparison.Ordinal);
-        return end < 0 ? source[start..] : source[start..end];
     }
-
-    private static int ExtractInt(string source, string after)
-    {
-        var start = source.IndexOf(after, StringComparison.Ordinal);
-        if (start < 0)
-        {
-            return 0;
-        }
-
-        start += after.Length;
-        var end = start;
-        while (end < source.Length && (char.IsDigit(source[end]) || source[end] == '-'))
-        {
-            end++;
-        }
-
-        return int.TryParse(source[start..end], out var v) ? v : 0;
-    }
-
-    private static string Unescape(string s) =>
-        s.Replace("\\n", "\n").Replace("\\r", "\r").Replace("\\t", "\t").Replace("\\\"", "\"").Replace("\\\\", "\\");
 
     private sealed class Bridge : NSObject, IWKScriptMessageHandler
     {

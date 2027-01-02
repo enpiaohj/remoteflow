@@ -126,20 +126,27 @@ func captureStaticRgbScreenshot(filter: SCContentFilter, width: Int, height: Int
     cfg.colorSpaceName = CGColorSpace.sRGB
     cfg.showsCursor = false
     let sema = DispatchSemaphore(value: 0)
+    let capLock = NSLock()
     var captured: CGImage?
     var capErr: Error?
     SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg) { img, err in
+        capLock.lock()
         captured = img
         capErr = err
+        capLock.unlock()
         sema.signal()
     }
     let waitRes = sema.wait(timeout: .now() + .milliseconds(500))
-    if captured == nil {
-        let reason = waitRes == .timedOut ? "timeout(500ms)" : (capErr?.localizedDescription ?? "nil")
+    capLock.lock()
+    let imgResult = captured
+    let errResult = capErr
+    capLock.unlock()
+    if imgResult == nil {
+        let reason = waitRes == .timedOut ? "timeout(500ms)" : (errResult?.localizedDescription ?? "nil")
         fputs("[MacPatch] captureStaticRgbScreenshot failed (\(width)x\(height)): \(reason)\n", stderr)
         fflush(stderr)
     }
-    return captured
+    return imgResult
 }
 
 final class MacLosslessPatchEncoder {
@@ -1356,8 +1363,9 @@ enum MacUpnpNatPmpMapper {
         proc.standardOutput = pipe
         proc.standardError = FileHandle.nullDevice
         guard (try? proc.run()) != nil else { return nil }
-        proc.waitUntilExit()
+        // 必须先读空管道再 waitUntilExit，防止 utun/VPN 路由表超过 64 KB 管道缓冲导致永久死锁。
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
         guard let text = String(data: data, encoding: .utf8) else { return nil }
         for line in text.split(separator: "\n") {
             let cols = line.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
@@ -1382,8 +1390,8 @@ enum MacUpnpNatPmpMapper {
         proc.standardOutput = pipe
         proc.standardError = FileHandle.nullDevice
         if (try? proc.run()) != nil {
-            proc.waitUntilExit()
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
             if let text = String(data: data, encoding: .utf8) {
                 for line in text.split(separator: "\n") {
                     let t = line.trimmingCharacters(in: .whitespaces)
@@ -2057,6 +2065,15 @@ enum MacP2pHolePuncher {
         var relayRecvCount = 0
         var done = false
         let sema = DispatchSemaphore(value: 0)
+        let workerGroup = DispatchGroup()
+
+        func spawnPunchThread(_ body: @escaping () -> Void) {
+            workerGroup.enter()
+            Thread.detachNewThread {
+                defer { workerGroup.leave() }
+                body()
+            }
+        }
 
         func makeProbe(_ type: MacP2pPacketType, probeId: UInt32, ticks: Int64) -> Data {
             var d = Data(capacity: 13)
@@ -2078,7 +2095,8 @@ enum MacP2pHolePuncher {
             let plain = makeProbe(.punchProbe, probeId: pid, ticks: Int64(bitPattern: now))
             guard let enc = cipher.encrypt(plain) else { return }
             let wire = (viaRelay && relayToken != nil) ? MacP2pPacketCipher.wrapRelay(sessionId: cipher.sessionId, relayToken: relayToken!, encrypted: enc) : enc
-            MacUdpSocketHelper.send(fd, data: wire, to: ep, ipv4Only: primaryIpv4Only)
+            let fdIpv4Only: Bool? = (fd == primaryFd) ? primaryIpv4Only : nil
+            MacUdpSocketHelper.send(fd, data: wire, to: ep, ipv4Only: fdIpv4Only)
         }
 
         func handleIncoming(fd: Int32, from: MacUdpEndpoint, raw: Data) {
@@ -2104,7 +2122,8 @@ enum MacP2pHolePuncher {
                 let ack = makeProbe(.punchAck, probeId: pid, ticks: sentTicks)
                 if let enc = cipher.encrypt(ack) {
                     let wire = (viaRelay && relayToken != nil) ? MacP2pPacketCipher.wrapRelay(sessionId: cipher.sessionId, relayToken: relayToken!, encrypted: enc) : enc
-                    MacUdpSocketHelper.send(fd, data: wire, to: from, ipv4Only: primaryIpv4Only)
+                    let fdIpv4Only: Bool? = (fd == primaryFd) ? primaryIpv4Only : nil
+                    MacUdpSocketHelper.send(fd, data: wire, to: from, ipv4Only: fdIpv4Only)
                 }
                 sendProbe(fd: fd, ep: from, viaRelay: viaRelay)
             } else if ptype == MacP2pPacketType.punchAck.rawValue {
@@ -2132,8 +2151,8 @@ enum MacP2pHolePuncher {
         }
 
         func startPrimaryRecvLoop(fd: Int32) {
-            Thread.detachNewThread {
-                var tv = timeval(tv_sec: 0, tv_usec: 100_000)
+            spawnPunchThread {
+                var tv = timeval(tv_sec: 0, tv_usec: 20_000)
                 setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
                 var buf = [UInt8](repeating: 0, count: 2048)
                 while DispatchTime.now().uptimeNanoseconds < deadlineNs {
@@ -2158,7 +2177,7 @@ enum MacP2pHolePuncher {
         // 批量 POSIX poll() 监听生日悖论临时套接字（每批 64 个仅占 1 条线程，彻底杜绝 macOS GCD 64 线程上限导致的死锁与中继饥饿）。
         func startBatchedRecvLoop(fds: [Int32]) {
             guard !fds.isEmpty else { return }
-            Thread.detachNewThread {
+            spawnPunchThread {
                 var pfds = fds.map { pollfd(fd: $0, events: Int16(POLLIN), revents: 0) }
                 var buf = [UInt8](repeating: 0, count: 2048)
                 while DispatchTime.now().uptimeNanoseconds < deadlineNs {
@@ -2167,7 +2186,7 @@ enum MacP2pHolePuncher {
                     lock.unlock()
                     if isDone { break }
                     for i in 0..<pfds.count { pfds[i].revents = 0 }
-                    let ready = Darwin.poll(&pfds, nfds_t(pfds.count), 25)
+                    let ready = Darwin.poll(&pfds, nfds_t(pfds.count), 15)
                     if ready <= 0 { continue }
                     for i in 0..<pfds.count {
                         if (pfds[i].revents & Int16(POLLIN)) == 0 { continue }
@@ -2189,7 +2208,7 @@ enum MacP2pHolePuncher {
         startPrimaryRecvLoop(fd: primaryFd)
 
         // Send loop (direct + two-wave paced birthday paradox + relay fallback, aligned 1:1 with C# P2pHolePuncher)
-        Thread.detachNewThread {
+        spawnPunchThread {
             var birthdayWave1Started = false
             var birthdayWave2Started = false
             var relayStarted = false
@@ -2279,7 +2298,7 @@ enum MacP2pHolePuncher {
                         let phase1Snap = phase1Socks
                         startBatchedRecvLoop(fds: phase1Snap)
 
-                        Thread.detachNewThread {
+                        spawnPunchThread {
                             var seqTargets: [Int] = []
                             seqTargets.reserveCapacity(phase1Snap.count)
                             for k in 1...max(1, phase1Snap.count) {
@@ -2363,7 +2382,7 @@ enum MacP2pHolePuncher {
                             startBatchedRecvLoop(fds: Array(createdSnap[offset..<end]))
                             offset = end
                         }
-                        Thread.detachNewThread {
+                        spawnPunchThread {
                             for delayMs in [0, 1500] {
                                 if delayMs > 0 {
                                     let targetNs = startNs + UInt64((240 + delayMs) * 1_000_000)
@@ -2397,7 +2416,7 @@ enum MacP2pHolePuncher {
                         }
                         let wave1Snap = wave1
                         let hotPorts = Array(wave1Snap.prefix(384))
-                        Thread.detachNewThread {
+                        spawnPunchThread {
                             sprayPaced(ip: srflxEp.ip, ports: wave1Snap, allowResend: false)
                             let retryAtNs = startNs + 650_000_000
                             while !isStopped() && DispatchTime.now().uptimeNanoseconds < retryAtNs {
@@ -2419,7 +2438,7 @@ enum MacP2pHolePuncher {
                     wave2.reserveCapacity(wave2Count)
                     for _ in 0..<wave2Count { wave2.append(Int.random(in: 1025...65534)) }
                     let wave2Snap = wave2
-                    Thread.detachNewThread {
+                    spawnPunchThread {
                         sprayPaced(ip: srflxEp.ip, ports: wave2Snap, allowResend: false)
                     }
                 }
@@ -2438,8 +2457,14 @@ enum MacP2pHolePuncher {
         lock.lock()
         done = true
         let result = winner
-        let extrasToClose = extraFds
         let rRecv = relayRecvCount
+        lock.unlock()
+
+        // 等待所有打洞收发线程退出后再关闭落选 FD 并移交胜出 FD，杜绝 FD 复用冲突与偷读首个 Mux 握手包。
+        _ = workerGroup.wait(timeout: .now() + .milliseconds(300))
+
+        lock.lock()
+        let extrasToClose = extraFds
         lock.unlock()
 
         let winFd = result?.fd ?? -1
@@ -2633,6 +2658,19 @@ final class MacP2pMuxStream {
         var deadInFlight = 0
         windowCond.lock()
         if unacked.isEmpty {
+            windowCond.unlock()
+            return true
+        }
+        // 快速扫描：若没有任何在途包达到 RTO，直接跳过 keys.sorted 分配，降低 15ms 定时器热路径开销。
+        var hasExpired = false
+        for (_, entry) in unacked {
+            let rtoNs = UInt64(min(1500, 45 * (1 << min(entry.retries, 5)))) * 1_000_000
+            if nowNs >= entry.sentNs && (nowNs - entry.sentNs) >= rtoNs {
+                hasExpired = true
+                break
+            }
+        }
+        if !hasExpired {
             windowCond.unlock()
             return true
         }
@@ -3016,8 +3054,12 @@ final class MacHostFileReceiver {
             return (false, "无法在桌面创建临时文件")
         }
         lock.lock()
-        active[id] = Pending(finalPath: target.path, tempPath: tempPath, handle: fh)
+        let prev = active.updateValue(Pending(finalPath: target.path, tempPath: tempPath, handle: fh), forKey: id)
         lock.unlock()
+        if let prev = prev {
+            try? prev.handle.close()
+            try? FileManager.default.removeItem(atPath: prev.tempPath)
+        }
         return (true, "")
     }
 
@@ -3030,10 +3072,16 @@ final class MacHostFileReceiver {
             cancel(id: id)
             return false
         }
-        p.handle.write(chunk)
-        p.written += Int64(chunk.count)
-        lock.unlock()
-        return true
+        do {
+            try p.handle.write(contentsOf: chunk)
+            p.written += Int64(chunk.count)
+            lock.unlock()
+            return true
+        } catch {
+            lock.unlock()
+            cancel(id: id)
+            return false
+        }
     }
 
     func finish(id: String) -> (Bool, String, String) {
@@ -3519,23 +3567,30 @@ final class MacClipboardFileSendCoordinator {
                         return
                     }
                     var eof = false
+                    var readFailed = false
                     autoreleasepool {
-                        let chunk = fh.readData(ofLength: 64 * 1024)
-                        if chunk.isEmpty {
+                        do {
+                            guard let chunk = try fh.read(upToCount: 64 * 1024), !chunk.isEmpty else {
+                                eof = true
+                                return
+                            }
+                            txBytes += Int64(chunk.count)
+                            if let rawSend = sendRawChunk {
+                                rawSend(fileId, chunk)
+                            } else {
+                                sendJson([
+                                    "t": "clip_file_chunk",
+                                    "id": fileId,
+                                    "d": chunk.base64EncodedString(),
+                                ])
+                            }
+                        } catch {
+                            macP2pLog("clip_file tx read failed: \(item.name) err=\(error.localizedDescription)")
+                            readFailed = true
                             eof = true
-                            return
-                        }
-                        txBytes += Int64(chunk.count)
-                        if let rawSend = sendRawChunk {
-                            rawSend(fileId, chunk)
-                        } else {
-                            sendJson([
-                                "t": "clip_file_chunk",
-                                "id": fileId,
-                                "d": chunk.base64EncodedString(),
-                            ])
                         }
                     }
+                    if readFailed { return }
                     if eof { break }
                 }
                 if !self.isActive(myGen) { return }
@@ -3651,6 +3706,10 @@ final class MacClipboardFileBatchReceiver {
               let fh = FileHandle(forWritingAtPath: tempPath) else { return false }
         b.total += expectedSize
         batches[batchId] = b
+        if let old = active.removeValue(forKey: fileId) {
+            try? old.fh.close()
+            try? fm.removeItem(atPath: old.tempPath)
+        }
         active[fileId] = (batchId: batchId, tempPath: tempPath, finalPath: finalPath, fh: fh, expectedSize: expectedSize, written: 0)
         return true
     }
@@ -3673,7 +3732,14 @@ final class MacClipboardFileBatchReceiver {
             active.removeValue(forKey: fileId)
             return
         }
-        entry.fh.write(data)
+        do {
+            try entry.fh.write(contentsOf: data)
+        } catch {
+            try? entry.fh.close()
+            try? FileManager.default.removeItem(atPath: entry.tempPath)
+            active.removeValue(forKey: fileId)
+            return
+        }
         entry.written += Int64(data.count)
         active[fileId] = entry
         if var b = batches[entry.batchId] {
@@ -4420,9 +4486,13 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
                 }
                 statLock.unlock()
                 if clearRightClickPatch {
-                    // 严格走有序可靠控制流（绝不走 UDP 快通道抢跑），避免在途瓦片被高 seq 误杀导致 prevHashes 与客户端缓存永久脱钩！
+                    // 严格走有序可靠控制流，且必须异步切到 queue 发送（严禁在 mux.ioQueue 上同步调用 ctlStream.send，
+                    // 否则窗口满时 windowCond.wait 会阻断 ACK 接收线程形成永久自锁）。
                     let seq = patchEncoder.nextSeq()
-                    sendCtlJson(["t": "patch_clear", "seq": seq, "wipe": clearWipe])
+                    let wipeFlag = clearWipe
+                    queue.async { [weak self] in
+                        self?.sendCtlJson(["t": "patch_clear", "seq": seq, "wipe": wipeFlag])
+                    }
                 }
                 moveLock.lock(); pendingMoveNorm = nil; moveLock.unlock()
                 inputQueue.async { [weak self] in self?.handleMouse(msg) }
@@ -4515,7 +4585,9 @@ final class P2pMacStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
                 self?.kickWorkItem?.cancel()
                 self?.kickWorkItem = nil
             }
+            self.statLock.lock()
             self.latestPixelBuffer = nil
+            self.statLock.unlock()
             self.activeFilter = nil
             self.nackLock.lock()
             self.nackRing.removeAll(keepingCapacity: false)
@@ -7140,11 +7212,14 @@ final class MacP2pFileStreamHandler {
             var tailHex = ""
             if len > 0 {
                 let win = min(Int64(4096), len)
-                try? fh.seek(toOffset: UInt64(len - win))
-                let tailData = fh.readData(ofLength: Int(win))
-                if !tailData.isEmpty {
-                    let digest = SHA256.hash(data: tailData)
-                    tailHex = digest.map { String(format: "%02X", $0) }.joined()
+                do {
+                    try fh.seek(toOffset: UInt64(len - win))
+                    if let tailData = try fh.read(upToCount: Int(win)), !tailData.isEmpty {
+                        let digest = SHA256.hash(data: tailData)
+                        tailHex = digest.map { String(format: "%02X", $0) }.joined()
+                    }
+                } catch {
+                    tailHex = ""
                 }
             }
             sendJson(["id": id, "ok": true, "length": len, "tailSha256": tailHex])
@@ -7163,17 +7238,33 @@ final class MacP2pFileStreamHandler {
             DispatchQueue.global(qos: .utility).async { [weak self] in
                 defer { try? fh.close() }
                 if offset > 0 {
-                    try? fh.seek(toOffset: UInt64(offset))
+                    do {
+                        try fh.seek(toOffset: UInt64(offset))
+                    } catch {
+                        self?.sendEof(ok: false, error: "文件定位失败：\(error.localizedDescription)")
+                        self?.stream.closeGracefully()
+                        return
+                    }
                 }
                 while let self = self, !self.closed {
                     var eof = false
+                    var readErr: String? = nil
                     autoreleasepool {
-                        let chunk = fh.readData(ofLength: Self.chunkBytes)
-                        if chunk.isEmpty {
+                        do {
+                            guard let chunk = try fh.read(upToCount: Self.chunkBytes), !chunk.isEmpty else {
+                                eof = true
+                                return
+                            }
+                            self.sendFrame(type: Self.frameRawChunk, payload: chunk)
+                        } catch {
+                            readErr = error.localizedDescription
                             eof = true
-                            return
                         }
-                        self.sendFrame(type: Self.frameRawChunk, payload: chunk)
+                    }
+                    if let err = readErr {
+                        self.sendEof(ok: false, error: "读取文件失败：\(err)")
+                        self.stream.closeGracefully()
+                        return
                     }
                     if eof { break }
                 }
@@ -7182,6 +7273,10 @@ final class MacP2pFileStreamHandler {
             }
 
         case "upload":
+            if let oldHandle = uploadHandle {
+                try? oldHandle.close()
+                uploadHandle = nil
+            }
             let reqOffset = max(Int64(0), (obj["offset"] as? NSNumber)?.int64Value ?? 0)
             let parent = (path as NSString).deletingLastPathComponent
             if !parent.isEmpty && !fm.fileExists(atPath: parent) {
@@ -7284,9 +7379,10 @@ final class MacVirtualMicSink {
                 globalLock.unlock()
             }
 
-            let tmpPkg = "/tmp/rf-BlackHole2ch-0.7.1-\(getuid()).pkg"
-            try? FileManager.default.removeItem(atPath: tmpPkg)
-            defer { try? FileManager.default.removeItem(atPath: tmpPkg) }
+            let privateTmpDir = (NSTemporaryDirectory() as NSString).appendingPathComponent("RemoteFlowInstall-\(UUID().uuidString)")
+            try? FileManager.default.createDirectory(atPath: privateTmpDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let tmpPkg = (privateTmpDir as NSString).appendingPathComponent("BlackHole2ch-0.7.1.pkg")
+            defer { try? FileManager.default.removeItem(atPath: privateTmpDir) }
 
             let alreadyOnDisk = FileManager.default.fileExists(atPath: "/Library/Audio/Plug-Ins/HAL/BlackHole2ch.driver")
             let shellCmd: String
@@ -7299,8 +7395,10 @@ final class MacVirtualMicSink {
                 curlProc.arguments = ["-fsSL", "--connect-timeout", "15", "--max-time", "60", blackHolePkgUrl, "-o", tmpPkg]
                 let curlErrPipe = Pipe()
                 curlProc.standardError = curlErrPipe
+                let curlErrData: Data
                 do {
                     try curlProc.run()
+                    curlErrData = curlErrPipe.fileHandleForReading.readDataToEndOfFile()
                     curlProc.waitUntilExit()
                 } catch {
                     completion(false, "", "无法启动驱动程序下载：\(error.localizedDescription)")
@@ -7309,7 +7407,7 @@ final class MacVirtualMicSink {
                 guard curlProc.terminationStatus == 0,
                       let pkgData = try? Data(contentsOf: URL(fileURLWithPath: tmpPkg)),
                       !pkgData.isEmpty else {
-                    let errTxt = String(data: curlErrPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let errTxt = String(data: curlErrData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     completion(false, "", "无法下载虚拟音频驱动程序（\(errTxt.isEmpty ? "请检查网络连接" : errTxt)）。")
                     return
                 }
@@ -7334,8 +7432,10 @@ final class MacVirtualMicSink {
             osaProc.arguments = ["-e", appleScript]
             let osaErrPipe = Pipe()
             osaProc.standardError = osaErrPipe
+            let osaErrData: Data
             do {
                 try osaProc.run()
+                osaErrData = osaErrPipe.fileHandleForReading.readDataToEndOfFile()
                 osaProc.waitUntilExit()
             } catch {
                 completion(false, "", "无法请求系统管理员身份验证：\(error.localizedDescription)")
@@ -7343,7 +7443,7 @@ final class MacVirtualMicSink {
             }
 
             if osaProc.terminationStatus != 0 {
-                let errTxt = String(data: osaErrPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let errTxt = String(data: osaErrData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 if errTxt.contains("-128") || errTxt.localizedCaseInsensitiveContains("canceled") || errTxt.contains("已取消") {
                     completion(false, "", "已取消安装虚拟音频驱动程序。")
                 } else {
@@ -7599,13 +7699,16 @@ final class MacVirtualMicSink {
         let abl = UnsafeMutableAudioBufferListPointer(ioData)
         guard !abl.isEmpty, frameCount > 0 else { return }
 
-        ringLock.lock()
+        // 实时 CoreAudio 渲染回调严禁阻塞等待锁：使用 try()，偶发争用直接填静音，避免优先级反转爆音。
+        let locked = ringLock.try()
         if abl.count == 1, let mData = abl[0].mData {
             let ch = max(1, activeOutputChannels)
+            let maxFrames = Int(abl[0].mDataByteSize) / (ch * MemoryLayout<Float>.size)
+            let safeFrames = min(frameCount, maxFrames)
             let outPtr = mData.assumingMemoryBound(to: Float.self)
-            for i in 0..<frameCount {
+            for i in 0..<safeFrames {
                 let sample: Float
-                if ringCount > 0 {
+                if locked && ringCount > 0 {
                     sample = ringBuffer[ringHead]
                     ringHead = (ringHead + 1) % Self.ringCapacity
                     ringCount -= 1
@@ -7621,7 +7724,7 @@ final class MacVirtualMicSink {
             // 防御性兼容非交错布局
             for i in 0..<frameCount {
                 let sample: Float
-                if ringCount > 0 {
+                if locked && ringCount > 0 {
                     sample = ringBuffer[ringHead]
                     ringHead = (ringHead + 1) % Self.ringCapacity
                     ringCount -= 1
@@ -7629,13 +7732,13 @@ final class MacVirtualMicSink {
                     sample = 0.0
                 }
                 for buf in abl {
-                    if let mData = buf.mData {
+                    if let mData = buf.mData, i < Int(buf.mDataByteSize) / MemoryLayout<Float>.size {
                         mData.assumingMemoryBound(to: Float.self)[i] = sample
                     }
                 }
             }
         }
-        ringLock.unlock()
+        if locked { ringLock.unlock() }
     }
 
     private static let renderCallback: AURenderCallback = { (inRefCon, _, _, _, inNumberFrames, ioData) -> OSStatus in
