@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+<defs>
+  <linearGradient id="Id-Indigo" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#7E95FF" />
+    <stop offset="1" stop-color="#3352CE" />
+  </linearGradient>
+</defs>
+  <path d="M0,0 H64 V64 H0 Z" fill="#000000" fill-opacity="0.000" fill-rule="nonzero" />
+  <path d="M20,8 H48 C56,8 61,13 61,21 V49 C61,57 56,62 48,62 H20 C12,62 7,57 7,49 V21 C7,13 12,8 20,8 Z" fill="#0B1A4A" fill-opacity="0.200" fill-rule="nonzero" />
+  <path d="M16,4 H44 C52,4 57,9 57,17 V45 C57,53 52,58 44,58 H16 C8,58 3,53 3,45 V17 C3,9 8,4 16,4 Z" fill="url(#Id-Indigo)" fill-rule="nonzero" />
+  <path d="M16,8 H44 C49,8 53,11 53,17 V22 C38,17 22,19 7,28 V17 C7,11 11,8 16,8 Z" fill="#FFFFFF" fill-opacity="0.220" fill-rule="nonzero" />
+  <path d="M14,41 C16,13 41,12 44,36" fill="none" stroke="#FFFFFF" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" fill-rule="nonzero" />
+  <path d="M35,31 L44,40 L52,30" fill="none" stroke="#FFFFFF" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" fill-rule="nonzero" />
+  <path d="M7,43 A7,7 0 1 0 21,43 A7,7 0 1 0 7,43 Z" fill="#FFFFFF" fill-rule="nonzero" />
+  <path d="M24,45 A5.5,5.5 0 1 0 35,45 A5.5,5.5 0 1 0 24,45 Z" fill="#FFFFFF" fill-opacity="0.784" fill-rule="nonzero" />
+</svg>

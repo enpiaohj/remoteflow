@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+<defs>
+  <linearGradient id="DeviceIcon-Blue" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#46C7FF" />
+    <stop offset="0.52" stop-color="#1685E8" />
+    <stop offset="1" stop-color="#2453D5" />
+  </linearGradient>
+  <linearGradient id="DeviceIcon-BlueDark" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#4779B8" />
+    <stop offset="1" stop-color="#234B80" />
+  </linearGradient>
+</defs>
+  <rect x="5" y="11" width="56" height="48" rx="9" ry="9" fill="#001A5A" fill-opacity="0.149" />
+  <rect x="3" y="8" width="56" height="48" rx="9" ry="9" fill="url(#DeviceIcon-BlueDark)" />
+  <path d="M12,8 H50 A9,9 0 0 1 59,17 V23 H3 V17 A9,9 0 0 1 12,8 Z" fill="url(#DeviceIcon-Blue)" fill-rule="nonzero" />
+  <path d="M12,9.5 H50 A7.5,7.5 0 0 1 57,15 H5 A7.5,7.5 0 0 1 12,9.5 Z" fill="#FFFFFF" fill-opacity="0.400" fill-rule="nonzero" />
+  <ellipse cx="11" cy="15.5" rx="2.2" ry="2.2" fill="#FFFFFF" fill-opacity="0.902" />
+  <ellipse cx="18" cy="15.5" rx="2.2" ry="2.2" fill="#FFFFFF" fill-opacity="0.702" />
+  <ellipse cx="25" cy="15.5" rx="2.2" ry="2.2" fill="#FFFFFF" fill-opacity="0.502" />
+  <path d="M3,23 H59 V33 C40,29 20,31 3,39 Z" fill="#FFFFFF" fill-opacity="0.071" fill-rule="nonzero" />
+  <path d="M14,32 L24,39 L14,46" fill="none" stroke="#FFFFFF" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round" fill-rule="nonzero" />
+  <path d="M30,47 H46" fill="none" stroke="#FFFFFF" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round" fill-rule="nonzero" />
+</svg>
