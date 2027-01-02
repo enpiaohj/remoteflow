@@ -1,0 +1,884 @@
+<UserControl x:Class="RemoteFlow.App.Views.Sessions.DualPaneFileTransferView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:views="clr-namespace:RemoteFlow.App.Views"
+             xmlns:conv="clr-namespace:RemoteFlow.App.Converters"
+             xmlns:vm="clr-namespace:RemoteFlow.Presentation.ViewModels;assembly=RemoteFlow.Presentation"
+             xmlns:core="clr-namespace:RemoteFlow.Core.FileTransfer;assembly=RemoteFlow.Core"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             mc:Ignorable="d"
+             d:DataContext="{d:DesignInstance Type=vm:FileTransferTabViewModel}"
+             TextElement.Foreground="{DynamicResource Text.Primary}"
+             FontFamily="{StaticResource UiFont}"
+             Background="{DynamicResource Bg.Base}">
+
+    <!--
+        独立「文件传输」工作区标签页：
+        左本机电脑 ↔ 右远端主机 双栏表格式文件管理器（100% Windows 原生外壳图标），
+        支持双栏互拖、系统资源管理器拖入上传、快捷目录直达、实时过滤与列头排序、
+        以及底部可折叠传输队列抽屉（总速率/进度汇总、取消/断点续传重试、一键打开所在文件夹）。
+    -->
+
+    <UserControl.Resources>
+        <conv:BoolToVisibilityConverter x:Key="BoolToVisibility" />
+        <conv:InverseBoolToVisibilityConverter x:Key="InverseBoolToVisibility" />
+        <conv:ResourceKeyToBrushConverter x:Key="KeyToBrush" />
+        <conv:RemoteFileShellIconConverter x:Key="ShellIcon" />
+
+        <Style x:Key="Dual.ToolBtn" TargetType="Button" BasedOn="{StaticResource Button.Icon}">
+            <Setter Property="Width" Value="28" />
+            <Setter Property="Height" Value="28" />
+            <Setter Property="MinWidth" Value="28" />
+            <Setter Property="MinHeight" Value="28" />
+            <Setter Property="FontSize" Value="13" />
+        </Style>
+
+        <Style x:Key="Dual.QuickChip" TargetType="Button" BasedOn="{StaticResource Button.Subtle}">
+            <Setter Property="Height" Value="26" />
+            <Setter Property="MinHeight" Value="26" />
+            <Setter Property="Padding" Value="8,0" />
+            <Setter Property="Margin" Value="0,0,4,0" />
+            <Setter Property="FontSize" Value="11.5" />
+        </Style>
+
+        <Style x:Key="Dual.ColHeader" TargetType="Button" BasedOn="{StaticResource Button.Subtle}">
+            <Setter Property="Height" Value="26" />
+            <Setter Property="MinHeight" Value="26" />
+            <Setter Property="Padding" Value="6,0" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Foreground" Value="{DynamicResource Text.Secondary}" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
+        </Style>
+
+        <!-- 本地列表行 -->
+        <Style x:Key="Dual.LocalRow" TargetType="ListBoxItem" BasedOn="{StaticResource List.Row}">
+            <Setter Property="MinHeight" Value="34" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="IsSelected" Value="{Binding IsSelected, Mode=TwoWay}" />
+            <EventSetter Event="MouseDoubleClick" Handler="OnLocalRowDoubleClick" />
+            <EventSetter Event="PreviewMouseRightButtonDown" Handler="OnLocalRowRightButtonDown" />
+            <EventSetter Event="PreviewMouseLeftButtonDown" Handler="OnLocalRowPreviewMouseDown" />
+            <EventSetter Event="PreviewMouseMove" Handler="OnLocalRowPreviewMouseMove" />
+        </Style>
+
+        <!-- 远端列表行 -->
+        <Style x:Key="Dual.RemoteRow" TargetType="ListBoxItem" BasedOn="{StaticResource List.Row}">
+            <Setter Property="MinHeight" Value="34" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="IsSelected" Value="{Binding IsSelected, Mode=TwoWay}" />
+            <EventSetter Event="MouseDoubleClick" Handler="OnRemoteRowDoubleClick" />
+            <EventSetter Event="PreviewMouseRightButtonDown" Handler="OnRemoteRowRightButtonDown" />
+            <EventSetter Event="PreviewMouseLeftButtonDown" Handler="OnRemoteRowPreviewMouseDown" />
+            <EventSetter Event="PreviewMouseMove" Handler="OnRemoteRowPreviewMouseMove" />
+        </Style>
+
+        <!-- 上传方式菜单 -->
+        <ContextMenu x:Key="UploadMenu" x:Shared="False">
+            <MenuItem Header="选择文件上传…" views:MenuItemAssist.IconKey="Ui.Document" Click="OnUploadFilesClick" />
+            <MenuItem Header="选择文件夹上传…" views:MenuItemAssist.IconKey="Ui.Folder" Click="OnUploadFolderClick" />
+        </ContextMenu>
+
+        <!-- 左侧本机右键菜单 -->
+        <ContextMenu x:Key="LocalRowMenu" x:Shared="False" Opened="OnLocalMenuOpened">
+            <MenuItem Tag="upload" Header="上传到远端当前目录" views:MenuItemAssist.IconKey="Ui.Upload" Click="OnLocalMenuClick" />
+            <Separator />
+            <MenuItem Tag="reveal" Header="在资源管理器中打开" views:MenuItemAssist.IconKey="Ui.FolderOpen" Click="OnLocalMenuClick" />
+            <MenuItem Tag="rename" Header="重命名" InputGestureText="F2" views:MenuItemAssist.IconKey="Ui.Edit" Click="OnLocalMenuClick" />
+            <MenuItem Tag="copypath" Header="复制本地路径" views:MenuItemAssist.IconKey="Ui.Copy" Click="OnLocalMenuClick" />
+            <Separator />
+            <MenuItem Tag="newfolder" Header="新建文件夹…" views:MenuItemAssist.IconKey="Ui.FolderAdd" Click="OnLocalMenuClick" />
+            <MenuItem Tag="refresh" Header="刷新" InputGestureText="F5" views:MenuItemAssist.IconKey="Ui.Refresh" Click="OnLocalMenuClick" />
+            <Separator />
+            <MenuItem Tag="delete" Header="删除" InputGestureText="Del" views:MenuItemAssist.IconKey="Ui.Delete" views:MenuItemAssist.IsDanger="True" Click="OnLocalMenuClick" />
+        </ContextMenu>
+
+        <!-- 右侧远端右键菜单 -->
+        <ContextMenu x:Key="RemoteRowMenu" x:Shared="False" Opened="OnRemoteMenuOpened">
+            <MenuItem Tag="download_local" Header="下载到左侧本地目录" views:MenuItemAssist.IconKey="Ui.Download" Click="OnRemoteMenuClick" />
+            <MenuItem Tag="download_pick" Header="下载并另存为…" views:MenuItemAssist.IconKey="Ui.Save" Click="OnRemoteMenuClick" />
+            <Separator />
+            <MenuItem Tag="rename" Header="重命名" InputGestureText="F2" views:MenuItemAssist.IconKey="Ui.Edit" Click="OnRemoteMenuClick" />
+            <MenuItem Tag="copypath" Header="复制远端路径" views:MenuItemAssist.IconKey="Ui.Copy" Click="OnRemoteMenuClick" />
+            <Separator />
+            <MenuItem Tag="uploadfiles" Header="选择本机文件上传到此处…" views:MenuItemAssist.IconKey="Ui.Upload" Click="OnRemoteMenuClick" />
+            <MenuItem Tag="newfolder" Header="新建文件夹…" views:MenuItemAssist.IconKey="Ui.FolderAdd" Click="OnRemoteMenuClick" />
+            <MenuItem Tag="refresh" Header="刷新" InputGestureText="F5" views:MenuItemAssist.IconKey="Ui.Refresh" Click="OnRemoteMenuClick" />
+            <Separator />
+            <MenuItem Tag="delete" Header="删除" InputGestureText="Del" views:MenuItemAssist.IconKey="Ui.Delete" views:MenuItemAssist.IsDanger="True" Click="OnRemoteMenuClick" />
+        </ContextMenu>
+    </UserControl.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />   <!-- 顶部标题与双向传输主操作栏 -->
+            <RowDefinition Height="*" />      <!-- 左右双栏文件管理器 -->
+            <RowDefinition Height="Auto" />   <!-- 底部可折叠传输队列抽屉 -->
+        </Grid.RowDefinitions>
+
+        <!-- ══════════════════════ 顶部工具栏 ══════════════════════ -->
+        <Border Grid.Row="0" Background="{DynamicResource Bg.Layer}"
+                BorderBrush="{DynamicResource Stroke.Subtle}" BorderThickness="0,0,0,1"
+                Padding="16,10">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <!-- 左侧：标题 + 加密通道徽章 -->
+                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Image Style="{StaticResource DeviceIcon.Image}" Source="{StaticResource Id.Folder}" Width="22" Height="22" />
+                    <TextBlock Text="{Binding FileTransfer.Title}" Style="{StaticResource Text.Body}"
+                               FontSize="14" FontWeight="SemiBold" Margin="10,0,0,0" VerticalAlignment="Center" />
+                    <Border Padding="8,2.5" CornerRadius="10" Margin="10,0,0,0" VerticalAlignment="Center"
+                            Background="{DynamicResource Brand.Subtle}"
+                            Visibility="{Binding FileTransfer.IsConnected, Converter={StaticResource BoolToVisibility}}">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Path Style="{StaticResource UiIcon}" Width="11" Height="11" Margin="0,0,4,0"
+                                  Data="{StaticResource Ui.Shield}" Fill="{DynamicResource Brand.Default}" />
+                            <TextBlock Text="{Binding FileTransfer.ChannelText}" FontSize="11" FontWeight="Medium"
+                                       Foreground="{DynamicResource Brand.Default}" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+
+                <!-- 右侧：一键双向传输按钮 + 提示 -->
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="支持双栏互拖或从系统文件夹直接拖入上传"
+                               Style="{StaticResource Text.Caption}" Foreground="{DynamicResource Text.Tertiary}"
+                               VerticalAlignment="Center" Margin="0,0,14,0" />
+                    <Button Style="{StaticResource Button.Primary}" Height="30" MinHeight="30" Padding="12,0"
+                            Command="{Binding UploadSelectedToRemoteCommand}"
+                            IsEnabled="{Binding FileTransfer.CanUpload}"
+                            ToolTip="将左侧选中的本机文件/文件夹上传到右侧远端当前目录">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Path Style="{StaticResource UiIcon}" Width="13" Height="13" Margin="0,0,6,0"
+                                  Data="{StaticResource Ui.Upload}"
+                                  Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                            <TextBlock Text="上传到远端 →" FontSize="12" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <Button Style="{StaticResource Button.Secondary}" Height="30" MinHeight="30" Padding="12,0" Margin="8,0,0,0"
+                            Command="{Binding DownloadSelectedToLocalCommand}"
+                            IsEnabled="{Binding FileTransfer.IsConnected}"
+                            ToolTip="将右侧选中的远端文件/文件夹下载到左侧本机当前目录">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Path Style="{StaticResource UiIcon}" Width="13" Height="13" Margin="0,0,6,0"
+                                  Data="{StaticResource Ui.Download}"
+                                  Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                            <TextBlock Text="← 下载到本机" FontSize="12" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- ══════════════════════ 主体双栏工作区 ══════════════════════ -->
+        <Grid Grid.Row="1" Margin="12,12,12,10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" MinWidth="340" />
+                <ColumnDefinition Width="10" />
+                <ColumnDefinition Width="*" MinWidth="340" />
+            </Grid.ColumnDefinitions>
+
+            <!-- ────────────── 左栏：本机电脑 ────────────── -->
+            <Border x:Name="LocalPaneCard" Grid.Column="0"
+                    Background="{DynamicResource Bg.Layer}"
+                    BorderBrush="{DynamicResource Stroke.Subtle}" BorderThickness="1"
+                    CornerRadius="10" ClipToBounds="True"
+                    AllowDrop="True"
+                    DragEnter="OnLocalPaneDragOver"
+                    DragOver="OnLocalPaneDragOver"
+                    DragLeave="OnLocalPaneDragLeave"
+                    Drop="OnLocalPaneDrop">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />  <!-- 栏头 -->
+                        <RowDefinition Height="Auto" />  <!-- 快捷目录栏 -->
+                        <RowDefinition Height="Auto" />  <!-- 导航 + 面包屑 + 搜索 -->
+                        <RowDefinition Height="Auto" />  <!-- 提示条 -->
+                        <RowDefinition Height="Auto" />  <!-- 列头 -->
+                        <RowDefinition Height="*" />     <!-- 文件列表 -->
+                    </Grid.RowDefinitions>
+
+                    <!-- 栏头 -->
+                    <Grid Grid.Row="0" Margin="12,10,10,6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Path Style="{StaticResource UiIcon}" Width="15" Height="15"
+                                  Data="{StaticResource Ui.Connections}" Fill="{DynamicResource Brand.Default}" />
+                            <TextBlock Text="本机电脑" Style="{StaticResource Text.Body}" FontSize="13" FontWeight="SemiBold"
+                                       Margin="7,0,0,0" VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding LocalBrowser.ItemCountSummary}" Style="{StaticResource Text.Caption}"
+                                       Foreground="{DynamicResource Text.Tertiary}" Margin="8,0,0,0" VerticalAlignment="Center" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal">
+                            <Button Style="{StaticResource Dual.ToolBtn}" Content="{StaticResource Ui.FolderAdd}"
+                                    ToolTip="新建本地文件夹" Command="{Binding LocalBrowser.NewFolderCommand}"
+                                    IsEnabled="{Binding LocalBrowser.CanModifyDirectory}" />
+                            <Button Style="{StaticResource Dual.ToolBtn}" Content="{StaticResource Ui.Edit}"
+                                    ToolTip="重命名 (F2)" Command="{Binding LocalBrowser.RenameCommand}"
+                                    IsEnabled="{Binding LocalBrowser.CanModifyDirectory}" />
+                            <Button Style="{StaticResource Dual.ToolBtn}" Content="{StaticResource Ui.Delete}"
+                                    ToolTip="删除 (Del)" Command="{Binding LocalBrowser.DeleteCommand}"
+                                    IsEnabled="{Binding LocalBrowser.CanModifyDirectory}" />
+                            <Button Style="{StaticResource Dual.ToolBtn}" Content="{StaticResource Ui.FolderOpen}"
+                                    ToolTip="在系统资源管理器中打开当前目录" Click="OnOpenLocalExplorerClick"
+                                    IsEnabled="{Binding LocalBrowser.CanModifyDirectory}" />
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- 快捷目录胶囊（使用原生 Windows 外壳图标） -->
+                    <ScrollViewer Grid.Row="1" Margin="10,0,10,6"
+                                  VerticalScrollBarVisibility="Disabled" HorizontalScrollBarVisibility="Hidden">
+                        <ItemsControl ItemsSource="{Binding LocalBrowser.QuickPlaces}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <StackPanel Orientation="Horizontal" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate DataType="{x:Type vm:QuickPlaceItem}">
+                                    <Button Style="{StaticResource Dual.QuickChip}"
+                                            Command="{Binding DataContext.LocalBrowser.NavigateToCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                            CommandParameter="{Binding Path}">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Image Width="15" Height="15" Margin="0,0,5,0"
+                                                   Source="{Binding Converter={StaticResource ShellIcon}}"
+                                                   RenderOptions.BitmapScalingMode="HighQuality"
+                                                   SnapsToDevicePixels="True" />
+                                            <TextBlock Text="{Binding Label}" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                    </Button>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
+
+                    <!-- 导航 + 面包屑 + 搜索 -->
+                    <Grid Grid.Row="2" Margin="10,0,10,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="140" />
+                        </Grid.ColumnDefinitions>
+
+                        <Button Grid.Column="0" Style="{StaticResource Dual.ToolBtn}" Content="{StaticResource Ui.ArrowUp}"
+                                ToolTip="上一级 (Backspace)" Command="{Binding LocalBrowser.GoUpCommand}"
+                                IsEnabled="{Binding LocalBrowser.CanGoUp}" />
+                        <Button Grid.Column="1" Style="{StaticResource Dual.ToolBtn}" Content="{StaticResource Ui.Refresh}"
+                                ToolTip="刷新 (F5)" Command="{Binding LocalBrowser.RefreshCommand}" />
+
+                        <!-- 面包屑 ↔ 路径输入框 -->
+                        <Grid Grid.Column="2" Margin="6,0,6,0" MinHeight="28">
+                            <Border x:Name="LocalBreadcrumbHost" Background="{DynamicResource Bg.Subtle}" CornerRadius="6"
+                                    BorderBrush="{DynamicResource Stroke.Subtle}" BorderThickness="1"
+                                    Cursor="IBeam" MouseLeftButtonDown="OnLocalBreadcrumbMouseDown">
+                                <ScrollViewer x:Name="LocalBreadcrumbScroll" VerticalScrollBarVisibility="Disabled"
+                                              HorizontalScrollBarVisibility="Hidden" Margin="2,0" Focusable="False">
+                                    <ItemsControl ItemsSource="{Binding LocalBrowser.Segments}" Focusable="False">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" />
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate DataType="{x:Type vm:LocalPathSegment}">
+                                                <StackPanel Orientation="Horizontal">
+                                                    <Button Style="{StaticResource Button.Subtle}" Content="{Binding Name}"
+                                                            MinHeight="22" Height="22" Padding="5,0" FontSize="11.5"
+                                                            Command="{Binding DataContext.LocalBrowser.NavigateToCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                            CommandParameter="{Binding FullPath}" />
+                                                    <TextBlock Text="›" Foreground="{DynamicResource Text.Tertiary}"
+                                                               VerticalAlignment="Center" Margin="0,-1,0,0" />
+                                                </StackPanel>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </ScrollViewer>
+                            </Border>
+
+                            <TextBox x:Name="LocalPathBox" Style="{StaticResource Input.TextBox}" Visibility="Collapsed"
+                                     MinHeight="28" Height="28" Padding="8,2" FontSize="12"
+                                     Text="{Binding LocalBrowser.PathText, UpdateSourceTrigger=PropertyChanged}"
+                                     KeyDown="OnLocalPathBoxKeyDown" LostKeyboardFocus="OnLocalPathBoxLostFocus" />
+                        </Grid>
+
+                        <!-- 即时搜索框 -->
+                        <Grid Grid.Column="3">
+                            <TextBox Style="{StaticResource Input.TextBox}" MinHeight="28" Height="28"
+                                     Padding="24,2,6,2" FontSize="11.5"
+                                     Text="{Binding LocalBrowser.SearchText, UpdateSourceTrigger=PropertyChanged}"
+                                     ToolTip="筛选当前本地目录" />
+                            <Path Style="{StaticResource UiIcon}" Width="12" Height="12" HorizontalAlignment="Left"
+                                  Margin="8,0,0,0" IsHitTestVisible="False"
+                                  Data="{StaticResource Ui.Search}" Fill="{DynamicResource Text.Tertiary}" />
+                            <TextBlock Text="筛选…" FontSize="11.5" Foreground="{DynamicResource Text.Tertiary}"
+                                       Margin="25,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding LocalBrowser.SearchText}" Value="">
+                                                <Setter Property="Visibility" Value="Visible" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </Grid>
+                    </Grid>
+
+                    <!-- 本地提示条 -->
+                    <Border Grid.Row="3" Margin="10,0,10,6" Padding="10,6" CornerRadius="6"
+                            Background="{DynamicResource Bg.Subtle}"
+                            Visibility="{Binding LocalBrowser.HasNotice, Converter={StaticResource BoolToVisibility}}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="{Binding LocalBrowser.NoticeMessage}" Style="{StaticResource Text.Caption}"
+                                       TextWrapping="Wrap" VerticalAlignment="Center" />
+                            <Button Grid.Column="1" Style="{StaticResource Dual.ToolBtn}" Width="20" Height="20"
+                                    MinWidth="20" MinHeight="20" FontSize="9" Content="{StaticResource Ui.Close}"
+                                    Command="{Binding LocalBrowser.DismissNoticeCommand}" />
+                        </Grid>
+                    </Border>
+
+                    <!-- 列头（可点击排序） -->
+                    <Border Grid.Row="4" Background="{DynamicResource Bg.Subtle}"
+                            BorderBrush="{DynamicResource Stroke.Subtle}" BorderThickness="0,1,0,1"
+                            Padding="10,0">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="122" />
+                                <ColumnDefinition Width="86" />
+                            </Grid.ColumnDefinitions>
+                            <Button Grid.Column="0" Style="{StaticResource Dual.ColHeader}"
+                                    Command="{Binding LocalBrowser.SortByCommand}" CommandParameter="Name">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="名称" />
+                                    <TextBlock Text="{Binding LocalBrowser.NameSortGlyph}" Margin="4,0,0,0" />
+                                </StackPanel>
+                            </Button>
+                            <Button Grid.Column="1" Style="{StaticResource Dual.ColHeader}"
+                                    Command="{Binding LocalBrowser.SortByCommand}" CommandParameter="Modified">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="修改时间" />
+                                    <TextBlock Text="{Binding LocalBrowser.ModifiedSortGlyph}" Margin="4,0,0,0" />
+                                </StackPanel>
+                            </Button>
+                            <Button Grid.Column="2" Style="{StaticResource Dual.ColHeader}" HorizontalContentAlignment="Right"
+                                    Command="{Binding LocalBrowser.SortByCommand}" CommandParameter="Size">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="大小" />
+                                    <TextBlock Text="{Binding LocalBrowser.SizeSortGlyph}" Margin="4,0,0,0" />
+                                </StackPanel>
+                            </Button>
+                        </Grid>
+                    </Border>
+
+                    <!-- 本机文件列表 -->
+                    <Grid Grid.Row="5">
+                        <ListBox x:Name="LocalList"
+                                 Style="{StaticResource List.Plain}"
+                                 ItemContainerStyle="{StaticResource Dual.LocalRow}"
+                                 ItemsSource="{Binding LocalBrowser.Entries}"
+                                 SelectionMode="Extended"
+                                 ContextMenu="{StaticResource LocalRowMenu}"
+                                 KeyDown="OnLocalListKeyDown">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate DataType="{x:Type vm:LocalFileItemViewModel}">
+                                    <Grid Margin="10,4,10,4" ToolTip="{Binding ToolTipText}">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="122" />
+                                            <ColumnDefinition Width="86" />
+                                        </Grid.ColumnDefinitions>
+                                        <Image Grid.Column="0" Width="20" Height="20" Margin="0,0,9,0"
+                                               Source="{Binding Converter={StaticResource ShellIcon}}"
+                                               RenderOptions.BitmapScalingMode="HighQuality"
+                                               SnapsToDevicePixels="True" VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="1" Text="{Binding Name}" Style="{StaticResource Text.Body}"
+                                                   FontSize="12" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Grid.Column="2" Text="{Binding ModifiedText}" Style="{StaticResource Text.Caption}"
+                                                   FontSize="11.5" Foreground="{DynamicResource Text.Secondary}"
+                                                   VerticalAlignment="Center" Margin="6,0,0,0" />
+                                        <TextBlock Grid.Column="3" Text="{Binding SizeText}" Style="{StaticResource Text.Caption}"
+                                                   FontSize="11.5" Foreground="{DynamicResource Text.Secondary}"
+                                                   VerticalAlignment="Center" HorizontalAlignment="Right"
+                                                   TextTrimming="CharacterEllipsis" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+
+                        <!-- 空目录提示 -->
+                        <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" IsHitTestVisible="False"
+                                    Visibility="{Binding LocalBrowser.IsEmptyDirectory, Converter={StaticResource BoolToVisibility}}">
+                            <Path Style="{StaticResource UiIcon}" Width="28" Height="28" HorizontalAlignment="Center"
+                                  Data="{StaticResource Ui.FolderOpen}" Fill="{DynamicResource Text.Tertiary}" />
+                            <TextBlock Text="此本地目录为空或无匹配项" Style="{StaticResource Text.Caption}"
+                                       Margin="0,8,0,0" HorizontalAlignment="Center" />
+                        </StackPanel>
+
+                        <!-- 拖拽下载落点高亮提示 -->
+                        <Border x:Name="LocalDropOverlay" Visibility="Collapsed" IsHitTestVisible="False"
+                                Margin="8" CornerRadius="8" Background="{DynamicResource Brand.Subtle}"
+                                BorderBrush="{DynamicResource Brand.Default}" BorderThickness="1.5">
+                            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                                <Path Style="{StaticResource UiIcon}" Width="28" Height="28" HorizontalAlignment="Center"
+                                      Data="{StaticResource Ui.Download}" Fill="{DynamicResource Brand.Default}" />
+                                <TextBlock x:Name="LocalDropHint" Text="松开鼠标下载到此本地目录"
+                                           FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Brand.Default}"
+                                           Margin="0,8,0,0" HorizontalAlignment="Center" />
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                </Grid>
+            </Border>
+
+            <!-- 中间可拖动分隔条 -->
+            <GridSplitter Grid.Column="1" Width="10" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                          Background="Transparent" ShowsPreview="False" Cursor="SizeWE" />
+
+            <!-- ────────────── 右栏：远端主机 ────────────── -->
+            <Border x:Name="RemotePaneCard" Grid.Column="2"
+                    Background="{DynamicResource Bg.Layer}"
+                    BorderBrush="{DynamicResource Stroke.Subtle}" BorderThickness="1"
+                    CornerRadius="10" ClipToBounds="True"
+                    AllowDrop="True"
+                    DragEnter="OnRemotePaneDragOver"
+                    DragOver="OnRemotePaneDragOver"
+                    DragLeave="OnRemotePaneDragLeave"
+                    Drop="OnRemotePaneDrop">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />  <!-- 栏头 -->
+                        <RowDefinition Height="Auto" />  <!-- 快捷目录栏 -->
+                        <RowDefinition Height="Auto" />  <!-- 导航 + 面包屑 + 搜索 -->
+                        <RowDefinition Height="Auto" />  <!-- 提示条 -->
+                        <RowDefinition Height="Auto" />  <!-- 列头 -->
+                        <RowDefinition Height="*" />     <!-- 文件列表 / 状态 -->
+                    </Grid.RowDefinitions>
+
+                    <!-- 栏头 -->
+                    <Grid Grid.Row="0" Margin="12,10,10,6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Path Style="{StaticResource UiIcon}" Width="15" Height="15"
+                                  Data="{StaticResource Ui.P2p}" Fill="{DynamicResource Status.Success}" />
+                            <TextBlock Text="{Binding Profile.Name}" Style="{StaticResource Text.Body}"
+                                       FontSize="13" FontWeight="SemiBold" Margin="7,0,0,0"
+                                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="{Binding FileTransfer.ItemCountSummary}" Style="{StaticResource Text.Caption}"
+                                       Foreground="{DynamicResource Text.Tertiary}" Margin="8,0,0,0" VerticalAlignment="Center"
+                                       Visibility="{Binding FileTransfer.IsConnected, Converter={StaticResource BoolToVisibility}}" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal"
+                                    Visibility="{Binding FileTransfer.IsConnected, Converter={StaticResource BoolToVisibility}}">
+                            <Button x:Name="RemoteUploadBtn" Style="{StaticResource Dual.ToolBtn}" Content="{StaticResource Ui.Upload}"
+                                    ToolTip="选择本机文件/文件夹上传…" IsEnabled="{Binding FileTransfer.CanUpload}"
+                                    Click="OnRemoteUploadBtnClick" />
+                            <Button Style="{StaticResource Dual.ToolBtn}" Content="{StaticResource Ui.Download}"
+                                    ToolTip="下载选中项并选择保存位置…" Command="{Binding FileTransfer.DownloadCommand}" />
+                            <Button Style="{StaticResource Dual.ToolBtn}" Content="{StaticResource Ui.FolderAdd}"
+                                    ToolTip="新建远端文件夹" Command="{Binding FileTransfer.NewFolderCommand}"
+                                    IsEnabled="{Binding FileTransfer.CanUpload}" />
+                            <Button Style="{StaticResource Dual.ToolBtn}" Content="{StaticResource Ui.Edit}"
+                                    ToolTip="重命名 (F2)" Command="{Binding FileTransfer.RenameCommand}" />
+                            <Button Style="{StaticResource Dual.ToolBtn}" Content="{StaticResource Ui.Delete}"
+                                    ToolTip="删除 (Del)" Command="{Binding FileTransfer.DeleteCommand}" />
+                            <Button Style="{StaticResource Dual.ToolBtn}" Content="{StaticResource Ui.Copy}"
+                                    ToolTip="复制远端路径" Command="{Binding FileTransfer.CopyPathCommand}" />
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- 远端快捷目录胶囊 -->
+                    <ScrollViewer Grid.Row="1" Margin="10,0,10,6"
+                                  VerticalScrollBarVisibility="Disabled" HorizontalScrollBarVisibility="Hidden"
+                                  Visibility="{Binding FileTransfer.IsConnected, Converter={StaticResource BoolToVisibility}}">
+                        <ItemsControl ItemsSource="{Binding FileTransfer.QuickPlaces}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <StackPanel Orientation="Horizontal" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate DataType="{x:Type vm:QuickPlaceItem}">
+                                    <Button Style="{StaticResource Dual.QuickChip}"
+                                            Command="{Binding DataContext.FileTransfer.NavigateToCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                            CommandParameter="{Binding Path}">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Image Width="15" Height="15" Margin="0,0,5,0"
+                                                   Source="{Binding Converter={StaticResource ShellIcon}}"
+                                                   RenderOptions.BitmapScalingMode="HighQuality"
+                                                   SnapsToDevicePixels="True" />
+                                            <TextBlock Text="{Binding Label}" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                    </Button>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
+
+                    <!-- 远端导航 + 面包屑 + 搜索 -->
+                    <Grid Grid.Row="2" Margin="10,0,10,8"
+                          Visibility="{Binding FileTransfer.IsConnected, Converter={StaticResource BoolToVisibility}}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="140" />
+                        </Grid.ColumnDefinitions>
+
+                        <Button Grid.Column="0" Style="{StaticResource Dual.ToolBtn}" Content="{StaticResource Ui.ArrowUp}"
+                                ToolTip="上一级 (Backspace)" Command="{Binding FileTransfer.GoUpCommand}"
+                                IsEnabled="{Binding FileTransfer.CanGoUp}" />
+                        <Button Grid.Column="1" Style="{StaticResource Dual.ToolBtn}" Content="{StaticResource Ui.Refresh}"
+                                ToolTip="刷新 (F5)" Command="{Binding FileTransfer.RefreshCommand}" />
+
+                        <Grid Grid.Column="2" Margin="6,0,6,0" MinHeight="28">
+                            <Border x:Name="RemoteBreadcrumbHost" Background="{DynamicResource Bg.Subtle}" CornerRadius="6"
+                                    BorderBrush="{DynamicResource Stroke.Subtle}" BorderThickness="1"
+                                    Cursor="IBeam" MouseLeftButtonDown="OnRemoteBreadcrumbMouseDown">
+                                <ScrollViewer x:Name="RemoteBreadcrumbScroll" VerticalScrollBarVisibility="Disabled"
+                                              HorizontalScrollBarVisibility="Hidden" Margin="2,0" Focusable="False">
+                                    <ItemsControl ItemsSource="{Binding FileTransfer.Segments}" Focusable="False">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" />
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate DataType="{x:Type core:RemotePathSegment}">
+                                                <StackPanel Orientation="Horizontal">
+                                                    <Button Style="{StaticResource Button.Subtle}" Content="{Binding Name}"
+                                                            MinHeight="22" Height="22" Padding="5,0" FontSize="11.5"
+                                                            Command="{Binding DataContext.FileTransfer.NavigateToCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                            CommandParameter="{Binding FullPath}" />
+                                                    <TextBlock Text="›" Foreground="{DynamicResource Text.Tertiary}"
+                                                               VerticalAlignment="Center" Margin="0,-1,0,0" />
+                                                </StackPanel>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </ScrollViewer>
+                            </Border>
+
+                            <TextBox x:Name="RemotePathBox" Style="{StaticResource Input.TextBox}" Visibility="Collapsed"
+                                     MinHeight="28" Height="28" Padding="8,2" FontSize="12"
+                                     Text="{Binding FileTransfer.PathText, UpdateSourceTrigger=PropertyChanged}"
+                                     KeyDown="OnRemotePathBoxKeyDown" LostKeyboardFocus="OnRemotePathBoxLostFocus" />
+                        </Grid>
+
+                        <Grid Grid.Column="3">
+                            <TextBox Style="{StaticResource Input.TextBox}" MinHeight="28" Height="28"
+                                     Padding="24,2,6,2" FontSize="11.5"
+                                     Text="{Binding FileTransfer.SearchText, UpdateSourceTrigger=PropertyChanged}"
+                                     ToolTip="筛选当前远端目录" />
+                            <Path Style="{StaticResource UiIcon}" Width="12" Height="12" HorizontalAlignment="Left"
+                                  Margin="8,0,0,0" IsHitTestVisible="False"
+                                  Data="{StaticResource Ui.Search}" Fill="{DynamicResource Text.Tertiary}" />
+                            <TextBlock Text="筛选…" FontSize="11.5" Foreground="{DynamicResource Text.Tertiary}"
+                                       Margin="25,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding FileTransfer.SearchText}" Value="">
+                                                <Setter Property="Visibility" Value="Visible" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </Grid>
+                    </Grid>
+
+                    <!-- 远端提示条 -->
+                    <Border Grid.Row="3" Margin="10,0,10,6" Padding="10,6" CornerRadius="6"
+                            Background="{DynamicResource Bg.Subtle}"
+                            Visibility="{Binding FileTransfer.HasNotice, Converter={StaticResource BoolToVisibility}}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="{Binding FileTransfer.NoticeMessage}" Style="{StaticResource Text.Caption}"
+                                       TextWrapping="Wrap" VerticalAlignment="Center" />
+                            <Button Grid.Column="1" Style="{StaticResource Dual.ToolBtn}" Width="20" Height="20"
+                                    MinWidth="20" MinHeight="20" FontSize="9" Content="{StaticResource Ui.Close}"
+                                    Command="{Binding FileTransfer.DismissNoticeCommand}" />
+                        </Grid>
+                    </Border>
+
+                    <!-- 远端列头 -->
+                    <Border Grid.Row="4" Background="{DynamicResource Bg.Subtle}"
+                            BorderBrush="{DynamicResource Stroke.Subtle}" BorderThickness="0,1,0,1"
+                            Padding="10,0"
+                            Visibility="{Binding FileTransfer.IsConnected, Converter={StaticResource BoolToVisibility}}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="122" />
+                                <ColumnDefinition Width="86" />
+                            </Grid.ColumnDefinitions>
+                            <Button Grid.Column="0" Style="{StaticResource Dual.ColHeader}"
+                                    Command="{Binding FileTransfer.SortByCommand}" CommandParameter="Name">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="名称" />
+                                    <TextBlock Text="{Binding FileTransfer.NameSortGlyph}" Margin="4,0,0,0" />
+                                </StackPanel>
+                            </Button>
+                            <Button Grid.Column="1" Style="{StaticResource Dual.ColHeader}"
+                                    Command="{Binding FileTransfer.SortByCommand}" CommandParameter="Modified">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="修改时间" />
+                                    <TextBlock Text="{Binding FileTransfer.ModifiedSortGlyph}" Margin="4,0,0,0" />
+                                </StackPanel>
+                            </Button>
+                            <Button Grid.Column="2" Style="{StaticResource Dual.ColHeader}" HorizontalContentAlignment="Right"
+                                    Command="{Binding FileTransfer.SortByCommand}" CommandParameter="Size">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="大小" />
+                                    <TextBlock Text="{Binding FileTransfer.SizeSortGlyph}" Margin="4,0,0,0" />
+                                </StackPanel>
+                            </Button>
+                        </Grid>
+                    </Border>
+
+                    <!-- 远端列表 / 连接态 -->
+                    <Grid Grid.Row="5">
+                        <ListBox x:Name="RemoteList"
+                                 Style="{StaticResource List.Plain}"
+                                 ItemContainerStyle="{StaticResource Dual.RemoteRow}"
+                                 ItemsSource="{Binding FileTransfer.Entries}"
+                                 SelectionMode="Extended"
+                                 ContextMenu="{StaticResource RemoteRowMenu}"
+                                 KeyDown="OnRemoteListKeyDown"
+                                 Visibility="{Binding FileTransfer.IsConnected, Converter={StaticResource BoolToVisibility}}">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate DataType="{x:Type vm:RemoteFileItemViewModel}">
+                                    <Grid Margin="10,4,10,4" ToolTip="{Binding ToolTipText}">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="122" />
+                                            <ColumnDefinition Width="86" />
+                                        </Grid.ColumnDefinitions>
+                                        <Image Grid.Column="0" Width="20" Height="20" Margin="0,0,9,0"
+                                               Source="{Binding Converter={StaticResource ShellIcon}}"
+                                               RenderOptions.BitmapScalingMode="HighQuality"
+                                               SnapsToDevicePixels="True" VerticalAlignment="Center" />
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding Name}" Style="{StaticResource Text.Body}"
+                                                       FontSize="12" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Text="链接" FontSize="10" Margin="6,1,0,0" VerticalAlignment="Center"
+                                                       Foreground="{DynamicResource Text.Tertiary}"
+                                                       Visibility="{Binding IsSymlink, Converter={StaticResource BoolToVisibility}}" />
+                                        </StackPanel>
+                                        <TextBlock Grid.Column="2" Text="{Binding ModifiedText}" Style="{StaticResource Text.Caption}"
+                                                   FontSize="11.5" Foreground="{DynamicResource Text.Secondary}"
+                                                   VerticalAlignment="Center" Margin="6,0,0,0" />
+                                        <TextBlock Grid.Column="3" Text="{Binding SizeText}" Style="{StaticResource Text.Caption}"
+                                                   FontSize="11.5" Foreground="{DynamicResource Text.Secondary}"
+                                                   VerticalAlignment="Center" HorizontalAlignment="Right" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+
+                        <ProgressBar IsIndeterminate="True" Height="2" VerticalAlignment="Top" BorderThickness="0"
+                                     Background="Transparent" Foreground="{DynamicResource Brand.Default}"
+                                     Visibility="{Binding FileTransfer.IsBusy, Converter={StaticResource BoolToVisibility}}" />
+
+                        <!-- 空目录 -->
+                        <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" IsHitTestVisible="False"
+                                    Visibility="{Binding FileTransfer.IsEmptyDirectory, Converter={StaticResource BoolToVisibility}}">
+                            <Path Style="{StaticResource UiIcon}" Width="30" Height="30" HorizontalAlignment="Center"
+                                  Data="{StaticResource Ui.FolderOpen}" Fill="{DynamicResource Text.Tertiary}" />
+                            <TextBlock Text="此远端目录为空，可将文件拖入此处上传" Style="{StaticResource Text.Caption}"
+                                       Margin="0,8,0,0" HorizontalAlignment="Center" />
+                        </StackPanel>
+
+                        <!-- 连接中 -->
+                        <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center"
+                                    Visibility="{Binding FileTransfer.IsConnecting, Converter={StaticResource BoolToVisibility}}">
+                            <TextBlock Text="正在建立加密文件传输通道…" Style="{StaticResource Text.BodySecondary}"
+                                       HorizontalAlignment="Center" />
+                            <ProgressBar IsIndeterminate="True" Width="160" Height="2" Margin="0,12,0,0" BorderThickness="0"
+                                         Background="{DynamicResource Bg.Hover}" Foreground="{DynamicResource Brand.Default}" />
+                        </StackPanel>
+
+                        <!-- 连接失败 / 已断开 -->
+                        <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="320" Margin="20,0"
+                                    Visibility="{Binding FileTransfer.HasConnectionProblem, Converter={StaticResource BoolToVisibility}}">
+                            <Path Style="{StaticResource UiIcon}" Width="30" Height="30" HorizontalAlignment="Center"
+                                  Data="{StaticResource Ui.Disconnected}" Fill="{DynamicResource Status.Warning}" />
+                            <TextBlock Text="{Binding FileTransfer.ErrorMessage}" Style="{StaticResource Text.BodySecondary}"
+                                       TextWrapping="Wrap" TextAlignment="Center" Margin="0,10,0,0" />
+                            <Button Style="{StaticResource Button.Secondary}" Content="重新连接" Margin="0,14,0,0"
+                                    HorizontalAlignment="Center" Command="{Binding FileTransfer.RetryConnectCommand}" />
+                        </StackPanel>
+
+                        <!-- 拖拽上传落点高亮提示 -->
+                        <Border x:Name="RemoteDropOverlay" Visibility="Collapsed" IsHitTestVisible="False"
+                                Margin="8" CornerRadius="8" Background="{DynamicResource Brand.Subtle}"
+                                BorderBrush="{DynamicResource Brand.Default}" BorderThickness="1.5">
+                            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                                <Path Style="{StaticResource UiIcon}" Width="28" Height="28" HorizontalAlignment="Center"
+                                      Data="{StaticResource Ui.Upload}" Fill="{DynamicResource Brand.Default}" />
+                                <TextBlock x:Name="RemoteDropHint" Text="松开鼠标上传到此远端目录"
+                                           FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Brand.Default}"
+                                           Margin="0,8,0,0" HorizontalAlignment="Center" />
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                </Grid>
+            </Border>
+        </Grid>
+
+        <!-- ══════════════════════ 底部可折叠传输队列抽屉 ══════════════════════ -->
+        <Border Grid.Row="2" Margin="12,0,12,12"
+                Background="{DynamicResource Bg.Layer}"
+                BorderBrush="{DynamicResource Stroke.Subtle}" BorderThickness="1"
+                CornerRadius="10" ClipToBounds="True"
+                Visibility="{Binding FileTransfer.HasTransfers, Converter={StaticResource BoolToVisibility}}">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <!-- 队列顶栏：汇总速率/剩余时间 + 折叠开关 -->
+                <Grid Grid.Row="0" Margin="14,8,10,8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Path Style="{StaticResource UiIcon}" Width="14" Height="14"
+                              Data="{StaticResource Ui.ImportExport}" Fill="{DynamicResource Brand.Default}" />
+                        <TextBlock Text="传输队列" Style="{StaticResource Text.Body}" FontSize="12.5" FontWeight="SemiBold"
+                                   Margin="6,0,0,0" VerticalAlignment="Center" />
+                    </StackPanel>
+
+                    <TextBlock Grid.Column="1" Text="{Binding FileTransfer.QueueSummaryText}"
+                               Style="{StaticResource Text.Caption}" Foreground="{DynamicResource Text.Secondary}"
+                               Margin="12,0,0,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+
+                    <Button Grid.Column="2" Style="{StaticResource Button.Subtle}" Content="全部取消" FontSize="11.5"
+                            MinHeight="24" Height="24" Padding="8,0" Command="{Binding FileTransfer.CancelAllCommand}"
+                            Visibility="{Binding FileTransfer.HasActiveTransfers, Converter={StaticResource BoolToVisibility}}" />
+                    <Button Grid.Column="3" Style="{StaticResource Button.Subtle}" Content="清除已完成" FontSize="11.5"
+                            MinHeight="24" Height="24" Padding="8,0" Margin="4,0,0,0"
+                            Command="{Binding FileTransfer.ClearFinishedCommand}"
+                            Visibility="{Binding FileTransfer.HasFinishedTransfers, Converter={StaticResource BoolToVisibility}}" />
+                    <Button x:Name="QueueToggleBtn" Grid.Column="4" Style="{StaticResource Button.Subtle}"
+                            Content="收起" FontSize="11.5" MinHeight="24" Height="24" Padding="8,0" Margin="4,0,0,0"
+                            Click="OnToggleQueueClick" />
+                </Grid>
+
+                <!-- 队列明细 -->
+                <ScrollViewer x:Name="QueueScroll" Grid.Row="1" MaxHeight="185"
+                              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                              BorderBrush="{DynamicResource Stroke.Subtle}" BorderThickness="0,1,0,0">
+                    <ItemsControl ItemsSource="{Binding FileTransfer.Transfers}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate DataType="{x:Type vm:TransferItemViewModel}">
+                                <Grid Margin="14,7,10,7" ToolTip="{Binding MessageText}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <!-- 方向徽章 -->
+                                    <Border Grid.Column="0" Padding="6,2" CornerRadius="4" Margin="0,0,8,0"
+                                            VerticalAlignment="Center" Background="{DynamicResource Bg.Subtle}">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Path Style="{StaticResource UiIcon}" Width="11" Height="11" Margin="0,0,3,0"
+                                                  Data="{Binding StatusIconKey, Converter={StaticResource UiIconGeometry}}"
+                                                  Fill="{Binding StatusBrushKey, Converter={StaticResource KeyToBrush}}" />
+                                            <TextBlock Text="{Binding DirectionBadgeText}" FontSize="10.5"
+                                                       Foreground="{DynamicResource Text.Secondary}" />
+                                        </StackPanel>
+                                    </Border>
+
+                                    <!-- 原生文件外壳图标 -->
+                                    <Image Grid.Column="1" Width="20" Height="20" Margin="0,0,8,0"
+                                           Source="{Binding Converter={StaticResource ShellIcon}}"
+                                           RenderOptions.BitmapScalingMode="HighQuality"
+                                           SnapsToDevicePixels="True" VerticalAlignment="Center" />
+
+                                    <!-- 文件名 + 进度条 + 速率/ETA -->
+                                    <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Grid.Column="0" Text="{Binding Name}" Style="{StaticResource Text.Body}"
+                                                       FontSize="12" FontWeight="Medium" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Grid.Column="1" Style="{StaticResource Text.Caption}" FontSize="11"
+                                                       Margin="10,0,0,0" VerticalAlignment="Center">
+                                                <Run Text="{Binding StatusText, Mode=OneWay}" />
+                                                <Run Text="{Binding DetailText, Mode=OneWay, StringFormat=' · {0}'}" />
+                                            </TextBlock>
+                                        </Grid>
+                                        <ProgressBar Height="3.5" Margin="0,5,0,0" BorderThickness="0"
+                                                     Value="{Binding ProgressPercent, Mode=OneWay}" Maximum="100"
+                                                     IsIndeterminate="{Binding IsIndeterminate}"
+                                                     Background="{DynamicResource Bg.Hover}"
+                                                     Foreground="{DynamicResource Brand.Default}"
+                                                     Visibility="{Binding IsFinished, Converter={StaticResource InverseBoolToVisibility}}" />
+                                    </StackPanel>
+
+                                    <!-- 操作按钮：打开所在文件夹 / 重试 / 取消 -->
+                                    <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+                                        <Button Style="{StaticResource Dual.ToolBtn}" Width="24" Height="24"
+                                                MinWidth="24" MinHeight="24" FontSize="12"
+                                                Content="{StaticResource Ui.FolderOpen}"
+                                                ToolTip="在资源管理器中定位文件"
+                                                Click="OnRevealTransferLocalClick"
+                                                Visibility="{Binding CanOpenLocalFolder, Converter={StaticResource BoolToVisibility}}" />
+                                        <Button Style="{StaticResource Dual.ToolBtn}" Width="24" Height="24"
+                                                MinWidth="24" MinHeight="24" FontSize="12"
+                                                Content="{StaticResource Ui.Refresh}"
+                                                ToolTip="重试（支持断点续传）"
+                                                Command="{Binding RetryCommand}"
+                                                Visibility="{Binding CanRetry, Converter={StaticResource BoolToVisibility}}" />
+                                        <Button Style="{StaticResource Dual.ToolBtn}" Width="24" Height="24"
+                                                MinWidth="24" MinHeight="24" FontSize="10"
+                                                Content="{StaticResource Ui.Close}"
+                                                ToolTip="取消传输"
+                                                Command="{Binding CancelCommand}"
+                                                Visibility="{Binding CanCancel, Converter={StaticResource BoolToVisibility}}" />
+                                    </StackPanel>
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+            </Grid>
+        </Border>
+    </Grid>
+</UserControl>

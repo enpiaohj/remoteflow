@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+<defs>
+  <linearGradient id="Id-Teal" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#4FD8E6" />
+    <stop offset="1" stop-color="#0B7F99" />
+  </linearGradient>
+</defs>
+  <path d="M0,0 H64 V64 H0 Z" fill="#000000" fill-opacity="0.000" fill-rule="nonzero" />
+  <path d="M34,8 L58,16 V34 C58,48 48,57 34,63 C20,57 10,48 10,34 V16 Z" fill="#042F3A" fill-opacity="0.200" fill-rule="nonzero" />
+  <path d="M30,3 L54,11 V29 C54,43 44,53 30,59 C16,53 6,43 6,29 V11 Z" fill="url(#Id-Teal)" fill-rule="nonzero" />
+  <path d="M30,7 L50,14 V20 C35,15 22,18 10,26 V14 Z" fill="#FFFFFF" fill-opacity="0.220" fill-rule="nonzero" />
+  <path d="M17,31 H42" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" fill-rule="nonzero" />
+  <path d="M33,21 L43,31 L33,41" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" fill-rule="nonzero" />
+</svg>

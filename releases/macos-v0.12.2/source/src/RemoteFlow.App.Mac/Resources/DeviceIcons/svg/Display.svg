@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+<defs>
+  <linearGradient id="DeviceIcon-Purple" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#A56AF2" />
+    <stop offset="1" stop-color="#6232BE" />
+  </linearGradient>
+</defs>
+  <rect x="5" y="9" width="56" height="38" rx="6" ry="6" fill="#002A64" fill-opacity="0.133" />
+  <rect x="3" y="6" width="56" height="38" rx="6" ry="6" fill="url(#DeviceIcon-Purple)" />
+  <rect x="7" y="10" width="48" height="28" rx="2.5" ry="2.5" fill="#F3EEFF" />
+  <path d="M10,13 H30 L14,35 H10 Z" fill="#FFFFFF" fill-opacity="0.502" fill-rule="nonzero" />
+  <path d="M25,44 H37 L39,52 H23 Z" fill="url(#DeviceIcon-Purple)" fill-rule="nonzero" />
+  <rect x="16" y="51" width="30" height="5" rx="2.5" ry="2.5" fill="url(#DeviceIcon-Purple)" />
+</svg>
